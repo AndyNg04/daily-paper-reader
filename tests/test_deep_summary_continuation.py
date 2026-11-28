@@ -70,3 +70,12 @@ def test_incomplete_existing_summary_is_regenerated():
     assert gen.deep_summary_complete(head + "内容\n（完）\n")
     assert not gen.deep_summary_complete(head + "- 主实验：2 个 Counsel")
     assert not gen.deep_summary_complete("---\ntitle: T\n---\n\n## Abstract\nA\n")
+
+
+def test_ascii_end_marker_preserves_multiround_recovery(tmp_path, monkeypatch):
+    md, txt = _paper_files(tmp_path)
+    replies = iter(["正文提到（完）这个标记，但这里仍未写", "完。", "(完)"])
+    monkeypatch.setattr(gen, "call_llm_text", lambda *a, **k: next(replies))
+    result = gen.generate_deep_summary(md, txt, client=Mock(kwargs={}))
+    assert result == "正文提到（完）这个标记，但这里仍未写完。\n(完)"
+    assert gen.deep_summary_complete("## 论文详细总结（自动生成）\n\n" + result)
