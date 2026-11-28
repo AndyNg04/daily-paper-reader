@@ -1,0 +1,1607 @@
+WebVibe: Multimodal Interactive Website Generation via
+Reverse Synthesis and Visual Self-Distillation
+Tianxiang Jiang1
+Sheng Xia4
+Yilin Long5
+Kanghui Tian5
+Linquan Wu6
+Yongheng Zhang2
+Daixian Liu7
+Di Yin2
+Yi Wang3
+Yu Qiao3†
+Qinglong Zhang2†
+1University of Science and Technology of China
+2Tencent Youtu Lab
+3Shanghai AI Lab
+4Nanjing University
+5Fudan University
+6City University of Hong Kong
+7Tsinghua University
+https://github.com/Arsiuuu/WebVibe
+(a) From Visual Targets to Interactive Websites
+X = Text + Visual + Asset
+Y = index.html
+E-Commerce APP: Routes, Filters, and Cart…
+One-shot Output
+InteractiveCoder
+Asset 
+Sheet
+Reference
+Screenshots
+Six Routes + Stateful Widgets
+(b) WebVibe: Verify before Describing
+Theme + Topic + Interaction
+Generate Y, Then Derive X
+Plan & Compile
+Routes + Asset Slots
+Executable Contract
+Ground & Build
+Pictures + Icons + Fonts
+Freeze Assets Before Code
+Replay & Verify
+Routes + Widget Changes
+Static / Render / MLLM
+Reverse-Derive
+Screenshots + Asset Sheets
+Verified Requirements
+Repair Or Discard
+31,542: WebVibe-32K
+(c) Interactive-SDPO: Learn from Failed Actions
+SFT On Verified Pairs + GRPO + Interactive-SDPO
+Replay: Click Details
+Trace + Montage
+Before
+After
+Reference
+Student
+Expected: Details Page
+Observed: Home Page
+Evidence From 
+the Failed Action
+Task + Prefix
++ Task + Prefix
+Student
+Self-Teacher
+Shared
+Weights
+Token Predictions
+Detached Targets
+Stop-Gradient
+Reverse KL
++ GRPO
+Update Student
+No Teacher 
+at Inference
+(d) Performance and Cost
+Vision2Web L2
+WebVibeBench
+Score | Higher Is Better
+InteractiveCoder-9B
+77.38
+GLM-5.3-Flash
+49.11
+Qwen3.8-Flash-Next
+47.95
+DeepSeek-V4.1-Flash
+40.40
+Qwen3.5-9B Base
+10.77
+WebVibe
+Avg vs. mean total tokens per project
+100K
+1M
+10M
+30
+40
+50
+60
+InteractiveCoder-9B
+48.2 | 61.2K
+InteractiveCoder-4B
+43.3 | 61.8K
+Kimi-K2.5 (1T)
+48.1 | 4.80M
+Qwen3.8-27B
+41.1 | 18.99M
+Step-3.7-Flash (198B)
+34.7 | 6.05M
+Baselines' Harness: Claude Code | Bubble scales with parameters
+Figure 1. Overview of WebVibe. (a) The Vision2Web task requires a model to generate a multi-page interactive website Y from a
+task description, route screenshots, and visual asset sheets X = (Text, Visual, Asset). (b) Our data synthesis pipeline WebVibe reverses
+synthesis (Y →X): it verifies every compiled route and widget check in a headless browser before deriving X from replay-confirmed
+states, yielding the WebVibe-32K corpus (Section 3). (c) During training, Interactive-SDPO pairs GRPO [41] with a weight-sharing self-
+teacher conditioned on the interaction trajectory and a 2 × 2 state-transition montage, injecting interaction-grounded visual feedback as
+privileged context to guide learning (Section 4). (d) Our InteractiveCoder-4B and InteractiveCoder-9B models outperform all evaluated
+baselines on WebVibeBench and match multi-turn coding agents on Vision2Web L2 [20] with far fewer tokens and parameters (Section 5).
+Abstract
+Although multimodal large language models translate sin-
+gle screenshots into static HTML, generating interactive
+functional websites from design specifications still struggles
+with multi-page routing and stateful widget transitions. Ex-
+amining existing training pipelines reveals two bottlenecks:
+(1) in forward data synthesis (X →Y ), writing the speci-
+fication X before code execution leaves unimplemented or
+altered requirements in X as supervision noise; and (2) in
+†Corresponding authors.
+reinforcement learning, scalar rewards discard the rich
+state transitions observed during replay. Based on these
+findings, we introduce WebVibe and Interactive-SDPO to
+train InteractiveCoder.
+WebVibe reverses synthesis into
+Y →X by verifying cross-page and in-page interactions in
+the browser before deriving multimodal inputs from replay-
+confirmed states to build the 31,542-site WebVibe-32K cor-
+pus with reusable execution contracts. Interactive-SDPO
+then conditions a weight-sharing self-teacher on the replay
+trace and a 2×2 state-transition montage to provide token-
+level supervision at zero inference-time overhead. On the
+1
+arXiv:2611.34292v1  [cs.CV]  25 Nov 2026
+
+
+public Vision2Web L2, one-shot InteractiveCoder-9B nearly
+3× its base model’s functional score (20.2 to 55.2 FS) and
+matches a 1T-parameter coding agent in a single pass with
+111× fewer total parameters and 78× fewer tokens. On our
+WebVibeBench, InteractiveCoder-4B and 9B further out-
+perform all evaluated baselines by over 23 points.
+1. Introduction
+Reconstructing an interactive functional website from vi-
+sual designs requires more than reproducing static pixels. A
+practical frontend specification pairs route screenshots and
+local visual assets with a brief behavior description [7, 20].
+Turning it into a working application requires not only faith-
+fully recovering layouts and grounding local assets, but also
+accurately implementing cross-page and in-page interac-
+tions such as route navigation and stateful widget updates.
+Mastering these interactions is the core challenge of interac-
+tive website generation, as they never appear in one image.
+Previous large-scale corpora such as WebSight [25] and
+WebCode2M [18] enable open models to reproduce static
+single-page appearance.
+However, visually reproducing
+multi-page interactive websites remains difficult due to bot-
+tlenecks in both training data construction (Table 1) and re-
+inforcement learning supervision. On the data side, crawl-
+ing live websites [18, 43] rarely yields self-contained code,
+local asset bundles, or executable test contracts, while ex-
+isting synthetic pipelines either rely on text-only instruc-
+tions [32] or remain single-page without local visual as-
+sets [52, 54, 55]. More fundamentally, forward synthesis
+(X →Y ) fixes the specification X before executing code
+Y ; when generated routes, widget states, or repaired DOM
+labels diverge from the initial plan, unimplemented require-
+ments remain in X as supervision noise.
+Interactive behavior can be verified only by executing the
+program. Our WebVibe engine therefore reverses synthesis
+into Y →X around headless browser replay (Figure 1b).
+Before code generation, WebVibe compiles a planned site
+into hash routes, MLLM-verified asset slots, and an exe-
+cutable contract CX. Non-intrusive browser replay accepts
+a generated site Y only when it confirms through human-
+visible controls that (1) every planned navigation reaches its
+target route and retraces under the Back button, and (2) ev-
+ery in-page widget satisfies semantic state-flip assertions
+rather than merely clicking without error as in RILA [19].
+Only after Y passes verification does the engine derive
+X = (Text, Visual, Asset) from replay-confirmed states to
+build WebVibe-32K, a corpus of 31,542 verified multi-page
+websites with reusable verification environments (CX, PX).
+On the training side, supervised fine-tuning on WebVibe-
+32K teaches the policy to write multi-page React applica-
+tions, yet token-level imitation can fall into repetitive loops.
+Rather than relying on slow and unstable GUI-agent roll-
+outs for execution feedback [31], Stage 2 reinforcement
+learning reuses each site’s compiled contract CX and ref-
+erence states PX as a fast, deterministic browser verifier.
+Optimizing a gated execution reward over functional replay
+F(Y ) and visual similarity V (Y ) with GRPO [41] penal-
+izes truncated or unrenderable code to boost delivery. Still,
+browser replay records which click reached the wrong route
+and which filter left a list unchanged, whereas GRPO com-
+presses the entire trajectory into one scalar. Interactive-
+SDPO returns this transition evidence to training. For the
+lowest-reward failed rollouts, a weight-sharing self-teacher
+receives the replay trace and a 2 × 2 state-transition mon-
+tage around the first failed action as privileged visual con-
+text, distilling token-level supervision into the student via
+reverse KL alongside GRPO at zero inference overhead.
+This two-stage recipe yields InteractiveCoder-4B and
+InteractiveCoder-9B, turning compact backbones into
+strong one-shot website generators across interactive fron-
+tend benchmarks (Figure 1d).
+On Vision2Web L2 [20],
+InteractiveCoder-9B nearly triples its base functional score
+(20.2 to 55.2, the highest one-shot FS; 48.2 Avg), out-
+performing GPT-5.4 [33] and Qwen3.8-Flash-Next [38]
+while matching the 1T-parameter Kimi-K2.5 [47] coding
+agent with 111× fewer parameters and 78× fewer tokens;
+InteractiveCoder-4B likewise outperforms the 7× larger
+Qwen3.8-27B [39] in both one-shot and agentic settings.
+On WebVibeBench, our 200-site in-distribution benchmark
+across 87 domains, InteractiveCoder-4B and 9B reach 72.89
+and 77.38, surpassing frontier baselines such as GLM-5.3-
+Flash [59] and DeepSeek-V4.1-Flash [9] by more than 23
+points.
+Under a matched RL budget, Interactive-SDPO
+improves over GRPO by +7.12 Function Score on Vi-
+sion2Web.
+In summary, our contributions are threefold:
+• WebVibe-32K. A 31,542-site corpus with visual asset
+contact sheets, reusable execution contracts, and the 200-
+site WebVibeBench, built by our WebVibe reverse syn-
+thesis (Y →X) and browser-replay verification engine.
+• Interactive-SDPO. Transition-based self-distillation that
+pairs browser replay interaction traces with 2 × 2 state-
+transition montages as privileged visual context for token-
+level RL supervision at zero inference-time overhead.
+• InteractiveCoder. Compact 4B and 9B one-shot genera-
+tors achieving strong accuracy on Vision2Web and Web-
+VibeBench at a fraction of the parameter and token cost.
+2. Related Work
+Multimodal LLMs for Code Generation.
+Large lan-
+guage models (LLMs) have made substantial progress in
+text-to-code synthesis, yet many real programming tasks
+state their intent through visual artifacts such as screen-
+shots [58], slides [14], charts [46], vector graphics [53],
+code-driven video [10], 3D worlds [13, 30], and 4D scene
+2
+
+
+Table 1. Comparison of UI-to-code training datasets. WebVibe-32K pairs multimodal inputs (Text specification, Visual page screenshots
+and local Asset sheets) with multi-page routing and browser-replayed state transitions.
+Input
+Dataset
+Text
+Visual
+Asset
+Samples
+Multi-page
+Interaction
+Verification
+Static screenshot-to-code
+Pix2Code [4]
+✗
+✓
+✗
+1.7K
+✗
+✗
+✗
+WebSight v0.2 [25]
+✗
+✓
+✗
+1.92M
+✗
+✗
+Render + Content filter
+WebCode2M [18]
+✗
+✓
+✗
+2.56M
+✗
+✗
+Render + Scorer
+Web2Code [58]
+✓
+✓
+✗
+885K
+✗
+✗
+Render + LLM refinement
+Screen-10K (ScreenCoder) [24]
+✗
+✓
+✗
+10K
+✗
+✗
+Automatic filtering
+Multi-page or interactive
+WebGen-Instruct [32]
+✓
+✗
+✗
+6.7K
+✓
+✓
+Appearance score
+WebView (WebVIA) [54]
+✓
+✓
+✗
+11K
+✗
+✓
+Render + Human spot-check
+WebVidCoding (Video2Code) [55]
+✗
+✓
+✗
+12K
+✗
+✓
+Render + Consistency checks
+InterWebCoder [52]
+✗
+✓
+✗
+1.7K
+✗
+✓
+Tests + State similarity
+WebVibe-32K (ours)
+✓
+✓
+✓
+31.5K
+✓
+✓
+Replayed state change
+previs [6]. Multimodal LLMs [22, 23] now take these ar-
+tifacts as input and write the program behind them [45,
+62, 63]. For webpages, WebCode2M [18] pairs static ren-
+dered pages with HTML at scale, while Design2Code [43],
+ScreenCoder [24], Widget2Code [60], and MRWeb [48] ad-
+vance layout, widget, and multi-page resource-aware recon-
+struction. Moving beyond static appearance to interactive
+websites, Interaction2Code [51] and Vision2Web [20] spec-
+ify target behavior with UI prototypes and requirement doc-
+uments, while IWR-Bench [7] and WebVR [8] use inter-
+action videos. On the generation side, WebVIA [54] col-
+lects multi-state screenshots with an exploring agent, and
+Video2Code [55] revisits action-critical video segments at
+higher temporal resolution. Meanwhile, UI2CodeN [57],
+RILA [19], and WebCoder [12] rely on iterative visual pol-
+ishing, test-time replay revision, or multi-turn agentic re-
+pair over evolving project states. WebSight [25] already
+renders screenshots from generated code, and backtrans-
+lation [28, 50] derives instructions from existing outputs,
+but neither verifies multi-page interactive execution. Web-
+Vibe instead derives multimodal inputs (Text, route screen-
+shots, and anonymized asset sheets) strictly from browser-
+confirmed interactive states alongside reusable execution
+contracts, enabling InteractiveCoder to generate multi-page
+interactive websites in a single pass.
+Reinforcement
+Learning
+and
+Self-Distillation.
+Execution-guided
+reinforcement
+learning
+optimizes
+code generators from runtime feedback.
+Early meth-
+ods [15, 26, 42] rely on PPO or a value critic over compiler
+and test feedback, while GRPO [41, 64] removes the critic
+by normalizing rewards within sampled rollout groups.
+Building on it, SWE-RL [49] trains on software evolution
+data, and WebGen-Agent [31] and InterWebCoder [52] op-
+timize GUI-agent or executable-test rewards for interactive
+website generation. However, compressing browser execu-
+tion into a single scalar reward discards the state transitions
+behind each failure.
+On-policy distillation [1] recovers
+token-level supervision via reverse KL to a teacher, and re-
+cent self-distillation methods [56, 61] reuse the student as a
+self-teacher conditioned on privileged context. SDPO [21]
+feeds runtime errors or passing rollouts, and visual self-
+distillation methods [5, 27, 29] extend this paradigm to
+cross-modal reasoning and static visual observations such
+as rendered charts and webpages [11]. Interactive-SDPO
+instead injects interactive visual feedback as a privileged
+context, conditioning the weight-sharing self-teacher on
+the replay interaction trace and a state-transition montage
+around the first failed action.
+3. WebVibe Construction
+To prevent unimplemented behaviors from entering the
+training prompt X, WebVibe reverses data synthesis into
+Y →X (Figure 2): it compiles a site plan into an ex-
+ecutable contract (Section 3.1), grounds visual assets and
+verifies every route and widget transition in a headless
+browser (Section 3.2), and derives the student input X
+strictly from replay-confirmed states (Section 3.3). Every
+accepted site yields both a verified supervised pair (X, Y )
+and a reusable verification environment (CX, PX) for rein-
+forcement learning.
+3.1. Task Formulation and Contract Compilation
+We formulate interactive website reconstruction as a single-
+turn multimodal program synthesis task,
+X =
+ Text, Visual, Asset
+
+,
+Y = index.html,
+(1)
+where Text is a natural-language task description, Visual is
+the ordered set of full-page route screenshots, and Asset is
+a set of visual contact sheets rendering all candidate local
+assets. The target Y is a self-contained single-file React
+application with zero external network dependencies. Be-
+cause the contact sheets pack candidate images, icons, and
+3
+
+
+Forward Synthesis
+X Prompt first
+Y
+Code later
+Gates fail in 1st pass
+Unmet requests stay in X
+WebVibe: Reverse Synthesis
+Y
+Build first
+Gates pass
+X
+Derive from facts
+1
+Plan & Compile
+2
+Ground & Build
+3
+Replay & Verify
+4
+Reverse-derive X
+   Seed     Theme + Topic+ Interaction
+Deterministic 
+Compiler
+Executable Contract CX
+Routes
+Home 
+ Catalog 
+ Detail
+→
+→
+Asset slots
+PHOTO_01 / ICON_01
+Replay assertions
+Search("atlas") 
+ Atlas only
+→
+Retrieve Assets + MLLM check
+Pictures 
+  Icons        Fonts
+ Code LLM
+Y = index.html
+All Inter-Page & Cross-Page Transitions
+Before: state a
+After: state b
+#/catalog
+Catalog
+Search books...
+Atlas of the world
+Poetry anthology
+Atlas of cities
+#/catalog
+Catalog
+Search: "atlas"
+Atlas of the world
+Atlas of cities
+Type
+"atlas"
+Pass(c; a 
+ b) = Δ
+→
+vis(a,b)  Φ
+∧
+sem(c; a 
+ b)
+→
+Catalog 
+ Detail 
+ Back
+→
+→
+Keep Atlas; hide Poetry
+Static Gates + Render Gates + MLLM Check
+ALL
+PASS
+From verified states
+Visual Route Screenshots PX
+Home
+Catalog
+Detail
+Textual Requirements
+"I want a library with book search…"
+X = (Text, Visual, Asset)
+Compiled checks CX
+Fail 
+ repair (≤2) + recheck
+→
+Discard
+SFT pair (X, Y)
+RL environment (CX, PX)
+index.html
+Executable application Y
+Home / Catalog / Detail
+img_1
+img_2
+Aa
+img_3
+img_4
+img_5
+VB
+img_6
+Asset Sheets
+Shuffled 
+Anonymized
+Figure 2. The WebVibe reverse synthesis engine (Y →X). A seeded controller and an LLM planner compile an executable contract,
+then an MLLM grounds the visual assets, and a code LLM synthesizes the site. Static, browser-replay, and render gates verify or repair the
+page before the task description is derived from replay-confirmed states.
+font specimens alongside their bare filenames into compact
+grids, the model grounds local assets visually in a single
+pass without slow multi-turn agentic file inspection.
+To prevent the template homogeneity typical of LLM-
+generated webpages, synthesis begins from a style card dis-
+tilled offline from a real website, specifying visual attributes
+(palette, typography, and layout density), paired with a sam-
+pled domain and structural budget.
+Conditioned on this
+seed, an LLM planner proposes a structured site specifi-
+cation covering pages, data collections with detail views,
+navigation links, and interactive widgets (e.g., tabs, filters,
+search, carousels, and forms) with explicit control labels
+and expected outcomes. Rather than trusting the LLM to
+write both code and tests, a deterministic compiler vali-
+dates structural reachability and compiles the plan into hash
+routes, typed asset slots, and an executable contract CX
+spanning every planned navigation journey and widget tran-
+sition. The code generator receives only the resolved routes
+and asset slots, withholding CX for browser verification.
+3.2. Synthesis and Replay Verification
+Synthesizing code before selecting visual assets often leads
+to broken paths or semantic mismatches between text and
+imagery. WebVibe therefore freezes all visual assets before
+code generation: candidate photos are retrieved by seman-
+tic tags from a 10M-image Pexels index, checked for sub-
+ject alignment by an MLLM validator that replaces off-topic
+picks, and bundled with matching icons, SVG wordmarks,
+and assigned webfonts. Conditioned on the compiled plan
+and frozen assets, code LLMs synthesize the application Y .
+Because a rendered page can still route to dead links or
+mishandle user actions, a headless browser runs every check
+c ∈CX via human-visible control labels and page regions
+(header, main, footer) after static checks on runtime
+errors and asset integrity. A navigation step passes only if
+clicking the visible control switches the route, renders the
+expected destination view and heading, and retraces cleanly
+under the browser Back button. Across the six in-page wid-
+get families (filters, search, tabs, accordions, carousels, and
+forms), a superficial DOM or pixel change does not guar-
+antee that the intended logic ran. Verification thus enforces
+non-trivial state change and semantic assertions:
+Pass(c; a →b) = ∆vis(a, b) ∧Φsem(c; a →b),
+(2)
+where ∆vis(a, b) ∈{0, 1} tests whether the main-content
+DOM text or the masked viewport around a control changes
+from state a to state b, ruling out trivial self-echoing updates
+such as a button toggling its own highlight. Beyond change
+detection, Φsem(c; a →b) ∈{0, 1} enforces the compiled
+state-flip assertions in CX, requiring target items, panels, or
+submission states to appear and excluded items to hide.
+3.3. Reverse Input Derivation
+Because code synthesis and repair alter actual DOM copy,
+control labels, and layouts relative to the initial plan, all
+three components of X are derived from the final veri-
+fied site Y so that Text, Visual, and Asset remain strictly
+aligned. Full-page screenshots (Visual) are captured across
+the planned routes of Y , while route and post-action cap-
+tures are saved as reference states PX. A text-only writer
+4
+
+
+92
+domains
+Corporate & B2B
+24.8% dental, law, logistics
+News & Media
+13.5% radio, sports, press
+Public & Nonprofit
+9.6% civic, library, charity
+Listings & Booking
+9.5% realty, tours, hotels
+E-commerce
+8.9% ceramics, bakery, books
+Web App & SaaS
+6.6% CRM, analytics, fitness
+Education
+6.3% driving, language, college
+Community Forum
+6.1% visas, CAD, astronomy
+Events
+4.1% festivals, races, fairs
+Magazine & Blog
+3.7% food, travel, science
+Portfolio & Docs
+3.5% photo, design, API docs
+Product Catalog
+3.4% plants, music, wine
+(a) Site archetypes and their 92 domains
+Carousel
+16.3%
+Accordion
+21.3%
+Tabs
+27.8%
+Search
+33.3%
+Form
+33.9%
+Filter
+48.5%
+(b) Sites with each verified in-page widget
+Figure 3. Domain and widget distributions of WebVibe-32K across 12 archetype groups, 92 domains, and six widget types.
+then generates the owner-perspective description (Text)
+strictly from DOM facts and only the links, journeys, and
+widgets confirmed by browser replay; any mention of im-
+plementation internals or unverified control labels is re-
+jected. Finally, the packer adds distractor images, icons,
+and wordmarks to the asset folder, shuffles and anonymizes
+all files (e.g., img 7.jpg), and renders the contact sheets
+(Asset) so the student policy grounds assets visually.
+Running the pipeline yields WebVibe-32K, a corpus of
+31,542 verified multi-page interactive websites across 92
+domains (Figure 3) paired with executable contracts CX and
+reference states PX for reinforcement learning. Using iso-
+lated seeds, site plans, and deduplicated assets, the same
+pipeline constructs WebVibeBench, a held-out benchmark
+of 200 multi-page interactive websites across 87 domains.
+4. Method
+We train the base MLLM policy πθ in two stages: Stage 1
+performs supervised fine-tuning (SFT) on WebVibe-32K to
+learn multi-page layout, routing syntax, and visual asset
+grounding, while Stage 2 applies browser-in-the-loop rein-
+forcement learning with Interactive-SDPO (Figure 1c).
+4.1. Supervised Fine-Tuning
+Given a multimodal specification X from Eq. (1), the pol-
+icy πθ generates a candidate application Y = (y1, . . . , yT ).
+Stage 1 initializes πθ on WebVibe-32K by minimizing the
+standard autoregressive negative log-likelihood over the T
+tokens of each verified application Y :
+LSFT(θ) = −E(X,Y )
+T
+X
+j=1
+log πθ
+ yj | X, y<j
+
+.
+(3)
+While SFT teaches the policy to emit complete multi-page
+React applications and ground visual assets, token-level im-
+itation does not verify whether generated routes and wid-
+gets execute without runtime or behavioral errors, motivat-
+ing Stage 2 reinforcement learning with browser replay.
+4.2. GRPO with Gated Execution Reward
+During reinforcement learning, executing the compiled con-
+tract CX on a rollout Y in a headless browser yields three
+signals: (1) a binary render gate g(Y ) ∈{0, 1} checking
+that Y is complete (non-truncated), mounts in React with-
+out runtime errors, and renders visible content; (2) a func-
+tional score F(Y ) ∈[0, 1], the fraction of navigation and
+widget checks c ∈CX passing Pass(c; a →b) in Eq. (2);
+and (3) a visual score V (Y ) ∈[0, 1], the mean block-wise
+visual similarity from a fixed MLLM judge across reference
+states in PX, scoring 0 on unreached states. These signals
+form the gated execution reward:
+R(Y ) = g(Y )
+ 0.5 F(Y ) + 0.5 V (Y )
+
+,
+(4)
+which assigns zero reward to unrenderable code while bal-
+ancing functional correctness and visual fidelity.
+Given a prompt X, πold samples G rollouts {Yi}G
+i=1
+with rewards {Ri}G
+i=1 and group-standardized advantages
+{ ˆAi}G
+i=1. GRPO [41] maximizes the clipped objective:
+JGRPO(θ) = E
+h
+1
+N
+PG
+i=1
+PTi
+j=1 min
+ ρi,j ˆAi,
+clip(ρi,j, 1 −ϵ, 1 + ϵ) ˆAi
+i
+,
+(5)
+where N = PG
+i=1 Ti is the group token count and ρi,j is the
+importance ratio between new and old token probabilities.
+4.3. Interactive-SDPO
+Compressing a multi-step browser replay into one scalar
+Ri discards the state transitions behind a failure and broad-
+casts ˆAi uniformly across tens of thousands of code tokens.
+Moreover, because interactive bugs lie in action-triggered
+state transitions (a →b) rather than a single static view,
+neither text-only code self-distillation [21] nor static single-
+image visual self-distillation [11] can diagnose whether a
+click switched routes, a filter updated its list, or a form com-
+pleted submission. Interactive-SDPO therefore injects in-
+teractive visual feedback from browser replay as privileged
+5
+
+
+Figure 4. State-transition montage Mi at a failed search check.
+The query filters the reference (“teacher” in the prompt) from 8
+to 3 rows (top); replay cannot find the student’s search field by its
+label, so 8 rows remain (bottom).
+context into a weight-sharing self-teacher, turning dynamic
+state discrepancies into dense token-level supervision on the
+student’s own rollouts.
+Interactive Visual Feedback.
+From the replay of rollout
+Yi, we extract privileged feedback hi = (τi, Mi). The trace
+τi logs ordered action intents, pass/fail outcomes, runtime
+errors, and expected versus observed DOM text deltas up
+to the first failed action ki. We pair it with a 2 × 2 state-
+transition montage Mi (Figure 4) stacking the reference and
+candidate viewports immediately before and after action ki.
+When Yi fails the render gate (g(Yi) = 0), hi supplies only
+the sanitized runtime error log.
+Weight-Sharing Self-Teacher.
+Injecting hi before the as-
+sistant response turns the policy πθ itself into a self-teacher
+that re-scores the student’s trajectory without a separate
+teacher network or reference code:
+si,j = πθ(· | X, yi,<j),
+ti,j = sg
+
+πθ(· | X, hi, yi,<j)
+
+,
+(6)
+where sg[·] denotes the stop-gradient operator. Over a sub-
+set SX ⊆{1, . . . , G} of defective rollouts, we minimize the
+full-vocabulary reverse KL divergence:
+LI-SDPO(θ)=E
+
+1
+NS
+X
+i∈SX
+Ti
+X
+j=1
+wi,jDKL(si,j∥ti,j)
+
+,
+(7)
+where NS = P
+i∈SX Ti is the distilled token count and
+wi,j = sg[min(2, ρi,j)] bounds policy drift from πold.
+4.4. Training Objective and Inference
+All G rollouts participate in the GRPO update, whereas dis-
+tillation focuses compute on SX: from the defective roll-
+outs EX ⊆{1, . . . , G} with valid replay diagnostics, we se-
+lect the min(K, |EX|) lowest-reward candidates. We then
+Table 2.
+Main results on Vision2Web L2.
+Agent (+ Claude
+Code): multi-turn agentic generation, from the Vision2Web [20]
+paper. One-shot: single-pass. Our models are in bold.
+Model
+FS
+VS
+Avg
+DSR
+Agent (+ Claude Code)
+Claude-Opus-4.8 [2]
+65.9
+59.1
+62.5
+98.5
+GPT-5.4 [33]
+55.2
+30.8
+43.0
+98.5
+Gemini-3-Pro [16]
+14.6
+13.3
+14.0
+65.2
+Kimi-K2.5 [47]
+61.0
+35.1
+48.1
+92.4
+Step-3.7-Flash [44]
+47.3
+22.1
+34.7
+95.5
+Seed-1.8 [40]
+13.3
+7.0
+10.2
+36.4
+Qwen3.5-397B-A17B [37]
+67.1
+35.6
+51.4
+100.0
+Qwen3.8-27B [39]
+45.7
+36.4
+41.1
+48.5
+Qwen3-VL-32B-Instruct [3]
+0.0
+0.0
+0.0
+0.0
+One-shot
+MiMo-V2.6-Flash [36]
+54.3
+45.0
+49.7
+100.0
+Qwen3.8-Flash-Next [38]
+51.1
+41.9
+46.5
+100.0
+Qwen3.8-27B [39]
+45.3
+36.3
+40.8
+92.4
+Qwen3.5-9B [37]
+20.2
+22.2
+21.2
+95.5
+Qwen3.5-4B [37]
+12.9
+14.1
+13.5
+97.0
+InteractiveCoder-4B
+51.1
+35.5
+43.3
+93.9
+vs. Qwen3.5-4B (Baseline)
++38.2
++21.4
++29.8
+—
+InteractiveCoder-9B
+55.2
+41.3
+48.2
+95.5
+vs. Qwen3.5-9B (Baseline)
++35.0
++19.1
++27.0
+—
+jointly optimize the sequence-level GRPO objective and
+the token-level self-distillation loss (λ balances transition-
+guided distillation and GRPO reward maximization):
+L(θ) = −JGRPO(θ) + λ LI-SDPO(θ),
+(8)
+At inference time, browser replay, the transition montage,
+and the teacher branch are discarded: the policy takes only
+the task input X and synthesizes Y in a single forward pass.
+5. Experiments
+We evaluate on two interactive frontend benchmarks. Vi-
+sion2Web L2 [20] comprises 66 multi-page projects speci-
+fied by UI prototypes and requirement documents, reporting
+Functional Score (FS) from GUI-agent workflows, block-
+wise Visual Score (VS), their average (Avg), and Delivery
+Success Rate (DSR), with undelivered projects scored as 0.
+WebVibeBench covers 200 multi-page interactive websites
+across 87 domains, disjoint from the SFT and RL datasets;
+it reports the render gate rate (Gate), functional replay (F),
+visual similarity (V ), and overall Score (Eq. (4));
+InteractiveCoder-4B/9B are initialized from Qwen3.5-
+4B and Qwen3.5-9B [37].
+Stage 1 fine-tunes them
+on WebVibe-32K for two epochs, and Stage 2 trains
+with Interactive-SDPO on contract-verified prompts using
+Qwen3.8-27B [39] as the visual reward judge. We compare
+against one-shot frontier and open-weight MLLMs under a
+65,536-token budget, as well as multi-turn coding agents
+with the Claude Code harness.
+6
+
+
+Table 3.
+Main results on WebVibeBench (one-shot).
+The
+strongest baseline is underlined; our models are in bold.
+Model
+Gate
+F
+V
+Score
+GLM-5.3-Flash [59]
+92.5
+47.40
+50.83
+49.11
+Qwen3.8-Flash-Next [38]
+90.5
+41.97
+53.94
+47.95
+Gemini-3.1-Pro-Preview [17]
+97.5
+35.41
+45.93
+40.67
+DeepSeek-V4.1-Flash [9]
+96.0
+38.10
+42.66
+40.40
+GPT-6 Luna [35]
+85.0
+32.18
+42.09
+37.14
+GPT-5.6 Luna [34]
+92.0
+22.43
+32.92
+27.68
+Qwen3.8-27B [39]
+61.0
+27.97
+34.05
+31.01
+Qwen3.5-9B [37]
+53.5
+8.78
+12.77
+10.77
+Qwen3.5-4B [37]
+47.5
+7.42
+10.41
+8.92
+InteractiveCoder-4B
+95.5
+67.26
+78.53
+72.89
+vs. Qwen3.5-4B (Baseline)
++48.0
++59.84
++68.12
++63.97
+InteractiveCoder-9B
+97.0
+72.00
+82.75
+77.38
+vs. Qwen3.5-9B (Baseline)
++43.5
++63.22
++69.98
++66.61
+5.1. Main Results
+Vision2Web.
+InteractiveCoder attains the highest func-
+tional score among one-shot models and matches multi-
+turn
+coding
+agents
+on
+Vision2Web
+L2
+(Table
+2).
+InteractiveCoder-9B achieves nearly 3× the functional
+score of its base model (20.2 to 55.2 FS, +35.0) and over
+2× its overall score (21.2 to 48.2 Avg), surpassing larger
+backbones such as Qwen3.8-Flash-Next (46.5 Avg) and
+Qwen3.8-27B (40.8 Avg).
+InteractiveCoder-4B reaches
+51.1 FS and 43.3 Avg, matching Qwen3.8-Flash-Next in
+functional score and outperforming the 27B variant in both
+one-shot and agentic settings. Against multi-turn coding
+agents, one-shot InteractiveCoder-9B (48.2 Avg) matches
+the 1T-parameter Kimi-K2.5 agent (48.1 Avg) and sur-
+passes GPT-5.4 (43.0 Avg) because execution-grounded
+training internalizes cross-page and in-page interactions.
+WebVibeBench.
+On our in-distribution WebVibeBench,
+our 9B and 4B models outperform all frontier and open-
+weight baselines evaluated by more than 23 points (Ta-
+ble 3).
+InteractiveCoder-9B achieves the highest over-
+all score (77.38), lifting its base model by +66.61 points.
+Compact InteractiveCoder-4B ranks second overall at
+72.89 (+63.97 over base).
+Both models surpass the
+strongest frontier baselines, GLM-5.3-Flash (49.11) and
+Qwen3.8-Flash-Next (47.95), by +23.78 to +29.43 points,
+confirming that reverse synthesis and transition-distilled RL
+jointly resolve multi-page routing and stateful widgets.
+5.2. Ablation Study
+SFT on WebVibe-32K and Stage 2 RL play complementary
+roles across both model scales: SFT establishes multi-page
+synthesis on WebVibeBench, whereas execution-guided
+RL and self-distillation drive the largest gains on out-of-
+distribution Vision2Web L2 tasks (Table 4).
+Two-epoch
+SFT provides the foundational leap on WebVibeBench
+(8.92 to 64.87 on 4B; 10.77 to 69.71 on 9B). On Vi-
+Table 4. Ablation of training stages and components. SFT trains
+for 2 epochs on WebVibe-32K. GRPO and all three SDPO variants
+train for a matched 100 RL steps from the SFT checkpoint.
+Vision2Web L2
+WebVibeBench
+Method
+FS
+VS
+Avg
+F
+V
+Score
+Qwen3.5-4B [37]
+Zero-shot
+12.93 14.05 13.49
+7.42
+10.41
+8.92
++ SFT
+21.41 18.83 20.12 57.76 71.99 64.87
+InteractiveCoder-4B
+51.11 35.52 43.31 67.26 78.53 72.89
+Qwen3.5-9B [37]
+Zero-shot
+20.20 22.19 21.20
+8.78
+12.77 10.77
++ SFT
+34.34 21.18 27.76 62.35 77.07 69.71
++ GRPO [41]
+43.39 36.15 39.77 64.17 78.97 71.57
++ SDPO w/ text trace τ
+46.67 36.22 41.45 64.54 78.56 71.55
++ SDPO w/ τ + static view
+49.71 37.02 43.36 63.93 78.49 71.21
++ SDPO w/ τ + montage M 50.51 38.61 44.56 66.16 81.31 73.74
+InteractiveCoder-9B
+55.15 41.29 48.22 72.00 82.75 77.38
+sion2Web L2, however, token-level imitation is prone to
+repetitive generation loops on long data arrays and repeated
+DOM blocks, exhausting the decoding budget before clos-
+ing the document (27.76 Avg on 9B). Because Eq. (4) as-
+signs g(Y ) = 0 to truncated outputs, GRPO directly pe-
+nalizes non-terminating repetition, improving delivery and
+lifting Vision2Web L2 by +9.05 FS and +14.97 VS (to 39.77
+Avg) and WebVibeBench to 71.57.
+The 2 × 2 transition montage M outperforms both a
+text-only trace and a static post-action view under matched
+100 RL steps (Table 4). Adding the replay trace τ alone
+lifts Vision2Web L2 by +3.28 FS, to 46.67 FS and 41.45
+Avg, while WebVibeBench Score stays level with GRPO
+(71.55 vs. 71.57). In place of M, one static post-action stu-
+dent screenshot increases Vision2Web L2 further, to 49.71
+FS and 43.36 Avg. Pairing τ with the before/after mon-
+tage M reaches 50.51 FS and 44.56 Avg on Vision2Web
+L2 (+7.12 FS and +4.79 Avg over GRPO) and 73.74 on
+WebVibeBench, where V rises from 78.97 to 81.31. Rel-
+ative to the static view, the montage adds +2.53 Score and
++2.82 V on WebVibeBench. Extending Interactive-SDPO
+to 200 steps yields InteractiveCoder-4B / 9B, more than
+doubling the post-SFT functional score on 4B (+29.70 FS)
+and adding +20.81 FS on 9B.
+5.3. Further Analysis
+Inference Cost.
+One-shot asset grounding from rendered
+contact sheets removes the multi-turn file-system explo-
+ration loop that compact models struggle to execute (Ta-
+ble 2): Qwen3-VL-32B scores 0.0 under the agentic har-
+ness and Qwen3.8-27B drops from 92.4% one-shot DSR to
+48.5% agentic DSR. In a single pass, InteractiveCoder con-
+sumes only about 60K cumulative input-plus-output tokens
+per project on Vision2Web (Figure 1d): InteractiveCoder-
+9B matches the Kimi-K2.5 agent (1T total / 32B activated
+parameters, 4.80M tokens across 114.3 turns) with 111×
+7
+
+
+Table 5. SFT data comparison on WebVibeBench.
+Training data
+Gate
+F
+V
+Score
+Zero-shot (Qwen3.5-9B [37])
+53.5
+8.78
+12.77
+10.77
+Corpus comparison (10K, 1 epoch)
+WebSight [25]
+72.0
+27.35
+33.92
+30.64
+WebVibe (w/o verification)
+76.5
+40.12
+54.07
+47.10
+WebVibe-32K scaling
+SFT 5K (1 epoch)
+72.5
+43.30
+52.36
+47.83
+SFT 10K (1 epoch)
+82.0
+48.29
+60.86
+54.58
+SFT 20K (1 epoch)
+84.5
+53.26
+66.50
+59.88
+SFT 32K (1 epoch)
+87.0
+56.17
+68.71
+62.44
+SFT 32K (2 epochs)
+94.5
+62.35
+77.07
+69.71
+4.3
+43.4
+60.3 65.4
++5.10
+Direct Route
+18.9
+70.679.5 82.8
++3.22
+Primary Navigation
+4.5
+55.658.5 63.8
++5.30
+Dropdown
+18.4
+72.1 79.583.2
++3.69
+Header Button
+24.5
+80.5
+91.5 92.5
++1.00
+Logo Return
+14.6
+61.5 69.3 72.2
++2.88
+Footer Link
+0.0
+36.739.641.6
++2.01
+Card to Detail
+21.6
+63.8
+75.076.9
++1.87
+Breadcrumb
+2.5
+47.3 51.3 55.6
++4.35
+Journey with Back
+2.7
+73.2
+82.8 85.5
++2.68
+In-page Widgets
+Base
+SFT
+GRPO
+I-SDPO
+Gain:(I-SDPO)-GRPO
+Figure 5. Per-category check pass rates on WebVibeBench.
+Figure 6. Qualitative comparison on WebVibeBench site 009688. Whole-site F, V , and Score are reported below each column.
+fewer parameters and 78× fewer tokens, while both 9B
+and 4B outperform the Step-3.7-Flash (6.05M tokens across
+108.8 turns) and Qwen3.8-27B (18.99M tokens across
+186.1 turns) agents at 98–310× lower token cost.
+SFT Data Scaling and Source Comparison.
+On Web-
+VibeBench (Table 5), 10K static screenshot-to-code pairs
+from WebSight [25] provide no supervision for multi-page
+routing or stateful widgets (30.64 Score). Removing the
+verified gates from WebVibe drops Score from 54.58 to
+47.10 (−8.17 F), confirming the value of execution-gated
+filtering. Scaling verified data from 5K to 32K yields steady
+gains across all metrics (47.83 to 62.44 at 1 epoch), and an-
+other training epoch further lifts Score to 69.71.
+Fine-Grained Capability Analysis.
+Interactive-SDPO
+consistently improves pass rates, with the largest gains on
+conditional navigation and multi-step state transitions (Fig-
+ure 5). Based on Qwen3.5-9B, it outperforms GRPO in ev-
+ery category, led by dropdown menus (+5.30), direct routes
+(+5.10), journeys with Back (+4.35), and header buttons
+(+3.69), as the transition montage M directly contrasts ex-
+pected and observed views.
+Case Study.
+Figure 6 compares generations on Web-
+VibeBench. InteractiveCoder-9B achieves Score 93.0 (F =
+92.2, V = 93.7), grounding the exact hero photo and prod-
+uct thumbnails from the contact sheets while wiring cate-
+gory filters and detail routes cleanly on #/backpacks.
+In contrast, GLM-5.3-Flash (Score 6.0) substitutes an unre-
+lated hero image and degrades category tiles into plain text
+links, DeepSeek-V4.1-Flash (Score 40.0) shifts the palette
+and breaks the product grid, and the base model (Score
+15.8) repeats broken banners with non-functional routing.
+6. Conclusion
+We presented WebVibe and Interactive-SDPO to train Inter-
+activeCoder for interactive website generation. WebVibe re-
+verses synthesis and derives multimodal inputs strictly from
+browser-verified interactions to build WebVibe-32K. Dur-
+ing Reinforcement Learning, Interactive-SDPO conditions
+a weight-sharing self-teacher on the interaction trace and a
+2 × 2 transition montage, providing token-level supervision
+at zero inference-time overhead. InteractiveCoder attains
+the highest one-shot functional score on Vision2Web L2,
+approaches multi-turn agents at far lower token cost, and
+leads all baselines on the in-distribution WebVibeBench.
+8
+
+
+References
+[1] Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr
+Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier
+Bachem. On-policy distillation of language models: Learn-
+ing from self-generated mistakes.
+In International Con-
+ference on Learning Representations, pages 21246–21263,
+2024. 3
+[2] Anthropic. Introducing Claude Opus 4.8. https://www.
+anthropic.com/news/claude-opus-4-8, 2026. 6
+[3] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv
+preprint arXiv:2511.21631, 2025. 6
+[4] Tony Beltramelli. pix2code: Generating code from a graph-
+ical user interface screenshot. In Proceedings of the ACM
+SIGCHI symposium on engineering interactive computing
+systems, pages 1–6, 2018. 3
+[5] Jinhe Bi, Peng Liao, Zengjie Jin, Volker Tresp, Fei Shen,
+Yunpu Ma, Tat-Seng Chua, et al.
+Opd-v:
+Visual on-
+policy self-distillation with modality balance. arXiv preprint
+arXiv:2608.05131, 2026. 3
+[6] Yuzhe Chen, Muxi Diao, Lele Yang, Wenbin Xu, Xuyang
+Liu, Qile Su, Changyi Liu, Jiankang Chen, Kaiyu Jiang,
+Haoyu Zhang, Hongyi Fu, Jianxiong Wang, Tianke Zhang,
+Haonan Fan, Yingxin Li, Bingyi Li, Xu Wang, Xuanyu
+Zheng, Bin Wen, Tingting Gao, Wentao Zhang, and Jiale
+Cao.
+Vibeprevisbench: Evaluating agentic coding for 4d
+scene generation in blender, 2026. 3
+[7] Yang Chen, Minghao Liu, Yufan Shen, Yunwen Li, Tianyuan
+Huang, Xinyu Fang, Tianyu Zheng, Wenxuan Huang, Cheng
+Yang, Licheng Wen, et al. Iwr-bench: Can lvlms reconstruct
+interactive webpage from a user interaction video?
+In In-
+ternational Conference on Learning Representations, pages
+52158–52189, 2026. 2, 3
+[8] Yuhong Dai, Yanlin Lai, Mitt Huang, Hangyu Guo, Ding-
+ming Li, Hongbo Peng, Haodong Li, Yingxiu Zhao, Haoran
+Lyu, Zheng Ge, et al. Webvr: Benchmarking multimodal
+llms for webpage recreation from videos via human-aligned
+visual rubrics. arXiv preprint arXiv:2603.13391, 2026. 3
+[9] DeepSeek-AI. Deepseek-v4.1-flash: Pushing the limits of kv
+cache compression, 2026. 2, 7
+[10] Muxi Diao, Wenbin Xu, Lele Yang, Xuyang Ma, Yuzhe
+Chen, Jiankang Chen, Kaiyu Jiang, Changyi Liu, Haoyu
+Zhang, Hongyi Fu, Jianxiong Wang, Tianke Zhang, Hao-
+nan Fan, Yingxin Li, Bingyi Li, Xu Wang, Xuanyu Zheng,
+Bin Wen, Tingting Gao, Han Li, Wentao Zhang, Weiran Xu,
+Kongming Liang, and Zhanyu Ma. Vibevideobench: Eval-
+uating multimodal agents on code-driven video generation,
+2026. 2
+[11] Haoyu Dong. Self-distillation policy optimization via visual
+feedback: Bridging code and visual artifacts. arXiv preprint
+arXiv:2606.10334, 2026. 3, 5
+[12] Zijun Dou, Zhen Yang, Xijun Liu, Dongzhuoran Zhou, Ao-
+han Zeng, and Jie Tang. Webcoder: Scaling general fron-
+tend development with artifact-grounded agentic reinforce-
+ment learning. arXiv preprint arXiv:2610.23104, 2026. 3
+[13] Xinyu Fang, Yuchi Wang, Weihao Yu, Rongyao Fang, Zhao-
+hai Li, Zhixun Li, Tiancheng Gu, Xilin Wei, Yuhang Zang,
+Hongsheng Li, et al. Blenderworld: Benchmarking visual
+agents for 3d creation from real-world references.
+arXiv
+preprint arXiv:2610.23986, 2026. 2
+[14] Jiaxin Ge, Zora Zhiruo Wang, Xuhui Zhou, Yi-Hao Peng,
+Sanjay Subramanian, Qinyue Tan, Maarten Sap, Alane Suhr,
+Daniel Fried, Graham Neubig, et al. Autopresent: Designing
+structured visuals from scratch. In 2025 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 2902–2911. IEEE, 2025. 2
+[15] Jonas Gehring, Kunhao Zheng, Jade Copet, Vegard Mella,
+Quentin Carbonneaux, Taco Cohen, and Gabriel Synnaeve.
+Rlef: Grounding code llms in execution feedback with rein-
+forcement learning. arXiv preprint arXiv:2410.02089, 2024.
+3
+[16] Google DeepMind. Gemini 3: Introducing the latest gemini
+ai model from google, 2025. 6
+[17] Google DeepMind. Gemini 3.1 pro: A smarter model for
+your most complex tasks.
+https://blog.google/
+innovation- and- ai/models- and- research/
+gemini-models/gemini-3-1-pro/, 2026. 7
+[18] Yi Gui, Zhen Li, Yao Wan, Yemin Shi, Hongyu Zhang, Bo-
+hua Chen, Yi Su, Dongping Chen, Siyuan Wu, Xing Zhou,
+et al. Webcode2m: A real-world dataset for code generation
+from webpage designs. In Proceedings of the ACM on Web
+Conference 2025, pages 1834–1845, 2025. 2, 3
+[19] Yilong Guo, Hanqi Chen, Zixiao Ye, Guanzhong Wang,
+Chen Yu, and Zeyu Chen.
+Rendering-in-the-loop:
+An
+execution-driven agent for interactive web development.
+arXiv preprint arXiv:2609.02088, 2026. 2, 3
+[20] Zehai He, Wenyi Hong, Zhen Yang, Ziyang Pan, Mingdao
+Liu, Xiaotao Gu, and Jie Tang. Vision2web: A hierarchical
+benchmark for visual website development with agent ver-
+ification. arXiv preprint arXiv:2603.26648, 2026. 1, 2, 3,
+6
+[21] Jonas H¨ubotter, Frederike L¨ubeck, Lejs Behric, Anton Bau-
+mann, Marco Bagatella, Daniel Marta, Ido Hakimi, Idan
+Shenfeld, Thomas Kleine Buening, Carlos Guestrin, et al.
+Reinforcement learning via self-distillation. arXiv preprint
+arXiv:2601.20802, 2026. 3, 5
+[22] Tianxiang Jiang, Sheng Xia, Yicheng Xu, Linquan Wu, Xi-
+angyu Zeng, Limin Wang, Yu Qiao, and Yi Wang. Vknowu:
+Evaluating visual knowledge understanding in multimodal
+llms. arXiv preprint arXiv:2511.20272, 2025. 3
+[23] Tianxiang Jiang, Linquan Wu, Sheng Xia, Songze Li, Ziang
+Yan, Haoyu Yang, Yu Qiao, and Yi Wang. Imagine before
+you predict: Interleaved latent visual reasoning for video
+event prediction. In Proceedings of the 2026 Conference on
+Empirical Methods in Natural Language Processing, pages
+52600–52621, 2026. 3
+[24] Yilei Jiang, Yaozhi Zheng, Yuxuan Wan, Jiaming Han, Qun-
+zhong Wang, Michael R Lyu, and Xiangyu Yue.
+Screen-
+coder: Advancing visual-to-code generation for front-end
+automation via modular multimodal agents. In Proceedings
+of the 2026 Conference on Empirical Methods in Natural
+Language Processing, pages 51704–51726, 2026. 3
+9
+
+
+[25] Hugo Laurenc¸on, L´eo Tronchon, and Victor Sanh. Unlock-
+ing the conversion of web screenshots into html code with the
+websight dataset. arXiv preprint arXiv:2403.09029, 2024. 2,
+3, 8
+[26] Hung Le, Yue Wang, Akhilesh Deepak Gotmare, Silvio
+Savarese, and Steven Chu Hong Hoi.
+Coderl: Mastering
+code generation through pretrained models and deep rein-
+forcement learning. Advances in Neural Information Pro-
+cessing Systems, 35:21314–21328, 2022. 3
+[27] Pengyu Li, Zhitao Gao, Lingling Zhang, Muye Huang,
+Yuanming Li, Zesheng Yang, Fangzhi Xu, and Jun Liu.
+Visual-opsd:
+Cross-modal on-policy self-distillation for
+efficient unified multimodal reasoning.
+arXiv preprint
+arXiv:2606.18974, 2026. 3
+[28] Xian Li, Ping Yu, Chunting Zhou, Timo Schick, Omer Levy,
+Luke Zettlemoyer, Jason Weston, and Mike Lewis.
+Self-
+alignment with instruction backtranslation, 2024. 3
+[29] Yijun Liang, Yunjie Tian, Yijiang Li, Yuqi Jia, Kaishen
+Wang, Tianyi Zhou, and Di Fu.
+Visual contrastive self-
+distillation. arXiv preprint arXiv:2607.21556, 2026. 3
+[30] Shuo Lu, Yinuo Xu, Kecheng Yu, Siru Jiang, Yong-
+can Yu, Yubin Wang, Haitao Yang, Yuxiang Zhang, Bin
+Wang, Ran He, et al.
+Worldcoder-bench: Benchmarking
+physically grounded 3d world synthesis.
+arXiv preprint
+arXiv:2606.01869, 2026. 2
+[31] Zimu Lu, Houxing Ren, Yunqiao Yang, Ke Wang, Zhuo-
+fan Zong, Junting Pan, Mingjie Zhan, and Hongsheng Li.
+Webgen-agent:
+Enhancing interactive website generation
+with multi-level feedback and step-level reinforcement learn-
+ing, 2025. 2, 3
+[32] Zimu Lu, Yunqiao Yang, Houxing Ren, Haotian Hou, Han
+Xiao, Ke Wang, Weikang Shi, Aojun Zhou, Mingjie Zhan,
+and Hongsheng Li.
+Webgen-bench: Evaluating llms on
+generating interactive and functional websites from scratch,
+2025. 2, 3
+[33] OpenAI. Introducing gpt-5.4. https://openai.com/
+index/introducing-gpt-5-4/, 2026. 2, 6
+[34] OpenAI. GPT-5.6: Frontier intelligence that scales with your
+ambition.
+https://openai.com/index/gpt-5-
+6/, 2026. 7
+[35] OpenAI.
+Introducing GPT-6 Sol and Luna.
+https://
+openai.com/index/introducing-gpt-6-sol-
+and-luna/, 2026. 7
+[36] Zongming Qiao, Ziyue Hua, Zirui Ou, Zihao Yue, Zihan
+Jiang, Zhuo Huang, Zhiyang Chen, Zhixian Zheng, Zhipeng
+Xu, Zhengrui Ma, et al.
+Mimo-v2. 6: Scaling reinforce-
+ment learning towards self-improvement.
+arXiv preprint
+arXiv:2610.11959, 2026. 6
+[37] Qwen Team. Qwen3.5: Towards native multimodal agents,
+2026. 6, 7, 8
+[38] Qwen Team. Qwen3.8-Flash-Next: A new architecture, to-
+wards ultimate cost-efficiency, 2026. 2, 6, 7
+[39] Qwen Team.
+Qwen3.8-Max: A new bar for coding and
+cowork, 2026. 2, 6, 7
+[40] Bytedance Seed. Seed1. 8 model card: Towards generalized
+real-world agency. arXiv preprint arXiv:2603.20633, 2026.
+6
+[41] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, YK Li,
+Yang Wu, et al. Deepseekmath: Pushing the limits of math-
+ematical reasoning in open language models. arXiv preprint
+arXiv:2402.03300, 2024. 1, 2, 3, 5, 7
+[42] Parshin Shojaee, Aneesh Jain, Sindhu Tipirneni, and Chan-
+dan K Reddy. Execution-based code generation using deep
+reinforcement learning.
+arXiv preprint arXiv:2301.13816,
+2023. 3
+[43] Chenglei Si, Yanzhe Zhang, Ryan Li, Zhengyuan Yang,
+Ruibo Liu, and Diyi Yang.
+Design2code: Benchmarking
+multimodal code generation for automated front-end engi-
+neering. In Proceedings of the 2025 Conference of the Na-
+tions of the Americas Chapter of the Association for Com-
+putational Linguistics: Human Language Technologies (Vol-
+ume 1: Long Papers), pages 3956–3974, 2025. 2, 3
+[44] StepFun. Step-3.7-flash. https://huggingface.co/
+stepfun-ai/Step-3.7-Flash, 2026. 6
+[45] Qiushi Sun, Jingyang Gong, Yang Liu, Qiaosheng Chen, Lei
+Li, Kai Chen, Qipeng Guo, Ben Kao, and Fei Yuan. Janus-
+coder: Towards a foundational visual-programmatic inter-
+face for code intelligence. In International Conference on
+Learning Representations, pages 138527–138567, 2026. 3
+[46] Zitian Tang, Xu Zhang, Jianbo Yuan, Yang Zou, Varad Gun-
+jal, Songyao Jiang, and Davide Modolo. Mm-recoder: Ad-
+vancing chart-to-code generation with reinforcement learn-
+ing and self-correction.
+In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 22164–22173, 2026. 2
+[47] Kimi Team, Tongtong Bai, Yifan Bai, Yiping Bao, SH Cai,
+Yuan Cao, Ziwei Chai, Y Charles, HS Che, Cheng Chen,
+et al. Kimi k2. 5: Visual agentic intelligence. arXiv preprint
+arXiv:2602.02276, 2026. 2, 6
+[48] Yuxuan Wan, Yi Dong, Jingyu Xiao, Yintong Huo, Wenxuan
+Wang, and Michael R Lyu. Mrweb: An exploration of gener-
+ating multi-page resource-aware web code from ui designs.
+arXiv preprint arXiv:2412.15310, 2024. 3
+[49] Yuxiang Wei, Olivier Duchenne, Jade Copet, Quentin Car-
+bonneaux, Lingming Zhang, Daniel Fried, Gabriel Syn-
+naeve, Rishabh Singh, and Sida I. Wang. Swe-rl: Advancing
+llm reasoning via reinforcement learning on open software
+evolution, 2025. 3
+[50] Yutong Wu, Di Huang, Wenxuan Shi, Wei Wang, Lingzhe
+Gao, Shihao Liu, Ziyuan Nan, Kaizhao Yuan, Rui Zhang,
+Xishan Zhang, Zidong Du, Qi Guo, Yewen Pu, Dawei Yin,
+Xing Hu, and Yunji Chen.
+Inversecoder: Self-improving
+instruction-tuned code llms with inverse-instruct, 2024. 3
+[51] Jingyu Xiao, Yuxuan Wan, Yintong Huo, Zixin Wang,
+Xinyi Xu, Wenxuan Wang, Zhiyao Xu, Yuhang Wang, and
+Michael R Lyu.
+Interaction2code: Benchmarking mllm-
+based interactive webpage code generation from interactive
+prototyping. In 2025 40th IEEE/ACM International Confer-
+ence on Automated Software Engineering (ASE), pages 241–
+253. IEEE, 2025. 3
+[52] Jingyu Xiao, Dasen Dai, Yuxuan Wan, Jen-tse Huang, Yin-
+tong Huo, Hongyu Zhang, and Michael R Lyu.
+Interwe-
+bcoder: Learning interactive webpage generation from ex-
+10
+
+
+ecutable tests via reinforcement learning.
+arXiv preprint
+arXiv:2610.28610, 2026. 2, 3
+[53] Ximing Xing, Juncheng Hu, Guotao Liang, Jing Zhang,
+Dong Xu, and Qian Yu.
+Empowering llms to understand
+and generate complex vector graphics.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition, pages 19487–19497, 2025. 2
+[54] Mingde Xu, Zhen Yang, Wenyi Hong, Lihang Pan, Xinyue
+Fan, Yan Wang, Xiaotao Gu, Bin Xu, and Jie Tang. Webvia:
+A web-based vision-language agentic framework for inter-
+active and verifiable ui-to-code generation. arXiv preprint
+arXiv:2511.06251, 2025. 2, 3
+[55] Mingde Xu, Zhen Yang, Yan Wang, Yu Wang, Xijun
+Liu, Zijun Dou, Wenyi Hong, Xiaotao Gu, Bin Xu, and
+Jie Tang.
+Video2code: Generating interactive webpages
+from ui videos via action-aware revisit.
+arXiv preprint
+arXiv:2606.20711, 2026. 2, 3
+[56] Chenxu Yang, Chuanyu Qin, Qingyi Si, Minghui Chen,
+Naibin Gu, Dingyu Yao, Zheng Lin, Weiping Wang, Jiaqi
+Wang, and Nan Duan.
+Self-distilled rlvr.
+arXiv preprint
+arXiv:2604.03128, 2026. 3
+[57] Zhen Yang, Wenyi Hong, Mingde Xu, Xinyue Fan, Weihan
+Wang, Jiale Cheng, Xiaotao Gu, and Jie Tang.
+Ui2codeˆ
+n: Ui-to-code generation as interactive visual optimization.
+arXiv preprint arXiv:2511.08195, 2025. 3
+[58] Sukmin Yun, Haokun Lin, Rusiru Thushara, Mohammad Q
+Bhat, Yongxin Wang, Zutao Jiang, Mingkai Deng, Jinhong
+Wang, Tianhua Tao, Junbo Li, et al. Web2code: A large-
+scale webpage-to-code dataset and evaluation framework for
+multimodal llms. Advances in neural information processing
+systems, 37:112134–112157, 2024. 2, 3
+[59] Aohan Zeng, Xin Lv, Zhenyu Hou, Zhengxiao Du, Qinkai
+Zheng, Bin Chen, Da Yin, Chendi Ge, Chenghua Huang,
+Chengxing Xie, et al. Glm-5: from vibe coding to agentic
+engineering. arXiv preprint arXiv:2602.15763, 2026. 2, 7
+[60] Houston H Zhang, Tao Zhang, Baoze Lin, Yuanqi Xue,
+Yincheng Zhu, Huan Liu, Li Gu, Linfeng Ye, Ziqiang Wang,
+Xinxin Zuo, et al. Widget2code: From visual widgets to ui
+code via multimodal llms. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition,
+pages 20293–20302, 2026. 3
+[61] Siyan Zhao, Zhihui Xie, Mengchen Liu, Jing Huang, Guan
+Pang, Feiyu Chen, and Aditya Grover.
+Self-distilled rea-
+soner: On-policy self-distillation for large language models.
+arXiv preprint arXiv:2601.18734, 2026. 3
+[62] Xuanle Zhao, Deyang Jiang, Zhixiong Zeng, Lei Chen,
+Haoyue Yang, Haibo Qiu, Jing Huang, Yufeng Zhong, Lim-
+ing Zheng, Yilin Cao, et al. Vincicoder: Unifying multi-
+modal code generation via coarse-to-fine visual reinforce-
+ment learning. arXiv preprint arXiv:2511.00391, 2025. 3
+[63] Xuanle Zhao, Qiushi Sun, Jingyu Xiao, Xuexin Liu, Haoyue
+Yang, Qiaosheng Chen, Xianzhen Luo, Jing Huang, Yufeng
+Zhong, Lei Chen, et al.
+Beyond nl2code: A structured
+survey of multimodal code intelligence.
+arXiv preprint
+arXiv:2606.15932, 2026. 3
+[64] Qihao Zhu, Daya Guo, Zhihong Shao, Dejian Yang, Peiyi
+Wang, Runxin Xu, Y Wu, Yukun Li, Huazuo Gao, Shi-
+rong Ma, et al.
+Deepseek-coder-v2: Breaking the barrier
+of closed-source models in code intelligence. arXiv preprint
+arXiv:2406.11931, 2024. 3
+11

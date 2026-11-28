@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-27</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-28</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 35 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-27 22:39:47 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 22:11:26 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>11 月 27 日论文日报：精读 15 篇、速读 20 篇，共 35 篇。</p>
-<p>两篇 9.0 分精读最值得看：一篇关注大模型如何随持续输入调整权重以实现个性化，另一篇探讨如何在没有外部参考标注的情况下评估用户模拟器的角色一致性。</p>
-<p>不妨先读角色一致性那篇，带着一个问题看：没有标准答案，怎么判断模型有没有“出戏”？</p>
+<p>11 月 28 日论文日报：共筛出 35 篇推荐，15 篇精读、20 篇速读。</p>
+<p>两篇 9.0 分精读最值得看：ContextFact 关注长期对话中如何记住带有上下文的事实，Managing Verification Debt 则讨论人机科研合作中如何管理积压的验证工作。</p>
+<p>如果你常用 AI 助手，建议先读 ContextFact，再速读 8.0 分的 HoMe，对照看看两篇分别关注记忆层面的什么问题。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -83,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="WASP: Continual Weight Adaptation for Streaming LLM Personalization">WASP: Continual Weight Adaptation for Streaming LLM Personalization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evaluating Persona Consistency in LLM User Simulators Without External Reference Annotations">Evaluating Persona Consistency in LLM User Simulators Without External Reference Annotations</span></li><li><span class="dpr-home-dashboard-paper-title" title="Exploring Multi-Player Social Games as Verifiable Training Grounds for Large Language Models">Exploring Multi-Player Social Games as Verifiable Training Grounds for Large Language Models</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ContextFact: Remembering Facts in Context for Long-Term Conversational Agents">ContextFact: Remembering Facts in Context for Long-Term Conversational Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Managing Verification Debt: A Framework for Responsible Human-AI Research Partnerships">Managing Verification Debt: A Framework for Responsible Human-AI Research Partnerships</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning from Human Corrections through Temporal Preferences">Learning from Human Corrections through Temporal Preferences</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Testing for Coordination Failures in Cooperative Multi-Agent Reinforcement Learning">Testing for Coordination Failures in Cooperative Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="mini-psych-agent: Evaluating Human-Like Behavior in LLM Agents through Interactive Psychological Environments">mini-psych-agent: Evaluating Human-Like Behavior in LLM Agents through Interactive Psychological Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="COGENT: A Modular Cognitive Architecture for Agentic User Simulation">COGENT: A Modular Cognitive Architecture for Agentic User Simulation</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="HoMe: Toward Practical Harness Optimization of Memory Systems for AI Assistants">HoMe: Toward Practical Harness Optimization of Memory Systems for AI Assistants</span></li><li><span class="dpr-home-dashboard-paper-title" title="Surface Cues Over Structure: Probing LLM Behavior on Brain Connectivity Graphs">Surface Cues Over Structure: Probing LLM Behavior on Brain Connectivity Graphs</span></li><li><span class="dpr-home-dashboard-paper-title" title="AV-FLARE: Feature-Level Reliability Estimation for Multimodal Emotion Recognition">AV-FLARE: Feature-Level Reliability Estimation for Multimodal Emotion Recognition</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>5</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
 </section>
 </div>
 
