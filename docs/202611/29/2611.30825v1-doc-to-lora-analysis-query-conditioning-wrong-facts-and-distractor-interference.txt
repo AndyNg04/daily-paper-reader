@@ -1,0 +1,549 @@
+Title: Doc-to-LoRA Analysis: Query Conditioning, Wrong Facts, and Distractor Interference
+
+URL Source: https://arxiv.org/pdf/2611.30825v1
+
+Published Time: Tue, 24 Nov 2026 05:49:41 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# Doc-to-LoRA Analysis: Query Conditioning, Wrong Facts, and Distractor Interference 
+
+Jesper Derehag 1
+
+# Abstract 
+
+Doc-to-LoRA (D2L) compiles documents into low-rank adapters, allowing language models to use their contents without repeatedly processing the original text. We investigate its suitability for internalizing user memories through factual ques-tion answering, controlled interventions, and a production MidBrain memory pipeline. Across Gemma-2-2B and Qwen3-4B, D2L loses accuracy relative to in-context learning, with additional documents introducing substantial interference. Single-document errors frequently match answers to other questions about the same passage, sug-gesting unreliable question–answer attribution. Layer-wise interventions show that interference accumulates across depth, with more concentrated early damage at larger bank sizes on Gemma. With eight documents, applying the full bank in the initial layers gives similar accuracy to with-holding all document contributions there. Source membership is detectable in intermediate states, but trained readers do not reliably resolve the in-terference. On PersonaMem-v2, joint compilation and normalized adapter composition achieve ac-curacy close to consolidated text memory when retrieved episodes remain text, but the resulting token savings are modest. Measured throughput gains also depend on model and batch size despite substantial reductions in analytical compute. To-gether, these findings limit the practical case for D2L as a replacement for text-based memory and motivate investigating online-learning methods that acquire personalized behavior from interac-tions in which memory is used. 
+
+# 1. Introduction 
+
+Our memory system, MidBrain 1, gives each agent–user pair a consolidated semantic and procedural memory, derived from episodic memory that is itself retrieved per query (Tul-ving, 1972; Derehag et al., 2026). In MidBrain’s production       
+
+> 1Midbrain. Correspondence to: Jesper Derehag <jes-per@midbrain.ai>.
+> 1https://midbrain.ai
+
+system, the consolidated memory is injected as part of the context. The same consolidated memory is added to the majority of requests, and the model repeatedly processes that text during inference. We therefore investigate whether this memory can be internalized, that is, made part of the model rather than part of the context. Doc-to-LoRA (D2L) (Charakorn et al., 2026) is a candidate for this internalization. A hypernetwork, meta-trained to approximate context distillation (Snell et al., 2022), maps a document to a rank-8 adapter (Hu et al., 2022) in one forward pass, and the adapter is installed in the model in place of the document. When several documents are sup-plied, D2L adds their adapters before the model processes the request. This composition rule is useful when chunks of one document should contribute together, yet it also means that an adapter can affect a request even when its document is irrelevant. The released compilers recover much of the in-context accuracy on single factual documents, while accu-racy collapses when several document adapters are summed (Section 4.2). We evaluate D2L as the internalization mechanism for Mid-Brain. The analysis asks where document-conditioned com-putation is lost, how composition introduces interference, and what these failures imply for using compiled user mem-ory. It addresses three questions. 
+
+RQ1 Can D2L adapters reach in-context learning (ICL) parity when the memory is a single document? 
+
+RQ1.1 Is document content detectable in the com-piler latent, and what passage content appears in incorrect answers? 
+
+RQ1.2 Can a different readout, compiler fine-tuning, or a write fitted to one passage close the gap? 
+
+RQ1.3 Which part of the in-context computation does the adapter fail to supply? 
+
+RQ2 Can D2L selectively ignore irrelevant documents in the way attention does when the memory consists of several documents? 
+
+RQ2.1 How much of the composition loss can uni-form update normalization recover? 
+
+RQ2.2 In which layers do the distractors do their damage, and in which does the source do its useful work? 
+
+RQ2.3 Can the model’s state in those layers tell the source from the distractors? 1arXiv:2611.30825v1 [cs.LG] 23 Nov 2026 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+RQ3 Can compiled memory provide composable user memory with a practical serving-cost advantage over text? 
+
+This paper makes the following contributions: 
+
+1. We characterize single-document errors: 46% of incor-rect D2L responses on teacher-correct questions match another answer from the same passage. Readout and fitting controls leave a gap to ICL at the tested budgets (Section 4.1). 2. We localize composition damage across model depth. On Gemma at K = 8 , applying the full bank below layer 8 gives .611 F1, close to .633 when those layers receive no document contributions; at K = 16 , the former falls to .111. The interventions distinguish accumulated inter-ference from the cost of withholding source information (Figure 3). 3. We assess compiled production memory and serving cost. Joint compilation gives .391 accuracy against .390 for text on PersonaMem-v2, but throughput advantages depend on model and batch size. These measurements constrain the practical case for replacing text memory (Table 5 and Figure 5). 
+
+# 2. Related Work 
+
+Context distillation and generated adapters. Context distillation trains a model without a context to match the predictions it makes with that context available (Askell et al., 2021; Snell et al., 2022). Prior work applies this idea to fixed inputs, entity updates, and prompts (Choi et al., 2023; Pad-manabhan et al., 2023; Bhargava et al., 2024). For knowl-edge injection, SELF-PARAM, Knowledge Modules, and prompt distillation train a student for each context using generated question–answer pairs, a document-conditioned teacher’s hidden states, or the prompted model itself (Wang et al., 2025; Caccia et al., 2025; Kujanpää et al., 2025). Hypernetworks remove the per-context optimization: Hy-perTuning and HINT generate modules from examples or instructions (Phang et al., 2023; Ivison et al., 2023), while Generative Adapter maps a context to low-rank adapters (Chen et al., 2025). Text-to-LoRA maps task descriptions to adapters (Charakorn et al., 2025); D2L maps documents by meta-learning context distillation (Charakorn et al., 2026); and SHINE reuses the frozen model’s layers as the hypernet-work (Liu et al., 2026). We use the released D2L compilers and leave the hypernetwork frozen except in the compiler-tuning controls. 
+
+Analyses of adapters as memory. LoRA capacity has been characterized as a function of rank and sequence length (Xu et al., 2026), while another study finds that adapters re-stricted to the first half of the layers and to feed-forward weights store facts better than late-layer or attention-only adapters on Llama-3.1-8B (Back et al., 2026). Mostly Read-ing (Pulici et al., 2026) argues that open-book scores mostly measure a reading behavior shared by all adapters, and uses cloze (fill-in-the-blank) probes (Taylor, 1953) to isolate stored content; merges of sixteen or more adapters keep 87–89% of the open-book advantage and 12–16% of the cloze advantage. COIN shows that knowledge learned by next-token prediction becomes dependent on its preceding context (Zhou et al., 2026). Those studies analyze trained adapters. We analyze generated adapters with a fixed com-piler and use exact interventions on the composed state to localize failure. 
+
+Work building on D2L. The Override Gap (Cheng et al., 2026) attributes D2L’s failure under knowledge conflict to an adapter margin that is roughly constant across documents and improves accuracy by scaling the adapter in selected lay-ers. Our normalization control measures how much compo-sition loss can be recovered by uniformly scaling document updates. Doc-to-Atom compiles typed atoms into micro-LoRAs with retrieval keys and assembles a query-specific adapter from the top-ranked atoms, attributing D2L’s errors to interference from irrelevant content in one monolithic adapter (Diao et al., 2026). Its composition retrieves over a key bank that grows with memory and applies the selection before the prompt is processed. The oracles in Section 4.2.2 measure the ceiling of source selection from layer zero, while the probes measure source membership information in hidden states. Zuo et al. compare document adapters with compressed KV caches (Zuo et al., 2026); TMEM up-dates LoRA weights online within an episode (Ren et al., 2026), and RPMem and DPPM build user memory from D2L-style compilers trained on each benchmark’s own ques-tions (Zhao et al., 2026; Chen et al., 2026). These works leave the location of composition failure within the network unresolved. 
+
+Knowledge editing, adapter composition, context com-pression. Feed-forward layers act as key–value memo-ries (Geva et al., 2021), and ROME, MEMIT, MEND, and WISE write or route facts into them (Meng et al., 2022; 2023; Mitchell et al., 2022; Wang et al., 2024); D2L adapts the same MLP down-projections while taking free text as in-put. Task arithmetic, TIES-Merging, and LoraHub combine trained adapters by addition, sign resolution, or searched weights (Ilharco et al., 2023; Yadav et al., 2023; Huang et al., 2024). D2L sums independently generated adapters without weights, and the readers we analyze reweight that sum per rank. Gisting, MEND, and Cartridges compress a context into tokens or a trained KV prefix (Mu et al., 2023; Li et al., 2024b; Eyuboglu et al., 2026); prompt compression and KV eviction reduce the positions attended (Jiang et al., 2023; Pan et al., 2024; Zhang et al., 2023; Li et al., 2024a). Our serving comparison uses full-prefill ICL. 2Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Agent memory and user-memory benchmarks. Agent memory systems manage different context tiers and consoli-date facts over long histories (Packer et al., 2023; Chhikara et al., 2025; Xu et al., 2025; Maharana et al., 2024; Wu et al., 2025). PersonaMem-v2 evaluates implicit preference infer-ence over 32K-token histories (Jiang et al., 2025). We use it to measure the utility of compiled state, with MidBrain serving as a fixed memory provider. 
+
+# 3. Methods 
+
+3.1. Compiled representation and composition 
+
+We use the released D2L compilers (Charakorn et al., 2026) for Gemma-2-2B-it (Gemma Team, 2024) and Qwen3-4B-Instruct-2507 (Yang et al., 2025). The architecture, compo-sition rule and bias adapter described here are from D2L. We introduce the per-rank notation and gating interventions below. Figure 1 shows the native D2L pipeline. At write time, a frozen copy of the target model reads a document d.A Perceiver-style hypernetwork then converts the resulting layer activations into a LoRA adapter: for each MLP layer 
+
+l, it produces two rank-8 matrices, Al,d and Bl,d , for the layer’s down-projection. The hypernetwork was trained by context distillation. The target model is frozen; compiler and adapter updates are restricted to the fine-tuning and passage-fitting controls. Thus, a document is compiled once into model state and does not need to remain in the serving prompt. We describe one layer at one token position, omitting layer and token indices throughout the equations below. Let x be the MLP down-projection input, z its base output, and z′ its modified output. The residual hres enters the MLP branch after attention, and hout is the block output passed to the next layer. N is Gemma’s post-MLP normalization, or the identity for Qwen. For document d, Ad maps x into rank space and Bd maps back to the down-projection output space. We include all adapter scaling in these factors, absorbing the fixed imple-mentation scale into Bd. The same convention applies to the shared bias factors A0, B 0. Native D2L sums over the supplied documents: 
+
+z = Wdown xz′ = z + X
+
+> d
+
+BdAdx + B0A0xhout = hres + N (z′)
+
+(1) Both document and bias adapters have rank R = 8 . The shared bias is added once; the subscript 0 does not denote the first document or rank. Appendix A relates this matrix orientation to the row-stored factors in the implementation. The ICL reference gives the same model the same docu-
+
+Table 1. Factual-QA evaluation sets. Diagnostic baselines are specific to the set and intervention runtime; their scores are not pooled.               
+
+> Set Questions Purpose / results SQuAD test (200 sources) 1,127 Reader comparison, Fig. 2 SQuAD development (180) 1,260 Localization, Fig. 3 SQuAD diagnostic (57) 400 Readout, Table 2 Mixed-task diagnostic 402 Transplants/masks, Table 3 SQuAD passage fits (160) 864 Rank/coverage, Appendix B DROP/ROPES (612) 1,934 Localization, Fig. 3(b)
+
+ments as text in its context. We call this text-conditioned model the teacher , because its behavior is the reference that the compiled state is intended to reproduce. A single-document comparison measures how closely the adapter reproduces the model’s behavior when it reads the docu-ment directly. For composition, a bank is the set of K
+
+documents whose adapter contributions are summed for one request (Figure 1). Each bank has one answer-bearing docu-ment, called the source , and K − 1 documents that do not answer the question, called distractors . This arrangement tests whether the source’s useful information survives the addition of unrelated compiled states. This is a distractor-robustness test, not a test of combining jointly necessary sources. Source selection is an oracle control here; a general user-memory system must also allow several memories to contribute to one request. 
+
+3.2. Evaluation sets 
+
+We use SQuAD, DROP, and ROPES, the factual-QA bench-marks used by the original D2L study (Rajpurkar et al., 2016; Dua et al., 2019; Lin et al., 2019; Charakorn et al., 2026). Unless a paragraph states otherwise, the metric is token F1. Qwen answers in full sentences, which token F1 scores poorly against short reference spans, so for Qwen we also report answer containment and compare each condition with Qwen’s own single-document score. Appendix A.2 gives the construction and size of every set. 
+
+3.3. Single-document diagnostics Retention (RQ1.1). A trained probe predicts passage-token presence from the compiler latent before conversion into LoRA factors. This measures the latent, not the final adapter. Separately, we check whether incorrect D2L answers match passage spans or another question’s reference answer. 
+
+Readout, compiler, and rank (RQ1.2). We compare the post-block, write-site, and gated readers defined in Sec-tion 3.5 with native D2L, fine-tune the compiler alone or jointly with a reader, and fit rank-8–64 adapters to individual passages using generated questions. We report passage-fit accuracy separately for answers covered and not covered by those questions. We also test a question-conditioned compiler. 3Doc-to-LoRA Analysis: Query Conditioning and Interference Write time (once per document)                                     
+
+> Document d
+> bank: source d1,distractors d2, . . . , d K
+> Layer 0Layer 1Layer l· · · · · ·
+> Perceiver ψPerceiver ψPerceiver ψ
+> layer-0input layer-1input layer-linput
+> LoRA LoRA LoRA
+> For a bank, the factors of
+> d1, . . . , d Kare concatenated along the rank dimension:
+> 8Kcomponents, unit weight
+> Serving time (every request)
+> Question (no document text) Layer 0
+> Attention MLP up/gate Down-proj. +
+> Layer 1
+> Attention MLP up/gate Down-proj. +
+> Layer l
+> Attention MLP up/gate Down-proj. +
+> · · · · · · Answer
+> input text frozen model trained compiler generated adapter
+
+Figure 1. Doc-to-LoRA. At write time the frozen model reads a document, and the Perceiver compiler ψ turns the input to each layer l
+
+into rank-8 factors Al,d and Bl,d . The retention probe reads the latent between the Perceiver and the output head. One compiler serves all layers, with a separate output head for each layer. At serving time the prompt holds only the question. The teal arrows show where LoRA adds the document and shared bias contributions to the base down-projection output z, producing the modified output z′ (Equation 1). The student-layer detail omits normalization and residual connections. Each document in a bank is compiled separately, and the factors of the source and the distractors are concatenated along the rank dimension. 
+
+Missing computation (RQ1.3). Hidden-state transplants replace native states with teacher states at question positions, question plus answer-history positions, or all shared posi-tions. Document-attention masks restrict which positions can read the document. 
+
+3.4. Multi-document diagnostics Update size (RQ2.1). Uniform normalization scales each document’s Ad by K−β . Development data select β = 0 .5
+
+on both models. This reduces update magnitude without selecting documents. A source-only mask retains the known source’s adapter con-tribution and removes all distractor contributions. A silent bank removes all document contributions. Both retain the shared bias. These diagnostic masks are prescribed; Sec-tion 3.5 describes learned readers, including predicted rank gates. 
+
+Damage and useful work by layer (RQ2.2). A layer-prefix oracle retains native composition below layer L and applies the source-only mask from L onward, measuring interference accumulated in the earlier layers. A bank-silent schedule instead silences the bank below L, measuring the cost of withholding early source contributions. Additional interventions delay masking or source application until the end of prompt processing, testing whether later intervention can recover accuracy. Appendix A.4 specifies the schedules and cache handling. 
+
+Separability (RQ2.3). Membership probes predict source membership from a layer’s hidden state and a key for each rank. We measure held-out AUC and test whether gates derived from the probes improve generated answers. 
+
+3.5. Trained readers 
+
+We test three readers that modify how frozen document adapters affect the model, targeting single-document accu-racy (RQ1.2) and distractor interference (RQ2.3). In reader inputs, Ad, B d denote the factors for all documents in the bank. A gated reader predicts a vector gd of eight rank multipliers for each document: 
+
+gd = Gd(hres , x ; Ad, B d)
+
+z′ = z + X
+
+> d
+
+Bd(gd⊙Adx) + B0A0x (2) A write-site reader uses the native down-projection output to predict a correction, then adds it to that output: 
+
+z′ ← z′ + Rwrite (hres , x, z ′; Ad, B d) (3) A post-block reader instead adds its correction to the native block output. It receives the individual rank effects and the 4Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+shared bias effect: 
+
+Ed = Bd diag( Adx)
+
+h′ 
+
+> out
+
+= hout + Rpost (hout ; Ed, B 0A0x) (4) Here diag places a vector’s entries on a diagonal matrix. Each column of Ed is one rank’s contribution; the reader receives Ed for every document. This correction is added after normalization and residual addition. The compiled factors and shared bias remain frozen. All readers are trained on SQuAD; the single-document refer-ence uses K = 1 only, while the composition readers use mixed-K banks. Gates start at one and additive corrections at zero, so every reader initially reproduces native D2L. Gated readers also receive source-membership supervision. Appendix A.5 gives the architectures and training protocols. 
+
+3.6. D2L on MidBrain MidBrain on PersonaMem-v2 (RQ3). The memories are produced by the unchanged production MidBrain pipeline. It combines episodic and consolidated retrieval, retaining episodic memories as unmodified source material. Indi-vidual episodes are expected to be accessed infrequently, whereas the smaller set of consolidated memories is reused more often. We therefore compile consolidated memory, where repeated use can amortize compilation, and retain retrieved episodes as text. We use full history as text as the baseline and compare MidBrain’s consolidated-memory prompt supplied as text with the same prompt compiled jointly as one document per user. This includes persona/profile context and consoli-dated entries. Retrieved episodes remain text, with the same episodes supplied in both production conditions. We also compare these conditions without episodic retrieval and test compiling consolidated entries separately. For the matched multi-adapter comparison, we compile persona/profile con-text as one document and each consolidated entry separately, retaining the same retrieved episodes as text. We compare native summation with K−0.5 normalization, where K in-cludes the persona/profile adapter. We score the four option labels directly at the first answer position, without gener-ating chain-of-thought reasoning. This differs from the original PersonaMem-v2 evaluation, which permits reason-ing before the final answer (Jiang et al., 2025), and may contribute to differences in absolute accuracy. 
+
+Cost (RQ3). We compare request-time prefill and decoding with document text in context against prefill and decoding with its compiled LoRA adapter. We calculate per-request MACs, attended positions, and resident bytes for both con-ditions. Separately, we measure latency, throughput, and GPU memory for ICL with full prefill and D2L on one A100 using the released implementation. Throughput is measured with fixed batch sizes of 1, 8, and 16, with one request and                   
+
+> 124816
+> 00.20.40.60.81
+> Documents K
+> Token F1 Gemma-2-2B (F1) 124816
+> 00.20.40.60.81
+> Documents K
+> Qwen3-4B (containment) ICL Native D2L Normalized Post-block reader Write-site reader Gated reader
+> Figure 2. Accuracy as the number of documents Kincreases: token F1 for Gemma and answer containment for Qwen. D2L falls below ICL already at K= 1 . ICL stays relatively stable as distractors are added, while native D2L, normalization, and the readers all degrade. All plotted readers are mixed-K. Gemma includes all three readers; Qwen includes post-block and gated readers. Gated readers use one seed, the other Gemma readers three.
+
+distinct memory per user; this measures batched execution rather than concurrent-request scheduling. Compilation is a write-time cost excluded from the request-time comparison. 
+
+# 4. Results 
+
+4.1. RQ1: one compiled document 
+
+As can be seen in Figure 2, D2L falls below ICL even at 
+
+K = 1 , and adding distractors widens the gap. The trained readers recover only part of the loss and do not prevent accuracy from declining as more documents are added. We first examine the single-document gap. 4.1.1. R ETENTION AND ATTRIBUTION (RQ1.1) Using the answer-matching procedure described in Sec-tion 3.3, we compare incorrect responses with reference answers to other questions about the same passage. Among teacher-correct questions each model misses, 46% of D2L’s responses match another passage answer, compared with 10% for the base model. This describes passage-content attribution rather than a chance-corrected binding error rate, since the base model has no document access. The separate token-presence probe detects answer tokens in the compiler latent even when generation fails, although it does not es-tablish whether those tokens survive conversion into LoRA factors. 4.1.2. R EADOUT AND PASSAGE FITTING (RQ1.2) As shown in Table 2, the K = 1 -only post-block readers improve over native D2L but remain below ICL. Using 5Doc-to-LoRA Analysis: Query Conditioning and Interference           
+
+> Table 2. Post-block readers improve on native D2L but remain below ICL. The three readers are trained at K= 1 only on gold answers. Readout F1 ICL (baseline) .882 Native D2L .755 Reader: summed adapter effect .781 Reader: compiler latent .785 Reader: individual rank effects .789
+
+individual rank effects gives only a small improvement over summed effects or compiler latents. Changing reader width or layer sharing does not close the remaining gap. Compiler fine-tuning and question-conditioned writes reduce training losses without improving accuracy on held-out questions. Fitting adapters separately to each passage also leaves over-all accuracy close to native D2L on the 160-passage set. Answers covered by the generated training questions ap-proach teacher accuracy, while uncovered answers become less accurate. At the selected budget of ten forward-KL steps, increasing rank from 8 to 64 does not reliably im-prove overall accuracy or prevent the decline on uncovered answers. Appendix B provides supporting results for answer attribution, the latent probe, and passage fitting. 4.1.3. T HE DOCUMENT READ AT THE ANSWER POSITIONS (RQ1.3) As shown in Table 3, replacing question-position states with teacher states does not improve native D2L, whereas including answer-history positions recovers part of the gap. Improving the question-position states alone is therefore insufficient in this intervention. The document-read masks in the same table show that both question and answer positions contribute to ICL accuracy. Adding answer-position document reads improves native D2L but does not reach the teacher, indicating that some of the missing computation occurs during answer generation. 
+
+4.2. RQ2: multi-document diagnostics 
+
+4.2.1. C OMPOSITION AND UPDATE SIZE (RQ2.1) As can be seen in Figure 2, adding distractors reduces D2L accuracy substantially on both models, while ICL remains comparatively stable. The normalization described in Sec-tion 3.4 gives a modest improvement at larger bank sizes, while accuracy remains well below ICL. 4.2.2. L AYER LOCALIZATION (RQ2.2) At K = 8 , applying the full bank in the initial layers gives similar measured accuracy to withholding all document con-tributions there, with the source alone applied in subsequent                         
+
+> Table 3. Effects of teacher-state transplants and document-attention masks on answer accuracy. Gemma-2-2B, macro F1; each panel has its own measured baseline. Intervention F1
+> Hidden-state transplant
+> ICL (baseline) .683 Native D2L, self-transplant .638 Teacher states: question positions .624 Teacher states: question + answer history .661
+> Direct document-read mask
+> ICL (baseline) .688 No positions read the document .208 Question positions only .444 Answer positions only .427 Native D2L .633 Native D2L + answer-position reads .658
+> Table 4. Effects of delaying source application and distractor removal during prompt processing. Gemma-2-2B, F1 at K=8. Cache replay updates cached keys and values using source-induced residual corrections without fully recomputing subsequent attention and MLP outputs. Condition F1 ICL (baseline) .870 Native D2L, source alone .740 Native D2L, all documents .198 Uniform normalization .301
+> Bank silent during prompt processing
+> Source at last prompt and response positions .437 Source applied with cache replay .569
+> All documents active during prompt processing
+> Distractors removed at response positions .313 Also removed at last prompt position .430
+
+layers (Figure 3(a)). At layer 8 the two conditions reach .611 and .633 F1; at layer 13 they reach .466 and .480. Inter-ference accumulates across depth at this bank size, whereas at K = 16 retaining the full bank through layer 7 already reduces F1 to .111, against .740 for the source alone. Additionally, in Table 4 we can see that delaying source application until after prompt processing also reduces accu-racy, despite using the known source-only mask. Conversely, removing distractors only after prompt processing does not recover the single-document result. The document contri-butions during prompt processing therefore affect accuracy beyond the point at which the adapters are changed. Figure 3(b) shows a similar pattern across models and datasets: removing distractors earlier preserves more ac-curacy, while withholding early source contributions also reduces accuracy. However, the preregistered criterion that the loss at one-third depth reach at least half the loss at two-thirds depth is not met: the observed fraction is .36–.37 across all three model/task evaluations. 6Doc-to-LoRA Analysis: Query Conditioning and Interference                           
+
+> 04813 18 22 00.20.40.60.8
+> Gate layer L
+> F1 (a) Gemma/SQuAD
+> ICL, K= 8
+> Normalized, K= 8
+> Native below L,K= 8
+> Native below L,K= 16
+> Silent below L,K= 8
+> Native D2L, K= 8
+> 0.25 .5 .75
+> 00.51
+> Layer / depth F1 / native  K = 1
+> (b) Models and tasks
+> Gemma, SQuAD Gemma, DROP/ROPES Qwen, SQuAD Native below L
+> Silent below L
+
+Figure 3. Layer sensitivity to distractors. (a) Absolute F1 on Gemma/SQuAD. (b) Across models and tasks at K = 8 , normal-ized by model depth and native K = 1 accuracy. Distractors are removed from layer L onward.   
+
+> 010 20 0.50.70.9
+
+Probe layer AUC       
+
+> Response, K= 8
+> Clean prompt, K= 8
+> Response, K= 16
+
+Figure 4. Source-membership predictability by layer. Probe AUC on Gemma; the dashed line marks chance. 
+
+4.2.3. M EMBERSHIP PROBES AND GATES (RQ2.3) Using the membership probes described in Section 3.4, we measure how well each layer’s hidden state and rank keys distinguish the source from distractors. As shown in Fig-ure 4, source membership is most readily predicted around layers 6–10 on Gemma. Figure 3 shows that document contributions in the preceding layers already affect answer accuracy, so the strongest membership predictions become available after interference has begun. The clean-prompt probe shows that source membership is also detectable with-out first applying the document bank. 4.2.4. T RAINED READERS (RQ2.3) As shown in Figure 2, none of the readers managed to learn to reliably separate query-dependent facts from distractors. On Qwen, the gated reader improves token F1 but reduces answer containment at K = 1 . Its containment is close to normalization at K = 2 , 4, 8 and lower at K = 16 , so the F1 gains do not establish better fact retention. The localization results do not explain the reader failures 
+
+Table 5. MidBrain on PersonaMem-v2. Qwen3-4B accuracy and median memory tokens per request. Adapter conditions retain the same retrieved episodes as text. Memory representation Accuracy Tokens Full history as text (baseline) .364 31,847 Episodic (text) .376 8,736 Consolidated (text) .353 1,451 Episodic + consolidated (text) .390 10,159 Episodic + consolidated (LoRA) .391 8,736 Episodic + consolidated (LoRA sum) .274 8,736 Episodic + consolidated (LoRA norm.) .387 8,736     
+
+> 150 1024 4096
+> 10 2
+> 10 3
+> 10 4
+> Memory tokens GMAC/request (log) (a) Analytical compute ICL: full prefill Native D2L
+> 1816 0100 200 300
+> Batch size Aggregate tokens/s (b) Batched serving throughput Gemma ICL Gemma D2L Qwen ICL Qwen D2L
+
+Figure 5. Recurring compute and serving throughput. (a) Gemma, one document, 40 question tokens and 32 output tokens. (b) One A100, four documents per user and 64 output tokens per user. Each batch contains one request per user, with distinct user-specific memory. Throughput includes prefill and decoding; ICL performs full prefill per request. Compilation is excluded. 
+
+by timing alone. At K = 8 , a source-only oracle applied from layer 8 retains .611 F1 on the development set, despite interference in the preceding layers. There is therefore substantial scope for correction at intermediate depth; the tested readers do not establish that this scope can be realized through their architectures and training objectives. 
+
+4.3. RQ3: D2L on MidBrain 
+
+4.3.1. M ID BRAIN ON PERSONA MEM -V2As shown in Table 5, compiling consolidated memory jointly preserves similar measured accuracy to supplying it as text. Summing separately compiled adapters substantially reduces accuracy even with episodic text available. Normal-ization recovers most of this loss, bringing accuracy close to joint compilation and text memory. It should be noted that absolute scores are not directly comparable with the original PersonaMem-v2 evaluation because our protocol omits generated reasoning. 7Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+4.3.2. S ERVING COST 
+
+As shown in Figure 5(a), D2L’s recurring compute advan-tage grows with document length: ICL processes more doc-ument tokens, whereas the compiled adapter has fixed size. These estimates cover request-time prefill and decoding, excluding compilation. As shown in Figure 5(b), increasing batch size from 1 to 16 raises D2L’s throughput relative to ICL from 0.83 × to 
+
+1.09 × on Gemma and from 0.80 × to 1.66 × on Qwen. We hypothesize that batching amortizes model-weight reads and execution overhead, making the cost of ICL’s longer contexts more prominent. At small batch sizes, the addi-tional LoRA operations may instead cost more time than the document computation they replace, particularly when execution is limited by memory access or kernel-launch overhead rather than arithmetic. 
+
+# 5. Discussion 
+
+Our results identify a gap between retaining document in-formation and using it reliably. Incorrect D2L responses frequently match answers to other questions about the same passage, while passage-token information remains detectable in the compiler latent. Passage-specific fitting improves answers covered by its supervision but degrades uncovered answers, suggesting that internalization must preserve question–answer associations as well as content. Increasing adapter rank alone did not resolve this problem at the tested fitting budget. The distribution of composition damage depends on bank size. On Gemma, with eight documents, interference ac-cumulates across depth, and applying the full bank in the initial layers provides little advantage over withholding doc-ument contributions there. With sixteen documents, much of the damage has already occurred by layer 8. Although this constrains late interventions, the source-only oracle at 
+
+K = 8 retains substantial accuracy at intermediate depth, so timing alone cannot account for the trained readers’ failures. The results identify a limitation of the tested composition and reader configurations, while leaving open whether more effective selectivity can be learned during compilation or reading. Although compiling consolidated memory largely preserves its benefit on PersonaMem, the resulting token savings are modest because episodic memories remain text, and the serving measurements show that lower analytical compute does not consistently translate into higher throughput. These limited gains must be weighed against compilation cost and the attribution and interference failures observed in factual QA, leaving little evidence that D2L offers a compelling alternative to text-based memory in the production settings studied here. 
+
+5.1. Limitations and threats to validity 
+
+We test only two models and one type of trained hypernet-work. It is unclear whether other hypernetwork architectures or training methods would produce the same failures. 
+
+5.2. Future work: efficient online and continual learning 
+
+At MidBrain, we want to turn semantic and procedural memories into internalized behavior, so a model does not have to spend as much compute reading the same memories in context on every request. D2L provides one way to do this, but the failures studied here motivate continuing with other continual-learning approaches. We are particularly interested in learning from interactions in which a memory is actually used. Such interactions pro-vide both the request and an example of how the memory should affect the response, offering supervision beyond the memory text alone. For procedural memory, the objective is to learn how to carry out a preference or instruction and rec-ognize when it applies. Learning across several interactions may help preserve this relationship while reducing the need to repeatedly supply the instruction as text. We believe online-learning may provide an interesting av-enue of research. Learning personalized behaviors at in-ference time could reduce the need for separate training infrastructure. In principle, much of the information needed for learning is already available during inference; if the necessary activations are retained, what remains is largely a backward pass and parameter update. However, online-learning also introduces challenges, including catastrophic forgetting and difficult convergence properties. Over time, these updates must accommodate new informa-tion without disrupting behavior that remains valid. Our interest is therefore in bounded per-user state that can ac-cumulate compatible memories, adapt when preferences change, and preserve the applicability of earlier instructions. We want to evaluate this on sequences of interactions, mea-suring whether learning improves later responses, how well previously acquired behavior is retained, and how much con-text and serving computation can be avoided. This would connect the immediate cost of an update to its value over the subsequent lifetime of the memory. 
+
+# References 
+
+Askell, A. et al. A General Language Assistant as a Labo-ratory for Alignment. arXiv preprint arXiv:2112.00861 ,2021. doi: 10.48550/arXiv.2112.00861. Back, S. et al. Understanding LoRA as Knowledge Memory: An Empirical Analysis. In International Conference on Machine Learning (ICML) , 2026. 8Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Bhargava, A., Witkowski, C., Detkov, A., and Thomson, M. Prompt Baking. arXiv preprint arXiv:2409.13697 , 2024. Caccia, L., Ansell, A., Ponti, E., Vuli´ c, I., and Sordoni, A. Training Plug-n-Play Knowledge Modules with Deep Context Distillation. In Conference on Language Model-ing (COLM) , 2025. Charakorn, R., Cetin, E., Tang, Y., and Lange, R. T. Text-to-LoRA: Instant Transformer Adaption. In International Conference on Machine Learning (ICML) , 2025. Charakorn, R., Cetin, E., Uesaka, S., and Lange, R. T. Doc-to-LoRA: Learning to Instantly Internalize Contexts. 
+
+arXiv preprint arXiv:2602.15902 , 2026. Chen, T. et al. Generative Adapter: Contextualizing Lan-guage Models in Parameters with A Single Forward Pass. In International Conference on Learning Representations (ICLR) , 2025. Chen, Y. et al. DPPM: Dual-path parametric mem-ory for personalized language models. arXiv preprint arXiv:2610.11776 , 2026. Cheng, S., Shi, X., Zhang, Z., and Li, M. The Override Gap: A Magnitude Account of Knowledge Conflict Failure in Hypernetwork-Based Instant LLM Adaptation. arXiv preprint arXiv:2604.23750 , 2026. Chhikara, P., Khant, D., Aryan, S., Singh, T., and Ya-dav, D. Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory. arXiv preprint arXiv:2504.19413 , 2025. Choi, E., Jo, Y., Jang, J., Jang, J., and Seo, M. Fixed Input Parameterization for Efficient Prompting. In Findings of the Association for Computational Linguistics: ACL 2023 , pp. 8428–8441, 2023. doi: 10.18653/v1/2023. findings-acl.533. Derehag, J., Calva, C., and Ghiurau, T. SmartSearch: How ranking beats structure for conversational memory re-trieval. arXiv preprint arXiv:2603.15599 , 2026. doi: 10.48550/arXiv.2603.15599. Diao, X., Li, W., Saidutta, Y. M., Amballa, A., Valkov, L., and Chappidi, S. Doc-to-Atom: Learning to Com-pile and Compose Memory Atoms. arXiv preprint arXiv:2606.12400 , 2026. Dua, D., Wang, Y., Dasigi, P., Stanovsky, G., Singh, S., and Gardner, M. DROP: A reading comprehension bench-mark requiring discrete reasoning over paragraphs. In 
+
+Proceedings of the Conference of the North American Chapter of the Association for Computational Linguis-tics (NAACL) , pp. 2368–2378, 2019. doi: 10.18653/v1/ N19-1246. URL https://aclanthology.org/ N19-1246/ .Eyuboglu, S. et al. Cartridges: Lightweight and general-purpose long context representations via self-study. In 
+
+International Conference on Learning Representations (ICLR) , 2026. Gemma Team. Gemma 2: Improving open language models at a practical size. arXiv preprint arXiv:2408.00118 ,2024. Geva, M., Schuster, R., Berant, J., and Levy, O. Transformer Feed-Forward Layers Are Key-Value Memories. In Pro-ceedings of the 2021 Conference on Empirical Methods in Natural Language Processing , pp. 5484–5495, 2021. doi: 10.18653/v1/2021.emnlp-main.446. Hu, E. J. et al. LoRA: Low-rank adaptation of large lan-guage models. In International Conference on Learning Representations (ICLR) , 2022. doi: 10.48550/arXiv.2106. 09685. URL https://openreview.net/forum? id=nZeVKeeFYf9 .Huang, C., Liu, Q., Lin, B. Y., Pang, T., Du, C., and Lin, M. LoraHub: Efficient Cross-Task Generalization via Dy-namic LoRA Composition. In Conference on Language Modeling (COLM) , 2024. Ilharco, G. et al. Editing Models with Task Arithmetic. In 
+
+International Conference on Learning Representations (ICLR) , 2023. Ivison, H., Bhagia, A., Wang, Y., Hajishirzi, H., and Peters, M. HINT: Hypernetwork Instruction Tuning for Efficient Zero- and Few-Shot Generalisation. In Proceedings of the 61st Annual Meeting of the Association for Computa-tional Linguistics (Volume 1: Long Papers) , pp. 11272– 11288, 2023. doi: 10.18653/v1/2023.acl-long.631. Jiang, B. et al. PersonaMem-v2: Towards personalized in-telligence via learning implicit user personas and agentic memory. arXiv preprint arXiv:2512.06688 , 2025. Jiang, H., Wu, Q., Lin, C.-Y., Yang, Y., and Qiu, L. LLM-Lingua: Compressing Prompts for Accelerated Infer-ence of Large Language Models. In Proceedings of the 2023 Conference on Empirical Methods in Natu-ral Language Processing , pp. 13358–13376, 2023. doi: 10.18653/v1/2023.emnlp-main.825. Kujanpää, K., Marttinen, P., Valpola, H., and Ilin, A. Effi-cient Knowledge Injection in LLMs via Self-Distillation. 
+
+Transactions on Machine Learning Research , 2025. Li, Y. et al. SnapKV: LLM Knows What You are Looking for Before Generation. In Advances in Neural Information Processing Systems (NeurIPS) , 2024a. 9Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Li, Y., Ma, X., Lu, S., Lee, K., Liu, X., and Guo, C. MEND: Meta Demonstration Distillation for Efficient and Effec-tive In-Context Learning. In International Conference on Learning Representations (ICLR) , 2024b. Lin, K., Tafjord, O., Clark, P., and Gardner, M. Reason-ing over paragraph effects in situations. In Proceedings of the Workshop on Machine Reading for Question An-swering (MRQA) , pp. 58–62, 2019. doi: 10.18653/v1/ D19-5808. URL https://aclanthology.org/ D19-5808/ .Liu, Y., Wang, X., Mao, Y., Gelbery, Y., Maron, H., and Zhang, M. SHINE: A Scalable In-Context Hypernetwork for Mapping Context to LoRA in a Single Pass. In In-ternational Conference on Machine Learning (ICML) ,2026. Maharana, A., Lee, D.-H., Tulyakov, S., Bansal, M., Bar-bieri, F., and Fang, Y. Evaluating Very Long-Term Con-versational Memory of LLM Agents. In Proceedings of the 62nd Annual Meeting of the Association for Compu-tational Linguistics (Volume 1: Long Papers) , pp. 13851– 13870, 2024. doi: 10.18653/v1/2024.acl-long.747. Meng, K., Bau, D., Andonian, A., and Belinkov, Y. Locating and Editing Factual Associations in GPT. In Advances in Neural Information Processing Systems (NeurIPS) , 2022. Meng, K., Sharma, A. S., Andonian, A., Belinkov, Y., and Bau, D. Mass-Editing Memory in a Transformer. In 
+
+International Conference on Learning Representations (ICLR) , 2023. Mitchell, E., Lin, C., Bosselut, A., Finn, C., and Manning, C. D. Fast Model Editing at Scale. In International Conference on Learning Representations (ICLR) , 2022. Mu, J., Li, X. L., and Goodman, N. Learning to Com-press Prompts with Gist Tokens. In Advances in Neural Information Processing Systems (NeurIPS) , 2023. Packer, C. et al. MemGPT: Towards LLMs as Operating Systems. arXiv preprint arXiv:2310.08560 , 2023. Padmanabhan, S., Onoe, Y., Zhang, M. J. Q., Durrett, G., and Choi, E. Propagating Knowledge Updates to LMs Through Distillation. In Advances in Neural Information Processing Systems (NeurIPS) , 2023. Pan, Z. et al. LLMLingua-2: Data Distillation for Effi-cient and Faithful Task-Agnostic Prompt Compression. In Findings of the Association for Computational Linguis-tics: ACL 2024 , pp. 963–981, 2024. doi: 10.18653/v1/ 2024.findings-acl.57. Phang, J., Mao, Y., He, P., and Chen, W. HyperTuning: Toward Adapting Large Language Models without Back-propagation. In International Conference on Machine Learning (ICML) , volume 202 of Proceedings of Machine Learning Research , pp. 27854–27875, 2023. Pulici, M. M. L., Chu, C. X., Kharlamov, E., and Tresp, V. Mostly Reading: What Open-Book Scores Mea-sure in Document-Level LoRA Adapters. arXiv preprint arXiv:2610.31017 , 2026. Rajpurkar, P., Zhang, J., Lopyrev, K., and Liang, P. SQuAD: 100,000+ questions for machine comprehension of text. In Proceedings of the Conference on Empirical Methods in Natural Language Processing (EMNLP) , pp. 2383– 2392, 2016. doi: 10.18653/v1/D16-1264. URL https: //aclanthology.org/D16-1264/ .Ren, T. et al. Scaling Self-Evolving Agents via Parametric Memory. arXiv preprint arXiv:2606.04536 , 2026. Snell, C., Klein, D., and Zhong, R. Learning by Distilling Context. arXiv preprint arXiv:2209.15189 , 2022. doi: 10.48550/arXiv.2209.15189. Taylor, W. L. “cloze procedure”: A new tool for measuring readability. Journalism Quarterly , 30(4):415–433, 1953. doi: 10.1177/107769905303000401. Tulving, E. Episodic and semantic memory. In Tulving, E. and Donaldson, W. (eds.), Organization of Memory ,pp. 381–403. Academic Press, 1972. ISBN 0-12-703650-4. URL https://books.google.com/books? id=42R9AAAAMAAJ .Wang, P. et al. WISE: Rethinking the Knowledge Memory for Lifelong Model Editing of Large Language Models. In Advances in Neural Information Processing Systems (NeurIPS) , 2024. Wang, Y., Liu, X., Chen, X., O’Brien, S., Wu, J., and McAuley, J. Self-Updatable Large Language Models by Integrating Context into Model Parameters. In Inter-national Conference on Learning Representations (ICLR) ,2025. Wu, D., Wang, H., Yu, W., Zhang, Y., Chang, K.-W., and Yu, D. LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory. In International Con-ference on Learning Representations (ICLR) , 2025. Xu, W., Liang, Z., Mei, K., Gao, H., Tan, J., and Zhang, Y. A-Mem: Agentic Memory for LLM Agents. In Advances in Neural Information Processing Systems (NeurIPS) ,2025. Xu, Z. et al. How LoRA Remembers? A Parametric Memory Law for LLM Finetuning. arXiv preprint arXiv:2605.30260 , 2026. 10 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Yadav, P., Tam, D., Choshen, L., Raffel, C., and Bansal, M. TIES-Merging: Resolving Interference When Merging Models. In Advances in Neural Information Processing Systems (NeurIPS) , 2023. Yang, A. et al. Qwen3 technical report. arXiv preprint arXiv:2505.09388 , 2025. Zhang, Z. et al. H 2O: Heavy-Hitter Oracle for Efficient Gen-erative Inference of Large Language Models. In Advances in Neural Information Processing Systems (NeurIPS) ,2023. Zhao, F. et al. RPMem: Learning long-term recurrent para-metric memory across sessions for LLM agents. arXiv preprint arXiv:2609.23466 , 2026. Zhou, Z. et al. Uncovering Context Reliance in Unstructured Knowledge Editing. arXiv preprint arXiv:2602.19043 ,2026. Zuo, C., Wang, L., Jurayj, W., Fleshman, W., and Van Durme, B. Rethinking LoRA Memory Through the Lens of KV Cache Compression. arXiv preprint arXiv:2606.05698 , 2026. 11 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+# A. Evaluation and implementation details 
+
+A.1. Implementation convention 
+
+For the interventions in Section 3.1, we map the released row-stored factors to our notation as Al,d = eAl(d) and 
+
+Bl,d = s eBl(d)⊤. The fixed implementation scale is s =2R3/2 with R = 8 ; learned scalers are already included in the stored factors. The same convention applies to the shared bias adapter. 
+
+A.2. Set construction 
+
+All factual-QA evaluations use greedy generation with a 32-token limit, matched prompts, and D2L’s evaluation nor-malization. Scores from different sets are never pooled, because the sets answer different diagnostic questions and have different document construction histories. The main comparisons use held-out development and test sets. Configurations are selected on development data. The same test set was used sequentially for the post-block, se-lected write-site, and gated-reader evaluations. The pre-registered rule required an improvement over native D2L at K = 1 and over normalization at K = 4 and K = 8 .A post-block reader trained only at K = 1 provides the single-document reference. 
+
+Test set. The test set holds 200 SQuAD validation source paragraphs with 1,127 questions, plus 40 development sources with 200 questions from disjoint articles. From 2,067 SQuAD validation paragraphs, 842 referenced by earlier experiments through document ID, content hash, question index, or 10-word overlap are excluded, as are paragraphs of the first 1,000 validation questions used by D2L for model selection. Articles are partitioned between development and test. Up to eight paragraphs per article with at least five questions serve as sources; remaining para-graphs serve as distractors. Random banks are nested across 
+
+K with distractors from other articles in the same split and a fixed random source position, so a nested bank reuses the same source and adds documents as K grows. Bank identifiers and source positions are persisted. 
+
+Development set. This set contains the first 180 unique SQuAD-train contexts in dataset order and their 1,260 questions. The released compiler’s training definition holds these contexts out. Nested random banks with 
+
+K ∈ { 1, 2, 4, 8, 16 } draw distractors from the same 180-document pool and use a hashed source position. These contexts had served as fresh validation data for earlier single-document readers and were excluded from every reader’s training rows, validation rows, and distractor pools in this paper. Development data from this set determine settings such as the normalization exponent and reader arm. We evaluate the selected configurations on the test set. 
+
+Diagnostic sets. The first is a 57-document, 400-question SQuAD set for readout and retention diagnostics. The sec-ond is a 402-question SQuAD, DROP, and ROPES vali-dation set for transplants and masks. The third is a pre-viously unused 160-passage, 864-question SQuAD set for per-passage fits. Its passages lie in the compiler’s meta-training corpus. These sets locate the source of a failure or establish a ceiling for a particular intervention. We do not pool their scores across tasks. 
+
+DROP/ROPES set. After excluding D2L’s selection rows, this set contains 612 test sources with 1,934 questions: 527 DROP documents with 1,530 questions, capped at three per document, and 85 ROPES documents with 404 ques-tions. The 94 DROP documents never used by any earlier experiment are flagged separately. 
+
+A.3. Single-document protocols (RQ1) 
+
+These protocols support Section 4.1 and Tables 2 and 3. 
+
+Readout comparisons. Shared and independent width-32 post-block corrections and write-site readers of width 32 and 2,304 use forward KL against the ICL teacher. The rep-resentation comparison holds a width-32 post-block reader and gold-answer cross-entropy fixed while varying its mem-ory input: summed adapter effect, individual rank effects, or compiler latents. Each uses 52,354 SQuAD training questions, 4,365 updates, 400 document-disjoint validation questions, and 400 held-out questions from 57 documents. Compiler-only and joint ablations train the hypernetwork alone or with the reader under the same schedule and se-lect by fresh validation F1 with checkpoint zero eligible. 
+
+Retention and attribution. A kernel-ridge probe predicts passage-token presence from the frozen 26 × 8 × 512 pre-head latent, trained on 2,000 separate documents. Incor-rect responses on teacher-correct questions (F1 ≥ 0.5) are matched to passage spans and other questions’ reference answers. Transplants and masks. On the 402-question set, native hidden states are replaced by ICL states at selected position sets at every layer boundary, with cache-free replay and teacher states recomputed on the same answer history. Self-transplants reproduce native logits, and all-position transplants reproduce teacher logits. Masks preserve teacher prompt geometry and restrict document reads by position set, with baselines re-measured in the same runtime. Per-passage fits. Rank-8/16/32/64 down-projection adapters are fitted on 160 passages with 864 natural questions by full-batch forward KL on generated factual probes, 10 steps at learning rate 10 −5 selected on 24 development passages. Strict probes use reference spans and exclude generated questions with more than 0.5 token-F1 overlap with natural questions. Natural questions are stratified by whether the probes elicited their answer. Question-conditioned writes. 
+
+A shared residual encoder reads the compiler latents and prompt-position states and uses the frozen LoRA head. Vari-12 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+ants train at K = 1 with 159,040 questions under teacher KL or an additional same-passage wrong-question hinge. 
+
+A.4. Layer interventions (RQ2) 
+
+These interventions support Figure 3 and Table 4. Ora-cles and schedules. Layer-prefix oracles start the source-only mask at L ∈ { 0, 4, 8, 13 , 18 , 22 } of Gemma’s 26 lay-ers at K = 8 and K = 16 . Bank-silent schedules use 
+
+L ∈ { 0, 4, 6, 8, 13 }. Cross-model and cross-task evalu-ations use gate layers 0, 8, 18 and silent layers 6, 8 on Gemma-2-2B with the DROP/ROPES set, and gate layers 0, 11, 25 and silent layers 8, 11, the same fractions of its 36 layers, on Qwen3-4B with the development set. Each evaluation has its own ICL, native, normalized, and single-document rows. All gated conditions run inside the K-bank’s compiled batch with the correction of Equation 12. The layer-0 oracle reproduces native K = 1 ’s response string on all but 24–30 of 1,260 development-set questions on Gemma, 71 of 1,934 on DROP and ROPES, and 115 of 1,260 on Qwen3-4B, whose responses average 13 words. The remaining strings diverge at greedy ties, and the paired F1 contrasts against native K = 1 lie within ±0.004 with intervals including zero. Schedule A keeps g = 0 at ev-ery prompt position but the last, where it applies the mask, and applies the mask at every decode position and layer in one causal pass. Schedule C performs a clean prefill of the prompt, then for each layer computes the change after post-MLP normalization, 
+
+∆hreplay = N (z′
+
+> masked
+
+) − N (z′
+
+> silent
+
+) (5) where the silent output retains the shared bias and the masked output adds only the source’s document contribu-tion. It shifts the residual entering every later layer by the cumulative change, recomputes that layer’s keys and val-ues from the shifted residual with rotary embeddings, and overwrites the cache positions. Later layers’ attention and MLP outputs are not re-evaluated. The last prompt position is then recomputed exactly under the masked bank over the replayed cache and decoding runs with the masked bank. A manual greedy loop over the static hybrid cache reproduces the library’s generation, and the replay is exact at the first af-fected layer. Both properties are unit-tested. Response-only oracles keep native composition at every prompt position and layer and apply the mask at every layer of the generated positions, optionally also at the last prompt position. The layer-6 source-only reference uses the same banks. 
+
+A.5. Probe and reader implementation (RQ2) 
+
+The following definitions specify the probes and readers in Sections 3.4 and 3.5. Let a⊤ 
+
+> k,r
+
+and b⊤ 
+
+> k,r
+
+be row r of the implementation’s eA and eB factors for document dk.Expanding the native update into its rank contributions gives 
+
+ck,r = a⊤ 
+
+> k,r
+
+xz′ = z + s
+
+> K
+
+X
+
+> k=1
+> R
+
+X
+
+> r=1
+
+ck,r bk,r + B0A0x (6) Each row of eA computes a coefficient from x, which mul-tiplies the corresponding row vector from eB, transposed. Factors are fixed after compilation; coefficients depend on the current activation. 
+
+Probes. The signed strength of a document rank and its two features are 
+
+mk,r = s c k,r ∥bk,r ∥2
+
+ϕ(m) = [ m, sign( m) log(1 + |m|)] ⊤ (7) The membership probe combines a state–rank score with these strength features: 
+
+ℓk,r = q(h)⊤kk,r 
+
+√64 + w⊤ϕ(mk,r ) + b (8) Here h is the captured MLP-input residual, distinct from the down-projection input x. The query is q(h) = W ⊤ 
+
+> q
+
+LN( h),and kk,r is the rank key after a learned projection. The two terms measure state–rank agreement and signed strength, respectively; w weights the strength features and b is a learned score bias. We fit the scorer with one AdamW pass at learning rate 10 −3 over 1,500 K-balanced banks (K ∈ { 2, 4, 8, 16 }) from the reader-training rows. The objective is binary cross-entropy on rank membership. We score every (question, random bank) pair in the development set at K = 8 and K = 16 for response-position probes and at K = 8 for the clean-prompt probe. For the reported document-level AUC, we average the eight rank logits of each document. For per-question AUC, we first average over the query positions. For clean-prefill collection the bank is cancelled during the forward pass while the coefficients and strengths are still computed from the bank. 
+
+Reader training. Readers are trained for 4,291 updates on SQuAD training questions with the development-set documents excluded. All readers use AdamW with learn-ing rate 10 −4, weight decay 10 −4 and gradient clipping at 1. Each update uses 12 questions, with one question per backward pass and data-parallel training across eight A100 GPUs. Mixed-K vector-correction readers use balanced 
+
+K ∈ { 1, 2, 4, 8, 16 } blocks and cached frozen compiler la-tents. We validate every 500 updates by greedily generating answers to 200 fresh questions (40 per K). We keep the best checkpoint by fresh macro-F1 and the last checkpoint. The post-block reader uses gold-answer cross-entropy with the tokenizer’s end-of-sequence token appended. The write-site and gated readers use the model’s chat terminator, after 13 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+finding that the appended token was a separate stop symbol on Gemma and that an answer-only target removed stop supervision. Write-site readers compute keys from the layer-normed B rows and a scaled coefficient, values from the raw rank effects, add a sum-pooled bank feature, and emit the correction in the MLP branch’s units. The deep variant adds slot embeddings from (ak,r , b k,r ) through two transformer blocks over the 8K slots, computed once per bank, and two cross-attention blocks from four read tokens. Gated readers use the strength features of Equation 7, but add their pro-jection to the rank key before taking the query–key product. The latent-assisted variant also receives compiler latents: 
+
+ℓk,r = q(u)⊤[kk,r + W ϕ (mk,r )] 
+
+√32 + b + 4 (9) Here u is the layer-normalized read state produced by the reader, not the probe’s captured residual h. The gate has its own query projection q, strength projection W , and score bias b, distinct from the probe parameters. The gate is 
+
+gk,r = σ(ℓk,r )
+
+σ(4) (10) The query projection and score bias start at zero, so ℓk,r = 4 
+
+and gk,r = 1 at initialization. The upper bound is 1/σ (4) ≈
+
+1.0183 . The membership loss is the binary cross-entropy of 
+
+σ(¯ℓk), the document-mean logit, against bank membership, averaged over documents, layers, and response positions, with weight 1. Selection used the macro over K ∈ { 1, 4, 8}
+
+of the variant’s paired difference from the reference (native at K = 1 , normalization at K ≥ 4). Ties were assigned to the cheaper arm. The test-set evaluation reused the recorded ICL, native, and normalized rows. Before evaluation, native outputs were checked against 12 recorded examples. 
+
+Applying the gates. Each gate scales one document rank: 
+
+z′ 
+
+> gated
+
+= z + s X
+
+> k,r
+
+gk,r ck,r bk,r + B0A0x (11) The native adapter has already been applied when the gating hook runs, so the implementation adds only the difference: 
+
+z′ 
+
+> gated
+
+− z′ 
+
+> native
+
+= s X
+
+> k,r
+
+(gk,r − 1) ck,r bk,r (12) The base projection and shared bias cancel. This correction is added before post-MLP normalization. Gates of 1 leave the native output unchanged; gates of 0 remove all document contributions while keeping the bias. 
+
+A.6. MidBrain and serving protocols (RQ3) 
+
+These protocols support Table 5 and Figure 5. PersonaMem. 
+
+The evaluation uses 195 test personas and 4,878 questions. The fixed memory snapshot contains consolidated entries and persona/profile context derived from each history with no benchmark questions. Five development personas are excluded. The provider returns 100 episodes per question, retained across paired production conditions. Memory for-matting follows the production configuration; evaluation uses an option-label-only answer prompt. The answering model is Qwen3-4B-Instruct-2507 with its released D2L checkpoint. Joint compilation includes persona, profile, and all entries in one document. Per-entry compilation uses one adapter per entry plus one for persona/profile. Label-only scoring selects the most likely option label in one forward pass. Paired persona-cluster intervals use 4,000 bootstrap resamples. Cost. For a memory of M tokens in K doc-uments and a request with Q input and T output tokens, write N = Q + T . With P the linear MACs per token, a
+
+the attention MACs per attended position, and ρ the adapter MACs per token and document, 
+
+CICL ≈ (M + N )P + a 
+
+> 2
+
+(M + N )2 (13) 
+
+CD2L ≈ N  P + ρ(K + 1)  + a 
+
+> 2
+
+N 2 (14) The K + 1 adapters comprise K documents and one shared bias. For storage, let p be parameters per adapter, b bytes per parameter, L layers, H KV heads, and D the head dimension: 
+
+Suser = Kpb (15) 
+
+SKV = 2 LHDM b (16) The factor 2 counts keys and values. The shared bias adds 
+
+pb once to model state, not to each user’s stored document adapters. It is included in per-request MACs. Measurements use one A100 (40 GB), PyTorch 2.9.0+cu130, upstream D2L LoRA execution, 64 forced output tokens, the median of five repetitions, and multi-user batches of 1, 8, and 16 distinct four-passage memories. Compilation is a write-time cost and is reported separately. Factual-QA intervals are paired source-document bootstrap intervals with 10,000 resamples after averaging within each source. PersonaMem uses the 4,000-resample persona-cluster procedure above. Tables identify their averaging unit. 
+
+# B. Details supporting RQ1 
+
+B.1. Readout and attribution 
+
+Table 6 provides the width, layer-sharing, and compiler-training comparisons discussed in Section 4.1. The repre-sentation comparison is reported in Table 2. Among teacher-correct questions with answer tokens in the probe vocabulary, the mean answer-token percentile in the compiler-latent probe is .880 for native-correct responses (n = 222 ) and .849 for native-incorrect responses ( n = 44 ). These are the probe-covered subsets of 302 successes and 65 failures; percentiles measure token scores within the probe 14 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Table 6. Single-document controls (Gemma; 400 questions from 57 documents). Reader controls use teacher KL; compiler controls use gold-answer cross-entropy and select checkpoint zero. Native F1 is .755; ICL is .882. Condition F1 Post-block, shared width 32 .740 Post-block, independent width 32 per layer .744 Write-site, width 32 .751 Write-site, width 2,304 .735 Compiler fine-tuning .755 Joint compiler and reader fine-tuning .755 
+
+Table 7. Attribution of incorrect responses on teacher-correct questions in the 400-question diagnostic set (Section 4.1). n is the number of errors for each model; correctness uses F1 ≥ .5. The two matching categories overlap. Model n Passage span Other answer Native D2L 65 57% 46% Rank-effect reader 59 63% 58% Base model 291 11% 10% 
+
+vocabulary, not generation accuracy or retention in the final adapter. 
+
+B.2. Passage fitting and question conditioning 
+
+These tables give the supporting measurements for the passage-fitting and question-conditioning controls in Sec-tion 4.1. 
+
+# C. Details supporting RQ2 
+
+C.1. Matched reader evaluations 
+
+Tables 10–12 report the post-block and write-site compar-isons underlying Figure 2. The gated-reader results follow below. Paired contrasts weight documents equally; absolute scores weight questions equally. 
+
+C.2. Composition diagnostics 
+
+Table 13 extends the gated-reader comparison to Qwen. The 
+
+B-row gated-reader configuration was fixed from Gemma; Qwen’s checkpoint was selected by inline validation macro F1, without test-based selection. This is an additional eval-uation on the previously used test set, with one seed. F1 improves over native D2L at every K, but containment is lower at K = 1 , 2, 4. Against normalization, containment intervals include zero at K = 2 , 4, 8 and show a loss at 
+
+K = 16 .Table 14 adds the gated reader to the matched test compar-ison in Figure 2. The B-row gate was selected over the latent-assisted gate using their mean K = 1 , 8 development scores at the validation-selected checkpoints. The test set 
+
+Table 8. Strict answer-aware passage fits: learning rate 10 −5, step 10 (160 documents, 864 questions). Overall F1 and its paired difference weight documents equally; coverage columns weight questions equally. Covered answers were elicited by the strict training probes (466 questions); uncovered answers were not (398 questions). Intervals are paired document-cluster 95% intervals.                                  
+
+> Condition Overall Covered Uncovered ∆native [95% CI] Native D2L .742 .846 .626 — ICL teacher .807 .910 .683 — Rank 8 .743 .882 .588 +.002 [−.021 ,+.024 ]Rank 16 .746 .888 .587 +.004 [−.019 ,+.027 ]Rank 32 .752 .899 .584 +.010 [−.013 ,+.033 ]Rank 64 .738 .903 .553 −.003 [−.026 ,+.020 ]On the fitting probes, mean forward KL is .0105–.0111 and generated-response agreement with the teacher is .977–.980 F1 across ranks. These fitting diagnostics are distinct from the natural-question scores above.
+
+Table 9. Question-conditioned writes ( K = 1 , Gemma test set). The writer receives the evaluation question. Each paired contrast uses its run’s native baseline. Training F1 ∆ native [95% CI] Mixed-K KL .733 −.022 [−.034 , −.010 ]
+
+K = 1 KL .742 −.014 [−.027 , −.000 ]Contrastive KL .727 −.026 [−.042 , −.011 ]
+
+had already been used for the post-block and write-site read-ers. This additional evaluation uses the same frozen random banks, with one gated-reader seed. Table 15 gives the membership-probe measurements sup-porting Section 4.2.3. 
+
+C.3. Layer-localization measurements 
+
+Table 16 provides the values and paired differences for Fig-ure 3 and Table 4. Absolute F1 averages questions; differ-ences from the source-only baseline average documents and use 10,000 source-cluster bootstrap resamples. Native K = 1 F1 is .740 on Gemma/SQuAD, .385 on Gemma/DROP+ROPES, and .264 on Qwen/SQuAD. Relative-depth comparisons use layers 8 and 18 of Gemma’s 26 layers and layers 11 and 25 of Qwen’s 36 layers. The loss at one-third depth is 0.36–0.37 of the loss at two-thirds depth in all three evaluations. This replicates the qualita-tive pattern but does not meet the preregistered threshold of 0.5; the Gemma/SQuAD evaluation used to formulate that threshold also falls below it. 
+
+# D. Details supporting RQ3 
+
+D.1. PersonaMem-v2 
+
+Table 17 gives paired accuracy differences for the conditions in Table 5. Each question has the same retrieved episodes across the episodic conditions. 15 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Table 10. Test set: question-mean F1 and answer containment (C), 1,127 questions per cell. Normalization uses K−0.5. The reader is the post-block mixed-K reader, averaged over three seeds on Gemma and one on Qwen. ICL containment is .831, .824, .820, .818, .786 on Gemma and .880, .877, .883, .892, .894 on Qwen at K = 1 , 2, 4, 8, 16 .Gemma-2-2B Qwen3-4B F1 C F1 C
+
+K ICL Native Norm. Reader Native Reader ICL Native Norm. Reader Native Reader 1 .873 .755 .755 .761 .677 .689 .764 .336 .336 .723 .683 .634 2 .863 .618 .604 .624 .534 .533 .732 .261 .239 .581 .484 .471 4 .858 .445 .421 .465 .328 .339 .702 .194 .178 .462 .321 .343 8 .849 .200 .283 .268 .116 .163 .674 .062 .141 .294 .069 .187 16 .825 .026 .229 .117 .002 .049 .661 .016 .115 .155 .000 .073 
+
+Table 11. Paired document-mean differences and 95% source-cluster intervals on the test set for the post-block mixed-K reader. Qwen containment controls for the response-format effect of gold-span training. Model / metric K Normalized − native Reader − native Reader − normalized Gemma F1 1 — +.006 [−.008 , +.020 ] —2 −.011 [−.024 , +.002 ] +.007 [−.009 , +.024 ] +.018 [+.001 , +.035 ]4 −.026 [−.047 , −.006 ] +.016 [−.003 , +.037 ] +.042 [+.021 , +.063 ]8 +.082 [+.060 , +.104 ] +.070 [+.053 , +.088 ] −.012 [−.032 , +.008 ]16 +.206 [+.181 , +.231 ] +.093 [+.077 , +.109 ] −.113 [−.136 , −.092 ]Qwen containment 1 — −.054 [−.080 , −.029 ] —2 −.052 [−.072 , −.033 ] −.009 [−.039 , +.020 ] +.043 [+.013 , +.073 ]4 −.054 [−.076 , −.032 ] +.023 [−.004 , +.051 ] +.078 [+.047 , +.109 ]8 +.133 [+.107 , +.159 ] +.120 [+.096 , +.144 ] −.013 [−.040 , +.013 ]16 +.147 [+.123 , +.172 ] +.073 [+.056 , +.092 ] −.074 [−.096 , −.052 ]
+
+D.2. Serving 
+
+Tables 18 and 19 give the accounting and timing measure-ments underlying Figure 5. 16 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Table 12. Write-site deep rank reader on the test set (Gemma-2-2B; 1,127 questions; question-mean F1; three seeds) with seed-mean paired contrasts. The reader was selected on development data and evaluated on the same frozen test banks as the post-block reader. 
+
+K Reader Reader − native Reader − normalized 1 .758 +.005 [−.010 , +.019 ] —2 .633 — +.028 [+.010 , +.045 ]4 .492 +.045 +.071 [+.053 , +.089 ]8 .348 +.151 +.069 [+.049 , +.089 ]16 .251 +.227 +.021 [+.004 , +.039 ]
+
+Table 13. Qwen gated reader on the matched test banks: 1,127 questions per K. The B-row gate uses one seed and a validation-selected checkpoint. Differences in containment use paired docu-ment means and 95% bootstrap intervals. 
+
+K F1 Contains Difference [95% CI] 1 .431 .619 −.066 [−.087 , −.046 ]2 .405 .436 +.005 [−.022 , +.035 ]4 .337 .272 +.007 [−.020 , +.036 ]8 .267 .180 −.020 [−.042 , +.002 ]16 .183 .105 −.042 [−.062 , −.022 ]Reference: native D2L at K = 1 , normalization at K ≥ 2. Cell scores are question means; 10,000 resamples cluster by source document. 
+
+Table 14. Gated reader on the Gemma test set: 1,127 questions per K. The B-row gate uses one seed and a development-selected checkpoint. F1 is question-mean; differences and 95% intervals use paired document means (10,000 source-cluster resamples). 
+
+K F1 Difference [95% CI] 1 .750 −.005 [−.015 , +.004 ]2 .605 +.001 [−.015 , +.017 ]4 .418 −.001 [−.019 , +.017 ]8 .289 +.008 [−.011 , +.027 ]16 .184 −.045 [−.064 , −.025 ]Differences are against native D2L at K = 1 and uniform normalization at K ≥ 2.
+
+Table 15. Membership probes on the development set (Gemma-2-2B; held-out per-question AUC at the document level, best layer in parentheses; chance 0.5). Query state: the layer-normed MLP input at the stated positions. Clean: bank silent during collection. All probes use B-row keys, matching Figure 4. Query state K Best AUC Layers 0–5 Response positions 8 .852 (8) .55–.71 Response positions 16 .743 (6) .55–.67 Prompt mean, clean 8 .821 (9) .50–.71 
+
+17 Doc-to-LoRA Analysis: Query Conditioning and Interference 
+
+Table 16. Layer and prompt interventions. “Native below L” retains the bank below L and the source alone thereafter; “silent below L”removes all document contributions below L. Differences are relative to native K = 1 . Intervals are 95%; a point estimate alone indicates an unreported interval. Gemma/SQuAD and Qwen/SQuAD use 1,260 development questions; DROP/ROPES uses 1,934 questions from 612 sources. Model / dataset Intervention K F1 Difference from native K = 1 
+
+Gemma / SQuAD Native below 0 8 .740 +.002 [−.001 , +.007 ]Native below 4 8 .708 −.025 [−.043 , −.008 ]Native below 8 8 .611 −.124 [−.149 , −.098 ]Native below 13 8 .466 −.254 [−.288 , −.218 ]Native below 18 8 .388 −.332 
+
+Native below 22 8 .234 −.492 [−.523 , −.459 ]Native below 0 16 .742 —Native below 4 16 .591 −.131 [−.157 , −.104 ]Native below 8 16 .111 −.612 
+
+Native below 13 16 .035 −.698 [−.725 , −.671 ]Native below 18 16 .024 −.710 
+
+Native below 22 16 .015 −.717 [−.744 , −.690 ]Silent below 4 8 .724 −.011 [−.025 , +.003 ]Silent below 6 8 .678 −.049 [−.066 , −.032 ]Silent below 8 8 .633 −.103 [−.124 , −.082 ]Silent below 13 8 .480 −.259 [−.290 , −.227 ]Source at last prompt and response positions 8 .437 −.294 [−.327 , −.261 ]Source applied with cache replay 8 .569 −.167 [−.194 , −.139 ]Distractors removed at response positions 8 .313 −.389 [−.424 , −.351 ]Also removed at last prompt position 8 .430 −.284 [−.317 , −.249 ]Gemma / DROP+ROPES Native below 0 8 .381 −.004 [−.008 , +.001 ]Native below 8 8 .307 −.082 [−.102 , −.063 ]Native below 18 8 .178 −.188 [−.210 , −.165 ]Silent below 6 8 .359 −.027 [−.042 , −.012 ]Silent below 8 8 .331 −.056 [−.074 , −.039 ]Qwen / SQuAD Native below 0 8 .265 +.001 [−.003 , +.005 ]Native below 11 8 .181 −.082 [−.095 , −.069 ]Native below 25 8 .041 −.229 [−.244 , −.216 ]Silent below 8 8 .253 −.014 [−.023 , −.006 ]Silent below 11 8 .239 −.030 [−.039 , −.020 ]
+
+Table 17. PersonaMem-v2 paired accuracy differences (195 per-sonas, 4,878 questions). Intervals use 4,000 persona-cluster boot-strap resamples with question-weighted estimates. Adapter com-parisons retain episodic text. Comparison Difference 95% CI Both text − episodic only +.0133 [+.0047 , +.0219 ]Summed − joint LoRA −.1169 [−.1355 , −.0968 ]Normalized − joint LoRA −.0041 [−.0129 , +.0049 ]
+
+Table 18. Gemma-2-2B analytical serving cost: one document, 40 question tokens, 32 generated tokens. D2L state counts the per-user document adapter in bfloat16; the global shared bias adds 9.6 MB once. Per-request MACs include both adapters but exclude compilation. GMAC/request State (MB) 
+
+L ICL D2L KV D2L 150 583.0 188.8 16.0 9.6 512 1,544.8 188.8 54.5 9.6 1,024 2,929.1 188.8 109.1 9.6 2,048 5,781.3 188.8 218.1 9.6 4,096 11,820.7 188.8 436.2 9.6 
+
+Table 19. Batched serving on one A100, four documents per user. Throughput includes prefill and decoding of 64 tokens per user. Peak memory is measured at batch size 16. Compilation is excluded; ICL performs full prefill for each request. Model Method Batch 1 Batch 8 Batch 16 Peak GB Gemma ICL 24.3 165.3 290.9 21.9 D2L 20.1 157.8 315.8 18.9 Qwen ICL 21.5 122.0 162.5 35.9 D2L 17.1 134.9 269.4 22.0 
+
+18

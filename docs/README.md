@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-11-28</span>
+      <span class="dpr-home-dashboard-kicker">2026-11-29</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 28 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-11-28 22:11:26 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-11-29 22:46:36 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>11 月 28 日论文日报：共筛出 35 篇推荐，15 篇精读、20 篇速读。</p>
-<p>两篇 9.0 分精读最值得看：ContextFact 关注长期对话中如何记住带有上下文的事实，Managing Verification Debt 则讨论人机科研合作中如何管理积压的验证工作。</p>
-<p>如果你常用 AI 助手，建议先读 ContextFact，再速读 8.0 分的 HoMe，对照看看两篇分别关注记忆层面的什么问题。</p>
+<p>11 月 29 日论文日报：共筛选 28 篇，8 篇精读、20 篇速读。</p>
+<p>两篇 9.0 分精读最值得看：一篇提出会计判断中的人机协作规则，另一篇聚焦经济世界模型。</p>
+<p>只有几分钟的话，先读会计人机协作论文的摘要，看看它建议人和 AI 如何分工。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ContextFact: Remembering Facts in Context for Long-Term Conversational Agents">ContextFact: Remembering Facts in Context for Long-Term Conversational Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Managing Verification Debt: A Framework for Responsible Human-AI Research Partnerships">Managing Verification Debt: A Framework for Responsible Human-AI Research Partnerships</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning from Human Corrections through Temporal Preferences">Learning from Human Corrections through Temporal Preferences</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Human-AI Collaboration in Accounting Judgment: A Proposed Cognitive Coding Scheme and a Rule-Based Adaptive Collaboration Protocol">Human-AI Collaboration in Accounting Judgment: A Proposed Cognitive Coding Scheme and a Rule-Based Adaptive Collaboration Protocol</span></li><li><span class="dpr-home-dashboard-paper-title" title="Economic World Model">Economic World Model</span></li><li><span class="dpr-home-dashboard-paper-title" title="Co-speech Gesture Attribute Annotation with 3D Human Mesh Recovery">Co-speech Gesture Attribute Annotation with 3D Human Mesh Recovery</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="HoMe: Toward Practical Harness Optimization of Memory Systems for AI Assistants">HoMe: Toward Practical Harness Optimization of Memory Systems for AI Assistants</span></li><li><span class="dpr-home-dashboard-paper-title" title="Surface Cues Over Structure: Probing LLM Behavior on Brain Connectivity Graphs">Surface Cues Over Structure: Probing LLM Behavior on Brain Connectivity Graphs</span></li><li><span class="dpr-home-dashboard-paper-title" title="AV-FLARE: Feature-Level Reliability Estimation for Multimodal Emotion Recognition">AV-FLARE: Feature-Level Reliability Estimation for Multimodal Emotion Recognition</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Dhaani: A Data-Flow-Driven Tool for Greenfield Construction and Brownfield Modernisation">Dhaani: A Data-Flow-Driven Tool for Greenfield Construction and Brownfield Modernisation</span></li><li><span class="dpr-home-dashboard-paper-title" title="SenFabric: 3D Printing On-fabric Sensing Mechanisms for Smart Textiles">SenFabric: 3D Printing On-fabric Sensing Mechanisms for Smart Textiles</span></li><li><span class="dpr-home-dashboard-paper-title" title="PsyDrift: Healthy-Reference Latent Diffusion for Anomaly Scoring in Autism Spectrum Disorder">PsyDrift: Healthy-Reference Latent Diffusion for Anomaly Scoring in Autism Spectrum Disorder</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>5</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
