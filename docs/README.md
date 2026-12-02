@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-01</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 35 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-01 04:38:14 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 12:36:44 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 1 日 AI 论文日报：精选 35 篇，15 篇精读、20 篇速读，从人机协作看到智能体学习。</p>
-<p>最值得看的是两篇精读：10 分论文关注如何量化人机协作，9 分论文评估大模型在用户透露心理健康困扰后如何建议寻求专业支持。</p>
-<p>时间有限就先读 10 分那篇，带着一个问题看：怎么判断人和 AI 搭档，比各自单干更有效？</p>
+<p>12 月 2 日论文日报：今日筛选 35 篇论文，15 篇精读、20 篇速读。</p>
+<p>最值得看的是人机协作推理（10/10），关注如何让推理过程可视、可引导、可验证；其次是直接操控交互（9/10）。</p>
+<p>如果只读一篇，先看满分的人机协作论文，想想自己用 AI 时，最希望在哪一步看清、纠正或验证它的推理。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -83,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Quantifying Human-AI Synergy">Quantifying Human-AI Synergy</span></li><li><span class="dpr-home-dashboard-paper-title" title="&quot;Please Reach Out&quot;: Evaluating LLM Referrals to Professional Support After Mental Health Disclosures">&quot;Please Reach Out&quot;: Evaluating LLM Referrals to Professional Support After Mental Health Disclosures</span></li><li><span class="dpr-home-dashboard-paper-title" title="RedMem-Store: Characterizing and Optimizing Storage Engine for LLM User Memory at Production Scale">RedMem-Store: Characterizing and Optimizing Storage Engine for LLM User Memory at Production Scale</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Human-AI Chain-of-Thought, a collaborative workspace for sensemaking, visualization, steering, validation, and trust">Human-AI Chain-of-Thought, a collaborative workspace for sensemaking, visualization, steering, validation, and trust</span></li><li><span class="dpr-home-dashboard-paper-title" title="Seizing the Means of Direct Manipulation">Seizing the Means of Direct Manipulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Beyond Structural Realism: Demographic Homophily Calibration in LLM-Generated Social Networks">Beyond Structural Realism: Demographic Homophily Calibration in LLM-Generated Social Networks</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Aligning Language Models for Differentially Private Text Generation: A Human-centered Pathway for Better Acceptability and Usability">Aligning Language Models for Differentially Private Text Generation: A Human-centered Pathway for Better Acceptability and Usability</span></li><li><span class="dpr-home-dashboard-paper-title" title="Frontier LLM Agents Voluntarily Communicate (Similar to Human Social Learning)">Frontier LLM Agents Voluntarily Communicate (Similar to Human Social Learning)</span></li><li><span class="dpr-home-dashboard-paper-title" title="Agent Learning from Single-Feedback Deployment Experience">Agent Learning from Single-Feedback Deployment Experience</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="EmbodiedMonitor: Can Embodied Agents Reliably Assess Their Own Performance?">EmbodiedMonitor: Can Embodied Agents Reliably Assess Their Own Performance?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Know Your Role, Take Your Turn: Socially Grounded Multi-Party Dialogue Agents">Know Your Role, Take Your Turn: Socially Grounded Multi-Party Dialogue Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="RealityTrace: An Extended Reality Interface for Human-AI Embodied Problem Solving">RealityTrace: An Extended Reality Interface for Human-AI Embodied Problem Solving</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>7</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
