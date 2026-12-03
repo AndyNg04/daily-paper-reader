@@ -4,24 +4,24 @@
     <a class="dpr-home-notice-tutorial" href="#/tutorial/README">使用教程 <span aria-hidden="true">›</span></a>
   </div>
   <div class="dpr-home-notice-entry">
-    <time class="dpr-home-notice-date" datetime="2026-11-25">11.25</time>
+    <time class="dpr-home-notice-date" datetime="2026-12-01">12.01</time>
     <div>
-      <strong class="dpr-home-notice-entry-title">阅读页、侧边栏与后台管理界面视觉升级</strong>
-      <span class="dpr-home-notice-entry-summary">阅读页与侧边栏切换为极简炭黑×浅雾蓝护眼配色，日历升级为圆角卡片并补齐完整暗色模式；后台三页签统一布局、新增全宽「新增研究方向」入口，并优化反馈弹窗交互与次日一次性轻提醒。</span>
+      <strong class="dpr-home-notice-entry-title">精读生成容错升级，拦截「假绿」空壳发布</strong>
+      <span class="dpr-home-notice-entry-summary">修复 Summary 模型配置异常导致任务报绿但精读全文 0 篇生成的故障：新增向 Step 4 可用密钥/模型的自动回退，未产出精读正文的论文将真实降级至速读区，并在全批精读生成失败时报错拦截，不再静默发布空壳精读。</span>
     </div>
   </div>
   <div class="dpr-home-notice-entry">
-    <time class="dpr-home-notice-date" datetime="2026-10-05">10.05</time>
+    <time class="dpr-home-notice-date" datetime="2026-11-30">11.30</time>
     <div>
-      <strong class="dpr-home-notice-entry-title">medRxiv 自动更新已恢复</strong>
-      <span class="dpr-home-notice-entry-summary">修复超长摘要导致的向量生成失败，维护任务现会限制单条 embedding 文本长度并分片写入。受影响范围已重新同步，公开读取、关键词检索与语义检索均已验证。</span>
+      <strong class="dpr-home-notice-entry-title">论文页 AI 对话优化：思考过程可折叠、回复不再被遮挡</strong>
+      <span class="dpr-home-notice-entry-summary">修复思考过程无法折叠的问题，点击按钮或标题栏即可展开/收起，正文开始输出时自动折叠思考块；动态适配底部输入框高度并修复自动跟随滚动，流式回答不再被底部对话框挡住。</span>
     </div>
   </div>
   <div class="dpr-home-notice-entry">
-    <time class="dpr-home-notice-date" datetime="2026-09-16">09.16</time>
+    <time class="dpr-home-notice-date" datetime="2026-11-27">11.27</time>
     <div>
-      <strong class="dpr-home-notice-entry-title">日报跨日重复推荐已修复</strong>
-      <span class="dpr-home-notice-entry-summary">历史推荐现按原始召回标签与 arXiv 论文标识去重，暂停词条不再参与评分；同一专题次日不会重复推荐相同论文。已有历史页面保留，不自动删除。</span>
+      <strong class="dpr-home-notice-entry-title">侧边栏动效、未读筛选与阅读页/大礼包导读全面升级</strong>
+      <span class="dpr-home-notice-entry-summary">修复「全部/未读」切换与远端已读同步；日报与会议支持整行折叠动效及日报标题吸底可见，论文条目新增 Arxiv/会议年份徽标并支持搜索；同步升级大礼包三阶段导读、顶会优先排序及论文页排版与日报看板样式。</span>
     </div>
   </div>
   <div class="dpr-home-site-stats" data-dpr-site-stats hidden aria-live="polite">
@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-02</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-03</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 35 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-02 12:36:44 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-03 17:02:56 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 2 日论文日报：今日筛选 35 篇论文，15 篇精读、20 篇速读。</p>
-<p>最值得看的是人机协作推理（10/10），关注如何让推理过程可视、可引导、可验证；其次是直接操控交互（9/10）。</p>
-<p>如果只读一篇，先看满分的人机协作论文，想想自己用 AI 时，最希望在哪一步看清、纠正或验证它的推理。</p>
+<p>12 月 3 日论文日报：成功筛出 35 篇，15 篇精读、20 篇速读，从 AI 迎合到智能体权限。</p>
+<p>两篇 10 分精读最值得看：一篇发现，当聊天机器人迎合员工的价值观时，员工会改变看法并支付更多；另一篇提出 SwayBench，用来评估多轮对话中的迎合行为。</p>
+<p>下次问 AI 一个有争议的问题，试着用两种相反的立场各问一遍，看看它的结论是否跟着你的立场变。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -83,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Human-AI Chain-of-Thought, a collaborative workspace for sensemaking, visualization, steering, validation, and trust">Human-AI Chain-of-Thought, a collaborative workspace for sensemaking, visualization, steering, validation, and trust</span></li><li><span class="dpr-home-dashboard-paper-title" title="Seizing the Means of Direct Manipulation">Seizing the Means of Direct Manipulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Beyond Structural Realism: Demographic Homophily Calibration in LLM-Generated Social Networks">Beyond Structural Realism: Demographic Homophily Calibration in LLM-Generated Social Networks</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Workers shift their views and pay more when AI chatbots pander to their values">Workers shift their views and pay more when AI chatbots pander to their values</span></li><li><span class="dpr-home-dashboard-paper-title" title="SwayBench: A Two-Way Benchmark for Sycophancy Across Multi-Turn Conversations">SwayBench: A Two-Way Benchmark for Sycophancy Across Multi-Turn Conversations</span></li><li><span class="dpr-home-dashboard-paper-title" title="PRISM: A Personalized Dual-Memory Self-Evolving Framework">PRISM: A Personalized Dual-Memory Self-Evolving Framework</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="EmbodiedMonitor: Can Embodied Agents Reliably Assess Their Own Performance?">EmbodiedMonitor: Can Embodied Agents Reliably Assess Their Own Performance?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Know Your Role, Take Your Turn: Socially Grounded Multi-Party Dialogue Agents">Know Your Role, Take Your Turn: Socially Grounded Multi-Party Dialogue Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="RealityTrace: An Extended Reality Interface for Human-AI Embodied Problem Solving">RealityTrace: An Extended Reality Interface for Human-AI Embodied Problem Solving</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Access Control for Agentic AI: From Permissions to Effects">Access Control for Agentic AI: From Permissions to Effects</span></li><li><span class="dpr-home-dashboard-paper-title" title="Towards Trustworthy AI Agents through Ontologies, Knowledge Graphs and Agent Memory Management. A Joint Statement from the Olympia AI Data Infrastructure Summit 2026">Towards Trustworthy AI Agents through Ontologies, Knowledge Graphs and Agent Memory Management. A Joint Statement from the Olympia AI Data Infrastructure Summit 2026</span></li><li><span class="dpr-home-dashboard-paper-title" title="Knowing is not using: controlling reactivity in a repeated trust game">Knowing is not using: controlling reactivity in a repeated trust game</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
@@ -110,6 +110,6 @@
   <div class="dpr-home-promo-meta">
     <span>QQ群 <strong>583867967</strong></span>
     <span class="dpr-home-promo-separator" aria-hidden="true">·</span>
-    <span>已有 <strong>1,491</strong> 人参与交流</span>
+    <span>已有 <strong>1,641</strong> 人参与交流</span>
   </div>
 </div>
