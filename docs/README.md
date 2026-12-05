@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-04</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-05</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 35 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-04 22:25:32 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-05 21:54:44 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 4 日论文日报已完成：35 篇论文，15 篇精读、20 篇速读。</p>
-<p>两篇 9.0 分精读最值得看：一篇关注移动智能体如何导致跨应用数据外泄，另一篇关注网页如何向智能体隐藏或呈现不同内容。</p>
-<p>如果只读一篇，建议先看移动智能体的数据外泄研究，再检查自己常用的助手能访问哪些应用和数据。</p>
+<p>12 月 5 日论文日报：筛读 35 篇论文，精读 15 篇、速读 20 篇。</p>
+<p>两篇 9 分精读最值得看：一篇从人机交互视角对照 Character.Ai 的设计初衷与实际用法，另一篇探讨个性化 AI 助手如何建立有边界的偏好记忆。</p>
+<p>建议先读 Character.Ai，再带着“哪些偏好值得 AI 记住？”这个问题读 GAPMem。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -83,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Who Asked for My Data? Uncovering Cross-App Data Exfiltration through Mobile Agents">Who Asked for My Data? Uncovering Cross-App Data Exfiltration through Mobile Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Agent-Targeted Cloaking on the Web">Agent-Targeted Cloaking on the Web</span></li><li><span class="dpr-home-dashboard-paper-title" title="StressTalk: Designing and Evaluating a Sensing-Guided Conversational System for Understanding Daily Stress">StressTalk: Designing and Evaluating a Sensing-Guided Conversational System for Understanding Daily Stress</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Curious Case of Character.Ai! Design Intent, Situated Use, and the Talking Machine: An HCI Perspective">The Curious Case of Character.Ai! Design Intent, Situated Use, and the Talking Machine: An HCI Perspective</span></li><li><span class="dpr-home-dashboard-paper-title" title="GAPMem: Boundary-First Graph-Constrained Preference Memory Formation for Personalized LLM Agents">GAPMem: Boundary-First Graph-Constrained Preference Memory Formation for Personalized LLM Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tactile-Based Robotic Object Manipulation: From Contact Perception and Sensorimotor Learning to Embodied Tactile Intelligence">Tactile-Based Robotic Object Manipulation: From Contact Perception and Sensorimotor Learning to Embodied Tactile Intelligence</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Pose Estimation for Peg Insertion from Proprioceptive and Haptic Feedback via Learned Contact-Conditional Measurement Models">Pose Estimation for Peg Insertion from Proprioceptive and Haptic Feedback via Learned Contact-Conditional Measurement Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Design Patterns for Ubiquitous, Immersive, and Situated Analytics">Design Patterns for Ubiquitous, Immersive, and Situated Analytics</span></li><li><span class="dpr-home-dashboard-paper-title" title="ProactiveAudioBench: Evaluating Condition-Driven Responses in Audio Streams">ProactiveAudioBench: Evaluating Condition-Driven Responses in Audio Streams</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Multimodal Dataset of Academic Writing Under Generative AI, Human-teacher and Rule-based Analytics Support">A Multimodal Dataset of Academic Writing Under Generative AI, Human-teacher and Rule-based Analytics Support</span></li><li><span class="dpr-home-dashboard-paper-title" title="Normative Learning with Mechanical Conscience against Emergent Risk in Distributed Collaborative Intelligence">Normative Learning with Mechanical Conscience against Emergent Risk in Distributed Collaborative Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tiny Spiking Network for Adaptive sEMG Gesture Recognition">Tiny Spiking Network for Adaptive sEMG Gesture Recognition</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">interaction <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span></div>
 </section>
 </div>
 
