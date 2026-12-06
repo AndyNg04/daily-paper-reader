@@ -1,0 +1,3150 @@
+RoboLINE: Learning Interaction-Aware Navigation
+from Egocentric Human Videos
+Mingfei Chen1,2*
+Amrita Mazumdar2
+Elie Aljalbout2
+Alperen Degirmenci2
+Shengze Wang2
+Claudia D’Arpino2
+Christian Jacobsen2
+Yashraj Narang2
+Eli Shlizerman1
+Shalini De Mello2
+Koki Nagano2
+1University of Washington
+2NVIDIA
+project website
+Interaction-aware navigation with timed Look control
+Egocentric human interaction videos
+Egocentric human conversation videos
+RoboLINE
+Navigate
+Look within 0.5 s
+Goal reached
+H2
+H3
+H1
+Visual object tracks
+Spatial audio
+L
+R
+H1
+Speech onset · Active speaker H1
+“I grabbed the wrong one.”
+R8
+R10
+R6
+Goal gt
+H2
+H3
++0.5 s
+H1
+0 s
+2 s
+4 s
+Figure 1. RoboLINE: Learning Interaction-aware Navigation from Egocentric Human Videos. Because realistic multi-person interaction
+involves complex multimodal dynamics that are difficult to simulate, RoboLINE uses imitation learning on human interaction and conver-
+sation videos (left) to coordinate goal-directed navigation with timely conversational attention. Grounded in visual tracks, spatial audio,
+and speech (bottom), our model infers whom to face and when to respond independently of the destination, enabling a robot to promptly
+orient toward an active speaker while navigating safely to its goal (right).
+Abstract
+For general-purpose and humanoid robots to be useful in
+human-centric worlds (e.g., homes, clinics, and offices),
+they must be able to navigate safely in dynamic, multi-
+person environments and interact with people during an
+ongoing task.
+While existing works study social navi-
+gation or conversational interaction in isolation, we ad-
+dress both together and formulate this fundamental capa-
+*Work done during an internship at NVIDIA.
+bility as interaction-aware navigation, pursuing a destina-
+tion while orienting toward live speakers within a natural
+reaction window even when the speaker is independent of
+the destination. We present RoboLINE, the first multimodal
+framework for learning this task. Learning this capability
+presents three key challenges: (1) multi-person audiovisual
+dynamics are hard to simulate, motivating learning from
+egocentric multi-human videos; (2) raw human demonstra-
+tions entangle orientation changes due to navigation with
+spontaneous head turns; and (3) human–robot differences
+in physical and safety constraints prevent naive retarget-
+1
+arXiv:2612.06297v1  [cs.RO]  3 Dec 2026
+
+
+ing from humans to robots.
+RoboLINE addresses these
+challenges by grounding 3D entity-aware visual perception
+with spatial audio to forecast gaze toward active speak-
+ers as timed Look controls, decoupling speaker orientation
+from navigation, and adapting learned human motion into
+safe humanoid actions via real-to-sim reinforcement learn-
+ing and retargeting. Across unseen and zero-shot scenes,
+RoboLINE achieves state-of-the-art collision-free arrival,
+path efficiency, and timely orientation toward active speak-
+ers, streaming 10 FPS perception with < 100 ms gaze fore-
+casting and 0.45 s per 2 s action chunk on a single GPU.
+1. Introduction
+While robotics research has made rapid strides in isolated,
+instruction-based tasks such as object manipulation and lo-
+comotion, successful deployment of general-purpose and
+humanoid robots in human-centric worlds (e.g., homes,
+clinics, and offices) requires new advancements in human–
+robot interaction (HRI) [21, 24]. Operating in these shared
+spaces requires robots to navigate safely amid dynamic
+multi-person activity, coordinating whom to engage with,
+where to direct their attention, and when to respond while
+maintaining successful goal completion.
+In this work,
+we model this fundamental capability as interaction-aware
+navigation, in which a robot pursues a navigation goal while
+orienting toward an intended interaction partner that may
+be independent of its destination (Fig. 1). Crucially, live
+interaction is time-sensitive: the robot must orient toward
+the partner within a natural reaction window; responding
+too late misses the interaction, whereas turning abruptly can
+disrupt safe navigation.
+Recent vision-language-action (VLA) and world-action
+models (WAMs) advance instruction following and visual
+dynamics modeling for manipulation and navigation [18,
+33, 43, 51, 76, 98, 109], yet they do not address live HRI in
+dynamic multi-person scenes. Likewise, while frontier mul-
+timodal models (e.g., [60]) offer high-level scene reasoning,
+streaming continuous spatial audio and visual dynamics to
+the cloud incurs prohibitive latency and compute cost for
+responsive onboard robot control [33]. Meanwhile, exist-
+ing navigation policies largely treat surrounding people as
+bystanders to pass around safely [23, 26, 28, 36, 69, 105]
+or use sound, dialogue, or voice commands primarily to
+specify where to go [8, 50, 99, 103].
+In shared spaces,
+however, not everyone is a bystander: a robot must iden-
+tify who is actively engaging with it and orient toward them
+while walking toward a different destination. On the oppo-
+site spectrum, works on conversational attention and robot
+gaze [29, 31, 35, 37, 38, 42, 58, 71, 85] either do not ad-
+dress goal-directed navigation or do not jointly model nav-
+igation and head orientation control. In this work, we rec-
+ognize the need to jointly coordinate goal-directed motion
+and speaker-directed orientation from live spatial audiovi-
+sual cues, and address both together for the first time.
+We present RoboLINE, the first multimodal framework
+that learns interaction-aware navigation from egocentric
+multi-human videos (Fig. 1). Given egocentric video, spa-
+tial audio, and a navigation goal, RoboLINE integrates
+spatially-grounded entity-aware perception (tracking per-
+sistent 3D states of objects and humans, and localizing ac-
+tive sound sources), an interaction module, and a condi-
+tional flow-matching action module that predicts future root
+and head motion (Fig. 2) to overcome three key challenges:
+1) Realistic interaction simulation at scale. While robot
+navigation is typically learned via reinforcement learning
+in simulation [23, 34, 90], faithfully simulating the cou-
+pled motion, spatial audio, and unstructured multi-person
+interactions of everyday scenes is difficult, motivating im-
+itation learning directly from in-the-wild egocentric audio-
+visual recordings. 2) Fluidly balancing navigation and
+interaction. Raw human demonstrations entangle orienta-
+tion changes due to navigation with spontaneous head turns,
+making it difficult to learn whether a turn is for naviga-
+tion versus whom to face. We decouple these via our in-
+teraction module, which identifies active speakers and fore-
+casts gaze as timed Look controls (a target viewing direction
+and response deadline; Fig. 2(a,b)) that condition the action
+module alongside perception tokens and the navigation goal
+(Fig. 2(c)). 3) Bridging the human–robot embodiment
+gap. Humans and robots differ in physical, mechanical, and
+safety constraints, causing spatiotemporal misalignments
+that require preserving interaction targets and reaction tim-
+ing during transfer; we bridge this gap through a multi-stage
+pipeline of imitation pretraining, hard-sample fine-tuning,
+and real-to-sim reinforcement learning post-training, cou-
+pled with intent-based retargeting into humanoid robot ac-
+tions (Fig. 2(d)). Our main contributions are:
+• To the best of our knowledge, we are the first to formu-
+late and address interaction-aware navigation, where a
+robot pursues an independent destination while orienting
+toward live speakers within a natural reaction window.
+• We propose RoboLINE, the first multimodal framework to
+learn this task from in-the-wild human videos by decou-
+pling speaker orientation from navigation via timed Look
+controls and adapting human motion to robots.
+• We build comprehensive benchmarks for Look-controlled
+and audio-driven navigation, active speaker and gaze
+forecasting, and zero-shot generalization.
+• RoboLINE achieves state-of-the-art collision-free arrival,
+path efficiency, and speaker orientation, with 10 FPS per-
+ception, < 100 ms gaze forecasting, and 0.45 s per 2 s
+action chunk on a single GPU.
+2
+
+
+2. Related Work
+Social navigation.
+Classical planners route through
+traversable space [27, 75] or predicted human occu-
+pancy [105], while learned policies [6, 23, 32, 34] use
+collision-risk cues, interaction data, and motion forecast-
+ing for safe navigation [21]. Generative policies use flow
+matching [22] to align with human preferences and group
+spaces [13, 28, 36], while other works model social-group
+relations [52, 63, 82]. Hybrid systems pair learned policies
+or costmaps with geometric recovery [26, 33, 47, 64, 69],
+and interactive methods negotiate passage [5, 89] or ask
+for directions [72]. Unlike prior “interaction-aware naviga-
+tion” on crowd coupling [56] or mobile-manipulation dock-
+ing [93], we coordinate collision-free navigation with fac-
+ing a live speaker in time.
+Learning robot actions from human videos. Prior work
+imitates navigation from synthetic egocentric depth [14],
+while manipulation and hand-trajectory methods [12, 41]
+align egocentric demonstrations or link interaction in-
+tent to waypoint tokens. Using wearable egocentric cap-
+ture [15, 20, 54], recent methods model gaze saliency or
+head and camera rotation with navigation and manipula-
+tion [62, 67, 80, 95, 101], but target obstacle scanning or
+object inspection rather than conversation. Humanoid retar-
+geting [2, 30, 53] and whole-body frameworks [88, 96, 108]
+transfer human motion and scene context to robots, includ-
+ing close-range interaction and semantic contacts [55, 77].
+World-action models [3, 4, 18, 43, 86, 97, 98, 109] further
+couple visual forecasting with action generation or plan-
+ning. We learn root–head motion and conversational atten-
+tion from egocentric videos conditioned on scene context,
+a waypoint, and timed Look control, and retarget them to
+robots.
+Audiovisual perception and gaze orientation for inter-
+action. Object-centric representations track identities and
+trajectories in dynamic scenes [51, 107]. Audiovisual meth-
+ods fuse visual, semantic, and audio cues for scene under-
+standing [10, 11], active-speaker and conversational atten-
+tion modeling [17, 25, 38, 39, 70, 71], and gaze or behavior
+anticipation [44, 102], or use binaural or microphone-array
+signals to reach sound sources [8, 100, 103, 110]. Other
+works guide navigation via dialogue, voice commands, and
+gestures [50, 81, 89, 99], synchronize full-duplex speech
+and actions [19, 58, 87, 104], ground multimodal cues or
+commands into trajectories and demonstrations [45, 79], or
+steer generative policies online [40, 92, 94]. Prior robot
+gaze studies coordinate path-looking, human-glancing, and
+speaker orientation [16, 29, 35, 42, 46, 78, 85], but rely
+on stationary platforms, rule-based scheduling, or isolated
+head and base planners rather than learning coordinated
+navigation and deadline-bound speaker orientation.
+In-
+stead, we link 3D tracks with spatial audio to forecast active
+speakers and target gaze as timed Look controls.
+3. Method
+3.1. Formulation and Overview
+We propose a framework for coordinating goal-directed
+navigation and head orientation during human–robot inter-
+action in dynamic environments. Given egocentric video
+Vt, spatial audio St, past motion states At−T +1:t over ob-
+servation horizon T, and a navigation goal gt, our model
+predicts a future motion chunk over horizon H:
+ˆAt+1:t+H = fθ(Vt, St, At−T +1:t, gt),
+Aτ = [pr
+τ; ωr
+τ; ph
+τ; ωh
+τ] ∈R12,
+(1)
+where each state Aτ comprises the 3D positions pr
+τ, ph
+τ ∈
+R3 and rotation vectors ωr
+τ, ωh
+τ ∈R3 of the root and head
+in the current head frame Ft = (ph
+t , ωh
+t ).
+As illustrated in Fig. 2, our framework integrates three
+core modules: (1) a spatially grounded entity-aware per-
+ception module (Sec. 3.2; Fig. 2(a)) that encodes Vt and
+St into 3D-grounded visual and audio entity tokens in Ft,
+(2) an interaction module (Sec. 3.3; Fig. 2(b)), learned
+from human conversations, that identifies active speakers
+and forecasts target gaze orientations as timed Look con-
+trols ct = (dt, δt) (a target viewing direction dt and re-
+sponse deadline δt), and (3) a conditional action module
+(Sec. 3.4; Fig. 2(c)) that generates future motion chunks
+ˆAt+1:t+H from the navigation goal gt, ct, and perception
+tokens. We conduct imitation learning on egocentric human
+videos, post-train via reinforcement learning in real-to-sim
+environments (Sec. 3.6; Fig. 2(c)), and retarget the motions
+for robot execution (Sec. 3.5; Fig. 2(d)).
+3.2. Spatially Grounded Entity-Aware Perception
+Safe interaction-aware navigation requires awareness of
+persistent 3D entities such as obstacles and humans, as well
+as interaction events, to identify navigable paths and when
+and whom to engage with. Our perception module therefore
+encodes the ego-person’s observed audiovisual history into
+spatially grounded, entity-aware tokens in Ft (Fig. 2(a)),
+capturing where entities are, how they move, what they look
+like, and who is speaking.
+Visual representation. Our visual tokenizer encodes the
+past T = 20 RGB frames of Vt (up to time t at 10 Hz) into
+up to K = 50 object-track tokens (dynamic and static to-
+kens, including humans) and one global scene token in Ft.
+Across the T frames, we segment regions per frame with
+DirectSAM [9], link them via greedy 2D box IoU (Region
+tracks, Fig. 2(a)), and merge segments covered by Byte-
+Track [106] object detections, leaving remaining segments
+as static region tracks (R). In each frame, we spatially pool
+1,024-D DINO [61] mask features per track for appearance
+and back-project 2D region centers with UniDepth [65]
+metric depth into Ft for the 3D track map.
+3
+
+
+(b) Interaction Module  (Sec. 3.3)
+Past head rotations
+Causal
+transformer
+Gaze forecast
++0.25 s
++0.5 s
+Person grounding
+Look ct
+= (dt, δt)
+(d) Retargeting and robot control  (Sec. 3.5)
+Head + root motion
+t
+t + δt
+t + H
+Head + root position / rotation
+20 × 12-D states / 2 s / 10 Hz
+Human root → robot root
+dt
+t + δt
+Forward
+Turn to dt
+Forward / Stop
+dt
+dt
+Audio–text tokens
+H1
+H1
+H1
+Observed human tracks
+(a)  Spatially Grounded Entity-Aware Perception  (Sec. 3.2)
+RGB history
+T = 20
+H1
+H2
+H3
+R3
+R6
+R19
+Region tracks
+DINO
+UniDepth
+Mask
+pooling
+T × 1024
+Temporal pooling
+Appearance
+1 × 1024
+Full-frame temporal pooling
+1 × 1024
+Back-
+project
+3D track map
+R3
+R6
+R19
+H2
+H1
+Temporal
+encoder
+Cross-track
+encoder
+Position MLP
+Scene
+Dynamic
+Static
+H1
+H2
+R3
+R6
+R19
+1536-D tokens
+Spatial audio
+Audio encoder
+ASR + T5
+Audio slots
+Transcript
+Gated
+fusion
+Audio–text tokens
+192-D each · 4 Hz
+(c)  Conditional action module  (Sec. 3.4)
+Perception context
+Visual tokens
+Audio–text tokens
+Navigation
+goal gₜ
+Past
+motion
+Look cₜ
+= (d , δ )
+ₜ
+ₜ
+Noisy future
+Aᵤ
+Queries
+Context
+self-attention
+Cross-attention
+Flow
+matching
+Keys / values
+Training stages
+Human imitation
+pretraining
+Hard-case
+fine-tuning
+Simulation
+Post-training for safety
+Figure 2. Framework overview. RoboLINE consists of (a) spatially grounded entity-aware perception encoding egocentric video and
+spatial audio into 3D visual and audio entity tokens; (b) an interaction module identifying active speakers and forecasting target gaze as
+timed Look controls; (c) a conditional action module generating future root–head trajectories via human-video imitation and real-to-sim
+post-training (Sec. 3.6); and (d) retargeting and robot control mapping predicted motions and Look controls to robot actions.
+Because static region tracks and non-moving categories
+(e.g., furniture) remain stationary, we group them as static
+clusters and encode each track’s 3D center across frames
+via a shared Position MLP as its location token. For dy-
+namic tracks (H; humans and movable objects), a per-
+track causal temporal transformer (Temporal encoder) fol-
+lowed by a cross-track transformer (Cross-track encoder)
+encodes their location and appearance histories into spa-
+tial location tokens, supervised during training by an MLP
+decoder (with learned timestep embeddings) to reconstruct
+per-frame ground-truth position, velocity, and visibility.
+Each object token (Dynamic and Static tokens) concate-
+nates its location token with appearance features temporally
+pooled over visible frames to identify and distinguish enti-
+ties. For the scene token, we pool full-frame DINO features
+across frames (Full-frame temporal pooling) into a global
+appearance feature; a learned query added to this projected
+feature attends across all object tracks in the cross-track
+transformer and is concatenated with the global appearance
+feature.
+Spatial audio. We process the 10 s spatial audio history
+St at 4 Hz using the SceneBind audio branch [11], which
+separates binaural audio into candidate sound-source slots
+encoding what is heard (semantic embedding) and where it
+comes from (3D azimuth, elevation, and distance embed-
+ding in Ft). To adapt to different microphone settings of
+the egocentric capture device and multi-person conversa-
+tions, we fine-tune its spatial branch on RL-R CHAT [57]
+while freezing the semantic branch. During training, we
+match unordered sound slots to ground-truth active speak-
+ers’ 3D locations via Hungarian matching. Binary cross-
+entropy supervises active speech and speaker role (wearer
+vs. external), while spatial regression localizes only external
+speakers’ continuous directions and distances since wearer
+speech originates at the head center.
+3.3. Interaction Module
+In multi-person interaction scenarios, speech cues who is
+engaging and gaze reflects where attention is directed, cor-
+relating spatially with active speakers. We therefore intro-
+duce a conversation-driven interaction module (Fig. 2(b))
+to forecast gaze within a reaction window 0 < δt ≤0.5 s
+so the robot can turn toward the speaker in time. Specif-
+ically, trained on multi-person conversations from RL-R
+CHAT [57], our module takes the ego-person’s 10 s head-
+rotation history, spatial audio slots from St (Sec. 3.2), and
+visual human tracks to perceive current active speakers and
+gaze, and forecast target yaw–pitch dt = [ψt, ϕt] in Ft as
+timed Look controls ct = (dt, δt).
+Our interaction module operates in three stages: (1)
+Audio–text fusion (Fig. 2(a)):
+At each 0.25 s (4 Hz)
+step, based on predicted speaker roles, we take the top-
+confidence external speech slot’s azimuth–distance embed-
+ding and confidence (or a learned missing-external em-
+bedding if none is active), add a wearer-speech embed-
+ding when active, and fuse this audio token via a learned
+4
+
+
+gate with prefix-causal Parakeet [74] transcripts encoded by
+T5 [68] into 4 Hz audio–text tokens capturing turn-taking
+cues. (2) Gaze forecast (Fig. 2(b)): Combining these to-
+kens with relative head rotations in Ft, a causal temporal
+transformer processes the history with two learnable future
+queries (+0.25 s, +0.5 s) to reconstruct past gaze and fore-
+cast future gaze yaw and pitch, supervised by smooth-L1
+angular losses against ground-truth eye-gaze rays. (3) Per-
+son grounding: To anchor continuous gaze forecasts onto
+people, we match the external speech slot’s predicted az-
+imuth and distance to the corresponding person track for
+active-speaker identification, and ground forecasted gaze
+onto observed person tracks via cross-attention to emit ct
+(Figs. 1 and 2(b)).
+3.4. Conditional Action Module
+The action module predicts the 2 s (H = 20) future root–
+head motion chunk ˆAt+1:t+H at 10 Hz, coordinating reac-
+tive interaction orientation over the next 0.5 s with safe nav-
+igation (Fig. 2(c)). We formulate this as a conditional flow
+model where queries from the noisy future chunk Au, past
+motion At−T +1:t, the navigation goal gt, and up to two
+Look controls {ct = (dt, δt)} matching the 4 Hz interac-
+tion forecasts in the 0.5 s reactive window (Sec. 3.3) cross-
+attend to self-attended historical visual scene and object-
+track tokens and audio–text–pose context (Secs. 3.2 and
+3.3). Rather than conditioning on a full gaze trajectory that
+mostly follows the walking path, timed Look controls iso-
+late key moments when the head turns to face a person and
+deviates from the navigation direction. At inference, the
+interaction module supplies ct directly. During imitation
+learning, since human videos lack explicit goal and Look
+commands, we extract training conditions from the ground-
+truth future motion: the 2 s trajectory endpoint provides gt,
+and we extract up to two Look controls ct from the first 0.5 s
+whenever the head faces an observed human track and devi-
+ates from the root by over 15◦(keeping the two temporally
+separated events with the largest head–root gaps).
+Given a ground-truth future motion chunk A
+=
+At+1:t+H and Gaussian noise ϵ ∼N(0, I), we interpo-
+late Au = (1 −u)A + uϵ with u ∼U(0, 1) and train the
+flow-matching velocity network vθ [48] to minimize
+Lflow = E
+h
+∥vθ(Au, u; Ct) −(ϵ −A)∥2
+2
+i
+,
+(2)
+where Ct collects all conditioning inputs in Ft.
+Auxil-
+iary smooth-L1 and cosine losses on the denoised esti-
+mate Au −uvθ supervise the final root position and Look-
+timepoint head directions. We drop past motion at rate 0.3
+during training.
+Finally, we fine-tune on collision-prone
+hard cases where straight-line motion to the ground-truth
+endpoint collides with obstacles or humans, improving ob-
+stacle avoidance around static and human obstacles.
+3.5. Intent-Based Retargeting and Robot Control
+To bridge the embodiment gap between human motion pre-
+dictions and execution on a robot without head degrees of
+freedom, such as the Unitree G1 [83], our controller re-
+targets both the predicted trajectory ˆAt+1:t+H and Look
+controls ct = (dt, δt) into discrete root actions (Forward,
+Turn Left/Right bounded by 0.25 rad per step, and Stop;
+Fig. 2(d)) from the robot’s realized pose at each action step.
+For navigation, the predicted root positions in ˆAt+1:t+H
+define the planned path. Following hybrid social naviga-
+tion approaches that combine learned behavior with geo-
+metric recovery [26, 69], to handle boundary cases safely,
+we also compute a collision-free shortest path to the goal on
+the observed depth occupancy map via the Fast Marching
+Method (FMM) [75], temporarily switching to this FMM
+route whenever the predicted target is obstructed or strays
+outside the safe corridor. Along this path, the controller
+tracks a forward look-ahead point, turning in place to align
+its heading before stepping.
+When a Look control ct is present and the policy’s pre-
+dicted head–root yaw gap at t + δt exceeds 0.25 rad, the
+controller reserves the latest steps needed before t + δt
+(at 0.25 rad/step) to turn in two stages: Acquire (Turn to
+dt, Fig. 2(d)), pausing translation to rotate the root toward
+dt; and Hold, keeping that heading through δt before re-
+suming (Forward / Stop) along the Look-conditioned path
+ˆAt+1:t+H (or a single-step turn if ≤0.25 rad).
+3.6. Real-to-Sim Post-training for Safe Navigation
+Imitated human motion does not account for robot collision
+margins or discrete action control (e.g., pausing translation
+to turn in place under bounded step pace and turn-angle con-
+straints). We therefore post-train the action module in re-
+constructed simulation environments to improve collision-
+free arrival under robot control.
+Real-to-sim transfer.
+We assemble Habitat [66] scenes
+from Nymeria-Plus [15] training videos by registering 3D
+scene/object geometry, replaying participant trajectories
+with human avatars, and fitting scene/avatar appearance
+(with optional bounded obstacle repair) via OpenAI GPT-
+6 Astra [60] (Figs. 2(c) and 3). Each training state pro-
+vides Habitat-rendered visual frames, past motion states
+At−T +1:t, a navigation goal gt, and Look controls ct in-
+ferred by the frozen interaction module (Sec. 3.3) during
+speech events.
+Group-relative optimization. Focusing on the collision-
+prone hard cases (Sec. 3.4), we follow Flow-GRPO [49]
+to sample a group of Look-conditioned motion chunks per
+context Ct via a stochastic reverse-flow sampler and execute
+them through our controller (Sec. 3.5). Any static or human
+collision terminates the rollout. Scoring each executed roll-
+5
+
+
+Table 1. Look-controlled navigation on Nymeria Unseen and Social-MP3D Zero-shot (%). Evaluated without and with timed Look
+control under short-horizon and long-horizon execution (∆SR = SRw/ Look −SRw/o Look). Best and second-best per column are bold and
+underlined. Baselines degrade under timed Look (by up to −16.96 SR), whereas RoboLINE changes by at most −1.39 and achieves the
+best SR and SPL across all settings.
+Nymeria Unseen (short-horizon)
+Social-MP3D Zero-shot (long-horizon)
+w/o timed Look
+w/ timed Look
+w/o timed Look
+w/ timed Look
+Method
+SR ↑
+SPL ↑
+SR ↑
+SPL ↑∆SR ↑
+SR ↑
+SPL ↑
+SR ↑
+SPL ↑
+∆SR ↑
+ORCA [84]
+22.38
+21.89
+21.91
+21.28 −0.47
+33.57 ± 0.00
+28.80 ± 0.07
+28.15 ± 1.11
+24.79 ± 0.76
+−5.42
+A* [27]
+27.27
+27.09
+26.57
+26.40 −0.70
+39.58 ± 0.29
+38.69 ± 0.29
+34.22 ± 2.58
+33.48 ± 2.51
+−5.36
+Falcon [23]
+30.94
+30.89
+29.57
+29.53 −1.37
+48.76 ± 1.26
+41.11 ± 0.84
+31.80 ± 3.41
+26.39 ± 2.77 −16.96
+SocialNav-Map [105] 50.58
+50.25
+49.42
+49.08 −1.16
+52.89 ± 0.88
+42.02 ± 1.13
+46.23 ± 2.44
+37.34 ± 1.95
+−6.66
+RoboLINE (Ours)
+58.97
+57.53
+59.03 57.60 +0.06 53.47 ± 0.40 42.89 ± 0.70 52.08 ± 2.99 41.84 ± 2.22 −1.39
+out i on terminal collision avoidance and goal arrival:
+Ri =
+
+
+
+
+
+−6,
+collision,
++6,
+collision-free arrival at gt,
+−1,
+collision-free non-arrival.
+(3)
+trains the action module to coordinate Look-conditioned
+orientation shifts with collision-free goal reaching under
+robot constraints, updating it on mixed-reward groups with
+KL regularization while freezing perception and interac-
+tion.
+4. Experiments
+Our experiments address three key questions: (1) Can our
+action module coordinate planned trajectories with timed
+Look controls under the same turn-rate and deadline con-
+straints applied to all baselines? (Sec. 4.3) (2) How well
+does our interaction module localize active speakers and
+forecast 0.5 s gaze from conversational audio, and does in-
+tegrating it with the action module improve both speaker
+alignment and navigation safety? (Sec. 4.4) (3) How do our
+perception representations, multi-stage training, and safe
+fallback each contribute, and how efficient are our runtime
+latency and memory? (Sec. 4.5) Please refer to the supple-
+ment for videos, additional results, and visualizations.
+4.1. Datasets
+We train and evaluate our framework across three datasets:
+(1) Nymeria-Plus [15]:
+We train the visual tokenizer
+and action module on egocentric human interaction videos
+with device-captured root–head trajectories, and evalu-
+ate on Nymeria Unseen, comprising 429 episodes across
+42 held-out scenes with spatial audio and visual percep-
+tion (Figs. 1 left, and 3).
+(2) RL-R CHAT [57]: We
+train the spatial audio tokenizer and interaction module on
+multi-person egocentric conversation recordings with eye-
+gaze trajectories, and evaluate on 59,843 windows across
+16 unseen conversation scenes (Fig. 1 left).
+(3) Social-
+MP3D Zero-shot [23]:
+We evaluate zero-shot naviga-
+tion on 283 interaction-eligible episodes across 11 Matter-
+port3D [7] scenes (without audio) populated with moving
+human agents, where we sample interaction targets from hu-
+mans within a social distance of 1.2–3.7 m along the route
+and a 60◦camera field of view.
+4.2. Experimental Setup
+Baselines and execution protocol. We compare against
+planners and policies with distinct observation inputs: map-
+based A* [27] and FMM-based [75] SocialNav-Map [105]
+plan on depth-projected 2D occupancy maps, velocity-
+obstacle ORCA [84] additionally uses observed human po-
+sitions and velocities, and Falcon [23] is an egocentric
+depth-based PPO [73] policy trained with privileged fu-
+ture human trajectories in Habitat. Since these baselines
+lack Look conditioning, all methods share the same Ac-
+quire/Hold turn schedule (Sec. 3.5), pausing translation to
+rotate toward dt at the latest step that reaches dt by t + δt
+under the 0.25 rad/step limit. On Nymeria Unseen (80-step
+timeout), all methods predict a 2 s chunk and execute dis-
+crete root actions (Sec. 3.5); on Social-MP3D Zero-shot
+(500-step timeout), our controller updates the FMM map at
+30 Hz to select the safe discrete action matching predicted
+motion, re-querying our model every 0.1 s (10 Hz) on the
+five latest executed states. Under this protocol, Sec. 4.3 sup-
+plies the same timed Look controls ct to all methods to test
+trajectory coordination with scheduled turns, while Sec. 4.4
+pairs our action and interaction modules to evaluate 0.5 s
+gaze forecasting and end-to-end audio-driven navigation.
+4.3. Look-Controlled Navigation
+Task and metrics. This task evaluates reaching a naviga-
+tion goal gt safely and efficiently without and with timed
+Look orientation requests dt (0.5 s deadline) on Nymeria
+Unseen (episode averages) and Social-MP3D Zero-shot
+(mean ± std over 3 seeds ×2 schedules). We report Suc-
+6
+
+
+RoboLINE
+(Ours)
++0.20 s
++0.50 s
+Arrived
+Falcon
++0.20 s
++0.50 s
+Collision
+SocialNavMap
++0.20 s
++0.50 s
+Collision
+Perception Context
+Real
+Simulation
+Gaze control
+H3
+R11
+R38
+H3
+R40
+H12
+H14
+R38
+H3
+H12
+H14
+H3
+H12
+H14
+Start
+Goal
+Human contact
+Navigable / blocked
+0.5 m
+Top-down map + Object tracks
+R11
+R38
+R40
+Goal
+Goal
+Goal
+Ours
+Falcon
+SocialNavMap
+Figure 3. Qualitative navigation on Nymeria Unseen. Top: static region tracks (R), dynamic tracks (H), and top-down map with Look
+control and rollout trajectories. Bottom: rendered egocentric views including frames at +0.2 s and +0.5 s (10 Hz frames for +0.25 s/+0.5 s
+Look deadlines). Falcon and SocialNav-Map collide with the left person, while Ours routes around them safely.
+cess Rate (SR) (arrival within 0.20 m geodesic distance of
+gt without human collision, while validation selection also
+excludes static contact; see supplement), Success weighted
+by Path Length (SPL), and ∆SR = SRw/ Look −SRw/o Look.
+Results.
+As shown in Table 1, RoboLINE achieves the
+highest SR and SPL on both benchmarks, both without and
+with timed Look.
+When the controller executes a Look
+turn on an unconditioned policy (w/o →w/ timed Look),
+halting to rotate without adapting the path exposes base-
+lines to moving pedestrians (∆SR of −6.66 for FMM-
+based SocialNav-Map and −16.96 for Falcon on Social-
+MP3D). In contrast, our policy integrates scheduled head-
+ing shifts directly into the planned root trajectory, main-
+taining strong robustness for post-turn navigation (∆SR of
++0.06 on Nymeria Unseen and −1.39 on Social-MP3D)
+and beating all Nymeria baselines even without FMM fall-
+back (54.87% SR in Fig. 5 vs. 49.42% for SocialNav-Map).
+Fig. 3 illustrates a closed-loop rollout in a reconstructed
+Nymeria scene, showing our visual tokenizer segmenting
+static region tracks (R) and dynamic tracks (H) with the top-
+down map and rollout trajectories (top), alongside rendered
+views at the Look deadlines (bottom). After the reactive
+Look turn, both SocialNav-Map and Falcon collide with the
+walking pedestrian (or turn in place until timeout in clutter;
+see supplement), whereas our policy smoothly coordinates
+scheduled Look turns with obstacle-aware motion to arrive.
+Table 2. Baseline comparisons and ablation study for interac-
+tion evaluation on RL-R CHAT (scores in %). Perception eval-
+uates over the 10 s history and Forecast averages +0.25/+0.5 s
+gaze. Gaze measures 15◦yaw accuracy, AS F1 measures active
+speaker F1, and Track uses person tracks. Audio, transcripts, and
+track grounding jointly yield the best results.
+Perception
+Forecast
+Method
+Track
+Gaze ↑
+AS F1 ↑
+Gaze ↑
+Static head
+✗
+40.15
+–
+40.20
+Ours
+✗
+53.40
+67.04
+53.02
+w/o transcription
+✓
+54.05
+67.04
+52.46
+w/o audio
+✓
+48.14
+10.35
+49.79
+SELDnet [1]
+✓
+42.99
+63.62
+41.92
+Full (Ours)
+✓
+55.36
+67.04
+54.78
+4.4. Interaction-Aware Navigation
+Task and metrics.
+We evaluate our interaction module
+on RL-R CHAT [57] using Active-Speaker (AS) F1 and
+15◦yaw-bin Gaze Accuracy over the 10 s history (40 win-
+dows at 4 Hz) and 0.5 s forecast (averaged over +0.25 s
+and +0.5 s), and evaluate end-to-end navigation with audio-
+driven timed Look orientation on Nymeria Unseen. When-
+ever active speech occurs within the past 0.5 s, forecasted
+gaze at +0.25 s and +0.5 s serves as Look controls for the
+action module. Alongside SR, we report Human@15◦and
+7
+
+
+Table 3. End-to-end audio-driven navigation and Look-target
+ablation on Nymeria Unseen. SR measures goal arrival success
+rate, Human@15◦measures facing the active speaker within 15◦,
+and Target@15◦measures facing the Look target within 15◦at
+deadline.
+Both Look-conditioned variants substantially outper-
+form no look on speaker alignment and SR.
+Look target
+SR ↑
+Human@15◦↑Target@15◦↑
+no look (Ours)
+47.92 ± 2.91
+38.18 ± 1.94
+34.49 ± 1.96
+pred. gaze (Ours)
+52.65 ± 2.25
+64.32 ± 0.94 85.49 ± 0.41
+GT person (Ours) 54.55 ± 2.69 86.59 ± 0.94 79.46 ± 0.00
+40
+45
+50
+SR (%) ↑
+DINO
+Tokenizer
+Tokenizer
++ audio
+45.51
+46.12
+48.89
+42.74
+45.83
+46.59
+Real input
+Sim input
+Figure 4. Perception ablation on Nymeria Unseen (before post-
+training and fallback). Tokenizer narrows the Real–Sim gap vs.
+DINO; adding audio gets top SR.
+Target@15◦, the percentage of interaction windows where
+executed root yaw aligns within 15◦of the active speaker
+(within 0.5 s) and requested Look direction dt (at deadline).
+Results. On RL-R CHAT (Table 2), removing spatial audio
+(w/o audio) collapses active-speaker detection (67.04% →
+10.35% AS F1) and drops forecasted gaze by 4.99 points,
+whereas reactive current-speaker localization (SELDnet [1],
+63.62% AS F1) cannot anticipate turn-taking, trailing our
+model (Full) by 12.86 points in forecasted gaze needed to
+provide lead time under the 0.25 rad/step turn limit (see sup-
+plement). Transferring this module zero-shot to Nymeria
+Unseen without safe fallback to isolate the learned policy
+(Table 3), enabling forecasted Look controls (pred. gaze)
+boosts speaker alignment by +26.14 points in Human@15◦
+(85.49% Target@15◦) and improves SR by +4.73 points
+(+6.63 with GT person) over no look.
+Unlike uncondi-
+tioned policies in Table 1 whose SR drops when pausing to
+turn, our Look-conditioned system adjusts post-turn paths
+around nearby pedestrians (Fig. 3).
+4.5. Ablation Study
+Perception design and domain robustness. Fig. 4 exam-
+ines how perception design affects navigation and real-to-
+sim transfer. Pooling full-frame DINO features suffers a
+2.77-point SR drop from real to simulated RGB, whereas
+our entity-aware visual Tokenizer maintains a 0.29-point
+gap by abstracting scenes into 3D-grounded static clus-
+40
+45
+50
+55
+60
+SR (%) ↑
+Pretrain
+Finetune w/
+hard samples
+Post-train
+Post-train +
+safe fallback
+44.96
+48.89
+42.28
+46.59
+54.87
+59.03
+Real input
+Sim input
+Figure 5. Training ablation on Nymeria Unseen. Sequentially
+adding hard-sample fine-tuning, real-to-sim post-training, and safe
+fallback steadily improves SR to 59.03%.
+ters and dynamic tracks, decoupling spatial reasoning from
+pixel-level domain shifts. Replacing DINO with our Tok-
+enizer raises simulated SR by +3.09 points, and adding spa-
+tial audio (Tokenizer + audio) adds a further +0.76 (+3.85
+total over DINO). Moreover, zeroing out or permuting track
+appearance features at inference degrades 3D track recon-
+struction ADE (6.51 →20.75 and 10.61 cm) and drops nav-
+igation SR by 5.24 and 3.64 points (see supplement), show-
+ing that our cross-track encoder relies on entity appearance
+for 3D tracking and navigation.
+Importance of multi-stage training.
+Fig. 5 shows that
+each stage adds SR over Pretrain (+16.75 total): Finetune
+w/ hard samples (Sec. 3.4) targets straight-line imitation
+bias in clutter (+4.31 SR), real-to-sim Flow-GRPO Post-
+train (Sec. 3.6) gives the largest gain (+8.28 SR) by tar-
+geting the human–robot embodiment gap under rapid Look
+turns, and + safe fallback (Sec. 3.5) targets boundary colli-
+sions (+4.16).
+Runtime and efficiency. On a single NVIDIA H100 GPU,
+visual feature extraction runs at ∼12.8 FPS (> 10 Hz), the
+visual tokenizer (4.5 ms) and interaction module (97.6 ms)
+emit ct in ≈102 ms (well within the 0.5 s Look window),
+and the action module predicts each 2 s chunk in 0.45 s
+(> 4× faster than its 2 s execution horizon). Our core mod-
+ules use ≈0.41 GiB combined and ∼12.8 GiB peak mem-
+ory (with foundation models), within the memory budget
+of 16 GB Jetson Orin NX or 32 GB AGX Orin (details in
+supplement).
+5. Conclusion
+We presented RoboLINE, the first-of-its-kind multimodal
+framework for learning interaction-aware navigation, a fun-
+damental HRI capability, from egocentric human videos.
+Using spatially-grounded visual and spatial audio tokens,
+our model forecasts timed Look controls within a natu-
+ral reaction window while pursuing an independent goal,
+and generates coordinated root–head motion via conditional
+flow matching, adapted to safe robot execution through re-
+targeting and simulation post-training. Experiments show
+8
+
+
+ours outperforms baselines in active-speaker gaze forecast-
+ing and in collision-free arrival and path efficiency under
+timed Look requests, while substantially improving speaker
+alignment over unconditioned navigation, establishing a
+new state of the art for interaction-aware navigation.
+5.1. Limitations and Future Work
+Our approach is currently limited by disjoint seated-
+conversation and mobile-activity datasets lacking unified
+annotations for mobile conversational navigation, alongside
+real-to-sim gaps in visual rendering and static audio replay
+that restrict post-training to short horizons. Future work will
+curate unified real-world datasets, build higher-fidelity vi-
+sual and spatial audio simulation pipelines for long-horizon
+training, and extend our retargeting controller to robots with
+articulated pan–tilt heads.
+6. Acknowledgment
+We thank David Luebke for his feedback and Zhengyi Luo
+and Chenran Li for their advice on reinforcement learning.
+We also thank Michael Stengel, Mohammed Karamathulla,
+Yuke Zhu, and Jeremy Chimienti for supporting data col-
+lection, and Rachel Vance and Angad Dhupar for helping
+us access compute resources.
+References
+[1] Sharath Adavanne, Archontis Politis, Joonas Nikunen, and
+Tuomas Virtanen. Sound event localization and detection
+of overlapping sources using convolutional recurrent neural
+networks. IEEE J-STSP, 2019. 7, 8, 21
+[2] Arthur Allshire, Hongsuk Choi, Junyi Zhang, David McAl-
+lister, Anthony Zhang, Chung Min Kim, Trevor Darrell,
+Pieter Abbeel, Jitendra Malik, and Angjoo Kanazawa. Vi-
+sual imitation enables contextual humanoid control.
+In
+CoRL, 2025. 3
+[3] Yutong Bai, Danny Tran, Amir Bar, Yann LeCun, Trevor
+Darrell, and Jitendra Malik. Whole-body conditioned ego-
+centric video prediction. In NeurIPS, 2025. 3
+[4] Amir Bar, Gaoyue Zhou, Danny Tran, Trevor Darrell, and
+Yann LeCun. Navigation world models. In CVPR, 2025. 3
+[5] Edison Jair Bejarano Sepulveda, Valerio Bo, Alberto San-
+feliu, and Anais Garrell. Perception–awareness–decision:
+Socially-aware robot navigation and interaction.
+In
+ACM/IEEE HRI Companion, 2026. 3
+[6] Enrico Cancelli, Tommaso Campari, Luciano Serafini, An-
+gel X. Chang, and Lamberto Ballan. Exploiting proximity-
+aware tasks for embodied social navigation. In ICCV, 2023.
+3
+[7] Angel Chang, Angela Dai, Thomas Funkhouser, Maciej
+Halber, Matthias Niessner, Manolis Savva, Shuran Song,
+Andy Zeng, and Yinda Zhang.
+Matterport3D: Learning
+from RGB-D data in indoor environments. In 3DV, 2017. 6
+[8] Changan Chen, Ziad Al-Halah, and Kristen Grauman. Se-
+mantic audio-visual navigation. In CVPR, 2021. 2, 3
+[9] Delong Chen, Samuel Cahyawijaya, Jianfeng Liu, Baoyuan
+Wang, and Pascale Fung. Subobject-level image tokeniza-
+tion. In ICML, 2025. 3, 14
+[10] Mingfei Chen, Zijun Cui, Xiulong Liu, Jinlin Xiang, Yang
+Zheng, Jingyuan Li, and Eli Shlizerman. SAVVY: Spatial
+awareness via audio-visual LLMs through seeing and hear-
+ing. In NeurIPS, 2025. 3
+[11] Mingfei Chen, Zijun Cui, Ruoke Zhang, Hyeonggon Ryu,
+and Eli Shlizerman.
+SceneBind:
+Binding what and
+where across vision, audio and language. arXiv preprint
+arXiv:2607.15265, 2026. 3, 4, 15
+[12] Mingfei Chen, Yifan Wang, Zhengqin Li, Homanga
+Bharadhwaj, Yujin Chen, Chuan Qin, Ziyi Kou, Yuan Tian,
+Eric Whitmire, Rajinder Sodhi, Hrvoje Benko, Eli Shlizer-
+man, and Yue Liu. EgoMAN: Interaction-structured rea-
+soning for egocentric 3D hand trajectory prediction.
+In
+ECCV, 2026. 3
+[13] Ziyi Chen, Yingnan Guo, Zedong Chu, Minghua Luo, Yan-
+fen Shen, Mingchao Sun, Junjun Hu, Shichao Xie, Kuan
+Yang, Pei Shi, Zhining Gu, Lu Liu, Honglin Han, Xiao-
+long Wu, Mu Xu, and Yu Zhang.
+SocialNav: Training
+human-inspired foundation model for socially-aware em-
+bodied navigation. In CVPR, 2026. 3
+[14] Juan Pablo de Vicente and Alvaro Soto.
+DeepSocNav:
+Social navigation by imitating human behaviors.
+arXiv
+preprint arXiv:2107.09170, 2021. 3
+[15] Daniel DeTone, Federica Bogo, Eric-Tuan Le, Duncan
+Frost, Julian Straub, Yawar Siddiqui, Yuting Ye, Jakob En-
+gel, Richard Newcombe, and Lingni Ma.
+NymeriaPlus:
+Enriching Nymeria dataset with additional annotations and
+data. arXiv preprint arXiv:2603.18496, 2026. 3, 5, 6, 14,
+19
+[16] Bosong Ding, Murat Kirtay, and Giacomo Spigler.
+Imi-
+tation of human motion achieves natural head movements
+for humanoid robots in an active-speaker detection task. In
+Humanoids, 2024. 3
+[17] Jacob Donley, Vladimir Tourbabin, Jung-Suk Lee, Mark
+Broyles, Hao Jiang, Jie Shen, Maja Pantic, Vamsi Krishna
+Ithapu, and Ravish Mehra. EasyCom: An augmented re-
+ality dataset to support algorithms for easy communication
+in noisy environments. arXiv preprint arXiv:2107.04174,
+2021. 3
+[18] Yilun Du, Sherry Yang, Bo Dai, Hanjun Dai, Ofir Nachum,
+Josh Tenenbaum, Dale Schuurmans, and Pieter Abbeel.
+Learning universal policies via text-guided video genera-
+tion. In NeurIPS, 2023. 2, 3
+[19] Alexandre Défossez, Laurent Mazaré, Manu Orsini, Amélie
+Royer, Patrick Pérez, Hervé Jégou, Edouard Grave, and
+Neil Zeghidour. Moshi: a speech-text foundation model
+for real-time dialogue. arXiv preprint arXiv:2410.00037,
+2024. 3
+[20] Jakob Engel, Kiran Somasundaram, Michael Goesele, Al-
+bert Sun, Alexander Gamino, Andrew Turner, Arjang Ta-
+lattof, Arnie Yuan, Bilal Souti, Brighid Meredith, Cheng
+Peng, Chris Sweeney, Cole Wilson, Dan Barnes, Daniel
+DeTone, David Caruso, Derek Valleroy, Dinesh Ginjupalli,
+Duncan Frost, Edward Miller, Elias Mueggler, Evgeniy
+9
+
+
+Oleinik, Fan Zhang, Guruprasad Somasundaram, Gustavo
+Solaira, Harry Lanaras, Henry Howard-Jenkins, Huixuan
+Tang, Hyo Jin Kim, Jaime Rivera, Ji Luo, Jing Dong, Ju-
+lian Straub, Kevin Bailey, Kevin Eckenhoff, Lingni Ma,
+Luis Pesqueira, Mark Schwesinger, Maurizio Monge, Nan
+Yang, Nick Charron, Nikhil Raina, Omkar Parkhi, Pe-
+ter Borschowa, Pierre Moulon, Prince Gupta, Raul Mur-
+Artal, Robbie Pennington, Sachin Kulkarni, Sagar Miglani,
+Santosh Gondi, Saransh Solanki, Sean Diener, Shangyi
+Cheng, Simon Green, Steve Saarinen, Suvam Patra, Tas-
+sos Mourikis, Thomas Whelan, Tripti Singh, Vasileios Bal-
+ntas, Vijay Baiyya, Wilson Dreewes, Xiaqing Pan, Yang
+Lou, Yipu Zhao, Yusuf Mansour, Yuyang Zou, Zhaoyang
+Lv, Zijian Wang, Mingfei Yan, Carl Ren, Renzo De
+Nardi, and Richard Newcombe. Project Aria: A new tool
+for egocentric multi-modal AI research.
+arXiv preprint
+arXiv:2308.13561, 2023. 3, 14
+[21] Anthony Francis*, Claudia Pérez-D’Arpino*, Chengshu Li,
+Fei Xia, Alexandre Alahi, Rachid Alami, Aniket Bera,
+Abhijat Biswas, Joydeep Biswas, Rohan Chandra, Hao-
+Tien Lewis Chiang, Michael Everett, Sehoon Ha, Justin
+Hart, Jonathan P. How, Haresh Karnan, Tsang-Wei Edward
+Lee, Luis J. Manso, Reuth Mirsky, Sören Pirk, Phani Teja
+Singamaneni, Peter Stone, Ada V. Taylor, Peter Trautman,
+Nathan Tsoi, Marynel Vázquez, Xuesu Xiao, Peng Xu,
+Naoki Yokoyama, Alexander Toshev, and Roberto Martín-
+Martín. Principles and guidelines for evaluating social robot
+navigation algorithms. ACM THRI, 2025. 2, 3
+[22] Samiran Gode, Abhijeet Nayak, Débora N.P. Oliveira,
+Michael Krawez, Cordelia Schmid, and Wolfram Burgard.
+FlowNav: Combining flow matching and depth priors for
+efficient navigation. In IROS, 2025. 3
+[23] Zeying Gong, Tianshuai Hu, Ronghe Qiu, and Junwei
+Liang.
+From cognition to precognition: A future-aware
+framework for social navigation. In ICRA, 2025. 2, 3, 6,
+20, 21
+[24] Michael A. Goodrich and Alan C. Schultz. Human–robot
+interaction: A survey. Found. Trends Hum.-Comput. Inter-
+act., 2008. 2
+[25] Kristen Grauman,
+Andrew Westbury,
+Eugene Byrne,
+Zachary Chavis, Antonino Furnari, Rohit Girdhar, Jackson
+Hamburger, Hao Jiang, Miao Liu, Xingyu Liu, Miguel Mar-
+tin, Tushar Nagarajan, Ilija Radosavovic, Santhosh Kumar
+Ramakrishnan, Fiona Ryan, Jayant Sharma, Michael Wray,
+Mengmeng Xu, Eric Zhongcong Xu, Chen Zhao, Sid-
+dhant Bansal, Dhruv Batra, Vincent Cartillier, Sean Crane,
+Tien Do, Morrie Doulaty, Akshay Erapalli, Christoph
+Feichtenhofer, Adriano Fragomeni, Qichen Fu, Abrham
+Gebreselasie, Cristina González, James Hillis, Xuhua
+Huang, Yifei Huang, Wenqi Jia, Weslie Khoo, Jáchym
+Koláˇr, Satwik Kottur, Anurag Kumar, Federico Landini,
+Chao Li, Yanghao Li, Zhenqiang Li, Karttikeya Man-
+galam, Raghava Modhugu, Jonathan Munro, Tullie Mur-
+rell, Takumi Nishiyasu, Will Price, Paola Ruiz, Merey
+Ramazanova, Leda Sari, Kiran Somasundaram, Audrey
+Southerland, Yusuke Sugano, Ruijie Tao, Minh Vo, Yuchen
+Wang, Xindi Wu, Takuma Yagi, Ziwei Zhao, Yunyi
+Zhu, Pablo Arbeláez, David Crandall, Dima Damen, Gio-
+vanni Maria Farinella, Christian Fuegen, Bernard Ghanem,
+Vamsi Krishna Ithapu, C. V. Jawahar, Hanbyul Joo, Kris
+Kitani, Haizhou Li, Richard Newcombe, Aude Oliva,
+Hyun Soo Park, James M. Rehg, Yoichi Sato, Jianbo Shi,
+Mike Zheng Shou, Antonio Torralba, Lorenzo Torresani,
+Mingfei Yan, and Jitendra Malik. Ego4D: Around the world
+in 3,000 hours of egocentric video. In CVPR, 2022. 3
+[26] James R. Han, Hugues Thomas, Jian Zhang, Nicholas
+Rhinehart, and Timothy D. Barfoot. DR-MPC: Deep resid-
+ual model predictive control for real-world social naviga-
+tion. IEEE RA-L, 2025. 2, 3, 5
+[27] Peter Hart, Nils Nilsson, and Bertram Raphael. A formal
+basis for the heuristic determination of minimum cost paths.
+IEEE TSSC, 1968. 3, 6, 21
+[28] Honglin He, Zhizheng Liu, Yukai Ma, and Bolei Zhou.
+From imitation to alignment: Human-preference flow poli-
+cies for long-horizon sidewalk navigation. In CoRL, 2026.
+2, 3
+[29] Kerry He, Wesley P. Chan, Akansel Cosgun, Albin Joy, and
+Elizabeth A. Croft. Robot gaze during autonomous navi-
+gation and its effect on social presence. Int. J. Soc. Robot.,
+2023. 2, 3
+[30] Tairan He, Zhengyi Luo, Wenli Xiao, Chong Zhang, Kris
+Kitani, Changliu Liu, and Guanya Shi. Learning human-
+to-humanoid real-time whole-body teleoperation. In IROS,
+2024. 3
+[31] Seongsil Heo, Calvin Murdock, Michael Proulx, and
+Christi Miller. Gaze-enhanced multimodal turn-taking pre-
+diction in triadic conversations. In Interspeech, 2025. 2
+[32] Noriaki Hirose, Dhruv Shah, Ajay Sridhar, and Sergey
+Levine. SACSoN: Scalable autonomous control for social
+navigation. IEEE RA-L, 2024. 3
+[33] Noriaki Hirose, Catherine Glossop, Dhruv Shah, and
+Sergey Levine.
+AsyncVLA: An asynchronous VLA for
+fast and robust navigation on the edge.
+arXiv preprint
+arXiv:2602.13476, 2026. 2, 3
+[34] Tianshuai Hu, Zeying Gong, Lingdong Kong, XiaoDong
+Mei, Yiyi Ding, Qi Zeng, Ao Liang, Rong Li, Yangyi
+Zhong,
+and Junwei Liang.
+NavThinker:
+Action-
+conditioned world models for coupled prediction and plan-
+ning in social navigation. arXiv preprint arXiv:2603.15359,
+2026. 2, 3
+[35] Yuhang Hu, Junlin Lyu, Yuan Fang, Xiaoying Shen, Lechen
+Zhang, Jiong Lin, Judah Goldfeder, Steven Tian, and Hod
+Lipson.
+Eye, robot: Learning expressive gaze dynam-
+ics via a VLM-Guided Transformer-VAE. arXiv preprint
+arXiv:2610.19635, 2026. 2, 3
+[36] Lulu Huang, Wenbo Wang, Guo Cheng, Hao Cheng, Jian-
+Jian Jiang, Wei-Shi Zheng, and Jingke Meng.
+GRACE:
+Group-aware socially compliant visual navigation in human
+environments. In CoRL, 2026. 2, 3
+[37] Simindokht Jahangard, Zhixi Cai, Shiki Wen, and Hamid
+Rezatofighi. JRDB-Social: A multifaceted robotic dataset
+for understanding of context and dynamics of human inter-
+actions within social groups. In CVPR, 2024. 2
+[38] Wenqi Jia, Miao Liu, Hao Jiang, Ishwarya Ananthab-
+hotla, James M. Rehg, Vamsi Krishna Ithapu, and Ruo-
+10
+
+
+han Gao. The audio-visual conversational graph: From an
+egocentric-exocentric perspective. In CVPR, 2024. 2, 3
+[39] Hao Jiang, Calvin Murdock, and Vamsi Krishna Ithapu.
+Egocentric deep multi-channel audio-visual active speaker
+localization. In CVPR, 2022. 3
+[40] Jonathan C. Kao, Jason Chan, and Andy Wang. Flow Con-
+trol: Steering vision-language-action models with simple
+real-time inputs. In CoRL, 2026. 3
+[41] Simar Kareer, Dhruv Patel, Ryan Punamiya, Pranay
+Mathur, Shuo Cheng, Chen Wang, Judy Hoffman, and Dan-
+fei Xu. EgoMimic: Scaling imitation learning via egocen-
+tric video. In ICRA, 2025. 3
+[42] Harmish Khambhaita, Jorge Rios-Martinez, and Rachid
+Alami. Head-Body Motion Coordination for Human Aware
+Robot Navigation. In Human-Friendly Robotics Workshop,
+2016. 2, 3
+[43] Moo Jin Kim, Yihuai Gao, Tsung-Yi Lin, Yen-Chen Lin,
+Yunhao Ge, Grace Lam, Percy Liang, Shuran Song, Ming-
+Yu Liu, Chelsea Finn, and Jinwei Gu. Cosmos Policy: Fine-
+tuning video models for visuomotor control and planning.
+In ICLR, 2026. 2, 3
+[44] Bolin Lai, Fiona Ryan, Wenqi Jia, Miao Liu, and James M.
+Rehg. Listen to look into the future: Audio-visual egocen-
+tric gaze anticipation. In ECCV, 2024. 3
+[45] Yuzhi Lai, Shenghai Yuan, Peizheng Li, Boya Zhang, Ben-
+jamin Kiefer, Tianchen Deng, and Andreas Zell. FAM-HRI:
+Foundation-model assisted multimodal human–robot inter-
+action combining gaze and speech. IEEE T-ASE, 2026. 3
+[46] Stéphane Lathuilière, Benoit Massé, Pablo Mesejo, and
+Radu Horaud. Neural network based reinforcement learn-
+ing for audio–visual gaze control in human–robot interac-
+tion. Pattern Recognit. Lett., 2019. 3
+[47] Yuwen Liao, Yihang Lan, Yizhuo Yang, Ruimeng Liu,
+Xinhang Xu, Shenghai Yuan, and Lihua Xie.
+G2-Nav:
+Grounded and guarded vision-language costmaps for robot
+social navigation. In CoRL, 2026. 3
+[48] Yaron Lipman, Ricky T. Q. Chen, Heli Ben-Hamu, Maxi-
+milian Nickel, and Matt Le. Flow matching for generative
+modeling. arXiv preprint arXiv:2210.02747, 2023. 5
+[49] Jie Liu, Gongye Liu, Jiajun Liang, Yangguang Li, Jiaheng
+Liu, Xintao Wang, Pengfei Wan, Di ZHANG, and Wanli
+Ouyang. Flow-GRPO: Training flow matching models via
+online RL. In NeurIPS, 2025. 5, 20, 22
+[50] Xiulong Liu, Sudipta Paul, Moitreya Chatterjee, and Anoop
+Cherian. CAVEN: An embodied conversational agent for
+efficient audio-visual navigation in noisy environments. In
+AAAI, 2024. 2, 3
+[51] Yushan Liu, Peibo Sun, Shoujie Li, Yifan Xie, Lingfeng
+Zhang, Xintao Chao, Shiyuan Dong, Fang Chen, Xiao-Ping
+Zhang, and Wenbo Ding. OA-WAM: Object-addressable
+world action model for robust robot manipulation. arXiv
+preprint arXiv:2605.06481, 2026. 2, 3
+[52] Shangyi Luo, Peng Sun, Ji Zhu, Yuhong Deng, Cunjun Yu,
+Anxing Xiao, and Xueqian Wang. GSON: A group-based
+social navigation framework with large multimodal model.
+IEEE RA-L, 2025. 3
+[53] Zhengyi Luo, Ye Yuan, Tingwu Wang, Chenran Li, Fer-
+nando Castañeda, Sirui Chen, Zi-Ang Cao, Jiefeng Li,
+David Minor, Qingwei Ben, Jinhyung Park, David Sami, Zi
+Wang, Xingye Da, Runyu Ding, Cyrus Hogg, Lina Song,
+Edy Lim, Eugene Jeong, Tairan He, Haoru Xue, Wenli
+Xiao, Simon Yuen, Jan Kautz, Yan Chang, Umar Iqbal,
+Linxi “Jim” Fan, and Yuke Zhu. SONIC: Supersizing mo-
+tion tracking for natural humanoid whole-body control. Sci-
+ence Robotics, 2026. 3, 14, 19
+[54] Lingni Ma, Yuting Ye, Fangzhou Hong, Vladimir Guzov,
+Yifeng Jiang, Rowan Postyeni, Luis Pesqueira, Alexan-
+der Gamino, Vijay Baiyya, Hyo Jin Kim, Kevin Bailey,
+David S. Fosas, C. Karen Liu, Ziwei Liu, Jakob Engel,
+Renzo De Nardi, and Richard Newcombe.
+Nymeria: A
+massive collection of multimodal egocentric daily motion
+in the wild. In ECCV, 2024. 3
+[55] Vongani H. Maluleke, James Ni, Kie Horiuchi, Lea Wilken,
+Jiahui Lei, Evonne Ng, Roei Herzig, Jitendra Malik, Trevor
+Darrell, and Angjoo Kanazawa. Social Humanoid: Socially
+responsive human–humanoid interaction. In CoRL, 2026. 3
+[56] Christoforos Mavrogiannis,
+Francesca Baldini,
+Allan
+Wang, Dapeng Zhao, Pete Trautman, Aaron Steinfeld, and
+Jean Oh. Core challenges of social robot navigation: A sur-
+vey. ACM THRI, 2023. 3
+[57] Christi Miller, Calvin Murdock, Ishwarya Ananthabhotla,
+Vamsi Krishna Ithapu, Michael J. Proulx, W. Owen Brimi-
+join, and Thomas Lunner. The RL-R Chat dataset: Egocen-
+tric conversations among familiar interlocutors for multi-
+modal hearing augmentation technology. In ICASSP, 2026.
+4, 6, 7, 14, 15, 24
+[58] Koki Nagano, Hongyu Liu, Seonwook Park, Tianye Li,
+Amrita Mazumdar, Christian Jacobsen, Shengze Wang,
+Michael Stengel, Rajarshi Roy, Ka Chun Cheung, Simon
+See, and Shalini De Mello. DyaPlex: Full-duplex speech-
+motion model for dyadic interaction. In NeurIPS, 2026. 2,
+3
+[59] Daisuke Niizumi, Daiki Takeuchi, Masahiro Yasuda, Binh
+Thien Nguyen, Yasunori Ohishi, and Noboru Harada.
+M2D-CLAP: Exploring general-purpose audio-language
+representations beyond CLAP.
+IEEE Access, 2025.
+15,
+17
+[60] OpenAI.
+GPT-6
+Astra
+system
+card.
+https :
+/ / deploymentsafety . openai . com / gpt - 6 -
+astra, 2026. 2, 5, 14, 19, 20
+[61] Maxime Oquab, Timothée Darcet, Théo Moutakanni,
+Huy V. Vo, Marc Szafraniec, Vasil Khalidov, Pierre Fer-
+nandez, Daniel HAZIZA, Francisco Massa, Alaaeldin El-
+Nouby, Mido Assran, Nicolas Ballas, Wojciech Galuba,
+Russell Howes, Po-Yao Huang, Shang-Wen Li, Ishan
+Misra, Michael Rabbat, Vasu Sharma, Gabriel Synnaeve,
+Hu Xu, Herve Jegou, Julien Mairal, Patrick Labatut, Ar-
+mand Joulin, and Piotr Bojanowski. DINOv2: Learning
+robust visual features without supervision. TMLR, 2024. 3,
+14
+[62] Boxiao Pan,
+Adam W. Harley,
+Francis Engelmann,
+C. Karen Liu, and Leonidas J. Guibas.
+LookOut: Real-
+world humanoid egocentric navigation. In ICCV, 2025. 3
+11
+
+
+[63] Amirreza Payandeh, Anuj Pokhrel, Daeun Song, Marcos
+Zampieri, and Xuesu Xiao.
+Narrate2Nav: Real-time vi-
+sual navigation with implicit language reasoning in human-
+centric environments. In ICRA, 2026. 3
+[64] Claudia Pérez-D’Arpino, Can Liu, Patrick Goebel, Roberto
+Martín-Martín, and Silvio Savarese. Robot navigation in
+constrained pedestrian environments using reinforcement
+learning. In ICRA, 2021. 3
+[65] Luigi Piccinelli, Christos Sakaridis, Yung-Hsu Yang, Mat-
+tia Segu, Siyuan Li, Wim Abbeloos, and Luc Van Gool.
+UniDepthV2: Universal monocular metric depth estimation
+made simpler. IEEE TPAMI, 2026. 3, 14
+[66] Xavier Puig, Eric Undersander, Andrew Szot, Mikael Dal-
+laire Cote, Tsung-Yen Yang, Ruslan Partsey, Ruta Desai,
+Alexander Clegg, Michal Hlavac, So Yeon Min, Vladimír
+Vondruš, Theophile Gervet, Vincent-Pierre Berges, John
+Turner, Oleksandr Maksymets, Zsolt Kira, Mrinal Kalakr-
+ishnan, Jitendra Malik, Devendra Chaplot, Unnat Jain,
+Dhruv Batra, Akshara Rai, and Roozbeh Mottaghi. Habitat
+3.0: A co-habitat for humans, avatars, and robots. In ICLR,
+2024. 5, 14, 19, 20
+[67] Zhiwen Qiu, Ziang Liu, Wenqian Niu, Tapomayukh Bhat-
+tacharjee, and Saleh Kalantari.
+EgoCogNav: Cognition-
+aware human egocentric navigation. In ECCV, 2026. 3
+[68] Colin Raffel, Noam Shazeer, Adam Roberts, Katherine
+Lee, Sharan Narang, Michael Matena, Yanqi Zhou, Wei Li,
+and Peter J. Liu. Exploring the limits of transfer learning
+with a unified text-to-text transformer. JMLR, 2020. 5, 16
+[69] Amir Hossain Raj, Zichao Hu, Haresh Karnan, Rohan
+Chandra, Amirreza Payandeh, Luisa Mao, Peter Stone, Joy-
+deep Biswas, and Xuesu Xiao. Rethinking social robot nav-
+igation: Leveraging the best of two worlds. In ICRA, 2024.
+2, 3, 5
+[70] Joseph
+Roth,
+Sourish
+Chaudhuri,
+Ondrej
+Klejch,
+Radhika Marvin,
+Andrew C. Gallagher,
+Liat Kaver,
+Sharadh Ramaswamy, Arkadiusz Stopczynski, Cordelia
+Schmid, Zhonghua Xi, and Caroline Pantofaru.
+AVA-
+ActiveSpeaker: An audio-visual dataset for active speaker
+detection. In ICASSP, 2020. 3
+[71] Fiona Ryan, Hao Jiang, Abhinav Shukla, James M. Rehg,
+and Vamsi Krishna Ithapu. Egocentric auditory attention
+localization in conversations. In CVPR, 2023. 2, 3
+[72] Valentino Sacco, Luca Scofano, Indro Spinelli, and Fabio
+Galasso. Robots ask the way: Communication-enabled so-
+cial navigation. In IROS, 2026. 3
+[73] John Schulman, Filip Wolski, Prafulla Dhariwal, Alec Rad-
+ford, and Oleg Klimov. Proximal policy optimization algo-
+rithms. arXiv preprint arXiv:1707.06347, 2017. 6
+[74] Monica Sekoyan,
+Nithin Rao Koluguri,
+Nune Tade-
+vosyan, Piotr Zelasko, Travis Bartley, Nikolay Karpov,
+Jagadeesh Balam, and Boris Ginsburg.
+Canary-1B-v2
+& Parakeet-TDT-0.6B-v3: Efficient and high-performance
+models for multilingual ASR and AST.
+arXiv preprint
+arXiv:2509.14128, 2025. 5, 16
+[75] J A Sethian. A fast marching level set method for mono-
+tonically advancing fronts. PNAS, 1996. 3, 5, 6, 19
+[76] Qiuhong Shen, Shihua Zhang, Yue Liao, Qi Li, Zhenx-
+iong Tan, Shizun Wang, Shuicheng Yan, and Xinchao
+Wang.
+World action models: A survey.
+arXiv preprint
+arXiv:2606.20781, 2026. 2
+[77] Yuto Shibata, Kotaro Amaya, Kashu Yamazaki, Lalit
+Jayanti, Yoshimitsu Aoki, Mariko Isogawa, and Katerina
+Fragkiadaki. VLM-guided contact retargeting and genera-
+tive partner modeling for humanoid-human interaction. In
+CoRL, 2026. 3
+[78] Masahiro Shiomi, Takayuki Kanda, Hiroshi Ishiguro, and
+Norihiro Hagita. A larger audience, please! — encouraging
+people to listen to a guide robot. In ACM/IEEE HRI, 2010.
+3
+[79] Snehesh Shrestha, Yantian Zha, Saketh Banagiri, Ge Gao,
+Yiannis Aloimonos, and Cornelia Fermüller.
+NatSGLD:
+A dataset with speech, gesture, logic, and demonstration
+for robot learning in natural human-robot interaction. In
+ACM/IEEE HRI, 2025. 3
+[80] Boyang Sun, Jiajie Li, Yung-Hsu Yang, Chenyangguang
+Zhang, Tim Engelbracht, Sunghwan Hong, Cesar Cadena,
+Marc Pollefeys, and Hermann Blum.
+LIME: Learning
+intent-aware camera motion from egocentric video.
+In
+CoRL, 2026. 3
+[81] Xingpeng Sun, Yiran Zhang, Xindi Tang, Amrit Singh
+Bedi, and Aniket Bera.
+TrustNavGPT: Modeling uncer-
+tainty to improve trustworthiness of audio-guided LLM-
+Based robot navigation. In IROS, 2024. 3
+[82] Nathan Tsoi, Michael J. Munje, Tejas Oberoi, Rishab Ma-
+heshwari, Pengen Zheng, Tanush Chauhan, Peter Stone,
+and Joydeep Biswas. STARS: From spatiotemporal dynam-
+ics to social representations in human-robot interaction. In
+CoRL, 2026. 3
+[83] Unitree Robotics.
+Unitree Robotics introduces G1 hu-
+manoid agent AI avatar. https://www.prnewswire.
+com / news - releases / unitree - robotics -
+introduces - g1 - humanoid - agent - ai -
+avatar-302146198.html, 2024. 5, 14, 19
+[84] Jur van den Berg, Stephen J. Guy, Ming Lin, and Dinesh
+Manocha. Reciprocal n-body collision avoidance. In ISRR,
+2011. 6, 21
+[85] Marynel Vázquez, Elizabeth J. Carter, Braden McDorman,
+Jodi Forlizzi, Aaron Steinfeld, and Scott E. Hudson. To-
+wards robot autonomy in group conversations: Understand-
+ing the effects of body orientation and gaze. In ACM/IEEE
+HRI, 2017. 2, 3
+[86] Alex N. Wang, Trevor Darrell, Pavel Izmailov, Yutong Bai,
+and Amir Bar. Lifting embodied world models for planning
+and control. In ECCV, 2026. 3
+[87] Siyin Wang, Wenyi Yu, Xianzhao Chen, Xiaohai Tian, Jun
+Zhang, Lu Lu, Yuxuan Wang, and Chao Zhang. End-to-end
+listen, look, speak and act. In ICLR, 2026. 3
+[88] Yinhuai Wang, Qihan Zhao, Yuen Fui Lau, Runyi Yu,
+Hok Wai Tsui, Qifeng Chen, Jingbo Wang, Jiangmiao Pang,
+and Ping Tan. HumanX: Toward agile and generalizable
+humanoid interaction skills from human videos.
+arXiv
+preprint arXiv:2602.02473, 2026. 3
+[89] Congcong Wen, Yifan Liu, Geeta Chandra Raju Bethala,
+Shuaihang Yuan, Hao Huang, Yu Hao, Mengyu Wang, Yu-
+Shen Liu, Anthony Tzes, and Yi Fang. Socially-aware robot
+12
+
+
+navigation enhanced by bidirectional natural language con-
+versations using large language models. In IROS, 2025. 3
+[90] Erik Wijmans, Abhishek Kadian, Ari Morcos, Stefan Lee,
+Irfan Essa, Devi Parikh, Manolis Savva, and Dhruv Batra.
+DD-PPO: Learning near-perfect PointGoal navigators from
+2.5 billion frames. In ICLR, 2020. 2
+[91] Jiahao Wu, Yunfei Liu, Lijian Lin, Ye Zhu, Lei Zhu, Jingyi
+Li, and Yu Li.
+PEAR: Pixel-aligned expressive humAn
+mesh recovery. In ACM SIGGRAPH, 2026. 14, 20
+[92] Yan Wu, Chenhao Li, Kaifeng Zhao, Gen Li, Marco Hutter,
+and Siyu Tang. ADAPT: Agile diffusion action priors for
+robust and steerable online text-driven humanoid control.
+In CoRL, 2026. 3
+[93] Zhenyu Wu, Angyuan Ma, Xiuwei Xu, Hang Yin, Yinan
+Liang, Ziwei Wang, Jiwen Lu, and Haibin Yan. MoTo: A
+zero-shot plug-in interaction-aware navigation for general
+mobile manipulation. In CoRL, 2025. 3
+[94] Weiji Xie, Jiakun Zheng, Jinrui Han, Jiyuan Shi, Weinan
+Zhang, Chenjia Bai, and Xuelong Li. TextOp: Real-time
+interactive text-driven humanoid robot motion generation
+and control. arXiv preprint arXiv:2602.07439, 2026. 3
+[95] Xiaomeng Xu, Jisang Park, Han Zhang, Eric Cousineau,
+Aditya Bhat, Jose Barreiros, Dian Wang, Jeannette Bohg,
+and Shuran Song. HoMMI: Learning whole-body mobile
+manipulation from human demonstrations. In RSS, 2026. 3
+[96] Haoran Yang, Jiacheng Bao, Yucheng Xin, Haoming Song,
+Yuyang Tian, Bin Zhao, Dong Wang, and Xuelong Li.
+ZeroWBC: Learning natural whole-body humanoid in-
+teraction from human egocentric data.
+arXiv preprint
+arXiv:2603.09170, 2026. 3
+[97] Ning Yang, Yan Huang, Kaiwen Peng, Ziheng He, Kai
+Wang, Cui Miao, Kailin Lyu, Guo Li, Xiaofeng Wang,
+Zheng Zhu, Jing Liu, and Nianfeng Liu. WAM-Nav: Asym-
+metric latent world-action modeling for unified visual nav-
+igation. In CoRL, 2026. 3
+[98] Seonghyeon Ye, Yunhao Ge, Kaiyuan Zheng, Shenyuan
+Gao,
+Sihyun Yu,
+George Kurian,
+Suneel Indupuru,
+You
+Liang
+Tan,
+Chuning
+Zhu,
+Jiannan
+Xiang,
+Ayaan Naveed Malik, Kyungmin Lee, William Liang,
+Nadun Ranawaka Arachchige, Jiasheng Gu, Yinzhen Xu,
+Guanzhi Wang, Fengyuan Hu, Avnish Narayan, Johan
+Bjorck, Jing Wang, Gwanghyun Kim, Dantong Niu, Ruijie
+Zheng, Yuqi Xie, Jimmy Wu, Qi Wang, Ryan Julian,
+Danfei Xu, Yilun Du, Yevgen Chebotar, Scott Reed, Jan
+Kautz, Yuke Zhu, Linxi Fan, and Joel Jang. World action
+models are zero-shot policies. In CoRL, 2026. 2, 3
+[99] Taerim Yoon, Dongho Kang, Jin Cheng, Fatemeh Zargar-
+bashi, Yijiang Huang, Minsung Ahn, Stelian Coros, and
+Sungjoon Choi. Teaching robots like dogs: Learning agile
+navigation from luring, gesture, and speech. arXiv preprint
+arXiv:2601.08422, 2026. 2, 3
+[100] Abdelrahman
+Younes,
+Daniel
+Honerkamp,
+Tim
+Welschehold, and Abhinav Valada.
+Catch me if you
+hear me: Audio-visual navigation in complex unmapped
+environments with moving sounds. IEEE RA-L, 2023. 3
+[101] Zhecheng Yu, Yan Lyu, Chen Yang, Tao Chen, Yishuang
+Zhang, Bo Ling, Peng Wang, Guanyu Gao, Weiwei Wu,
+and Brian Y. Lim. Learning from human gaze: Human-like
+robot social navigation in dense crowds. In AAAI, 2026. 3
+[102] Heeseung Yun, Ruohan Gao, Ishwarya Ananthabhotla,
+Anurag Kumar, Jacob Donley, Chao Li, Gunhee Kim,
+Vamsi Krishna Ithapu, and Calvin Murdock.
+Spherical
+world-locking for audio-visual localization in egocentric
+videos. In ECCV, 2024. 3
+[103] Yichen Zeng, Hebaixu Wang, Meng Liu, Yu Zhou, Chen
+Gao, Kehan Chen, and Gongping Huang. Semantic audio-
+visual navigation in continuous environments. In CVPR,
+2026. 2, 3
+[104] Haoyang Zhang, Jun Chen, Donghang Wu, Yuxin Li,
+Yuxin Zhang, Xiangyu Tony Zhang, Che Liu, Qingjian Lin,
+Yizhou Peng, Hexin Liu, Eng Siong Chng, Chao Yan, Boy-
+ong Wu, Yechang Huang, Xuerui Yang, and Fei Tian. Du-
+plexSLA: A full-duplex spoken language model with syn-
+chronized speech, language, and action.
+arXiv preprint
+arXiv:2605.20755, 2026. 3
+[105] Lingfeng Zhang, Erjia Xiao, Xiaoshuai Hao, Haoxiang Fu,
+Zeying Gong, Long Chen, Xiaojun Liang, Renjing Xu,
+Hangjun Ye, and Wenbo Ding. SocialNav-Map: Dynamic
+mapping with human trajectory prediction for zero-shot so-
+cial navigation. arXiv preprint arXiv:2511.12232, 2025. 2,
+3, 6, 20, 21
+[106] Yifu Zhang, Peize Sun, Yi Jiang, Dongdong Yu, Fucheng
+Weng, Zehuan Yuan, Ping Luo, Wenyu Liu, and Xinggang
+Wang. ByteTrack: Multi-object tracking by associating ev-
+ery detection box. In ECCV, 2022. 3, 14
+[107] Chenhao Zheng, Jieyu Zhang, Jianing Zhang, Weikai
+Huang, Ashutosh Kumar, Quan Kong, Oncel Tuzel, Chun-
+Liang Li, and Ranjay Krishna. TrajTok: Learning trajectory
+tokens enables better video understanding. arXiv preprint
+arXiv:2602.22779, 2026. 3
+[108] Rui Zhou, Yibo Yuan, Junkai Zhao, Fangyuan Zhao,
+Xiaoguang Zhao,
+Shanghang Zhang,
+and Sirui Han.
+DexRoam: Learning mobile bimanual dexterous manipu-
+lation from egocentric whole-body human demonstrations.
+arXiv preprint arXiv:2609.35761, 2026. 3
+[109] Chuning Zhu, Raymond Yu, Siyuan Feng, Benjamin Burch-
+fiel, Paarth Shah, and Abhishek Gupta. Unified world mod-
+els: Coupling video and action diffusion for pretraining on
+large robotic datasets. In RSS, 2025. 2, 3
+[110] Iana Zhura, Didar Seyidov, Dmitrii Plotnikov, Hajira Am-
+jad, Miguel Altamirano Cabrera, and Dzmitry Tsetserukou.
+AcousticDiffusion: Semantically conditioned audio-guided
+diffusion policy for search-and-rescue assistance.
+arXiv
+preprint arXiv:2609.21792, 2026. 3
+13
+
+
+A. Overview of Appendix
+This appendix is organized into six parts:
+1. Supplementary Video and Simulated G1 Demos on
+Real-World Captures (Sec. B): Supplementary video
+and construction of zero-shot simulated Unitree G1
+demonstrations on real-world Project Aria captures.
+2. Implementation Details (Sec. C): Operating rates,
+module architectures, hard-sample filtering and fine-
+tuning, robot control, and real-to-sim scene construction
+(Tables S1–S3; Algorithm S1; Figs. S1–S3).
+3. Details of Evaluations (Sec. D): Per-benchmark ex-
+ecution protocols,
+camera embodiment on Social-
+MP3D Zero-shot, and metric definitions including strict
+collision-free success (Table S4).
+4. Additional
+Quantitative
+Results
+(Sec.
+E):
+Post-
+training strategy and reward ablations, track appearance
+ablations, and runtime/memory benchmarks (Tables S5–
+S8; Fig. S4).
+5. Additional Qualitative Results (Sec. F): Navigation in
+cluttered scenes and multi-person conversational gaze
+forecasting (Figs. S5–S6).
+6. Potential Negative Societal Impacts (Sec. G): By-
+stander privacy, physical safety around humans, and de-
+ployment safeguards.
+B. Supplementary Video and Simulated G1
+Demos on Real-World Captures
+Please watch the supplementary video on our project web-
+page.
+Simulated G1 demos on real-world Aria captures. To
+illustrate multimodal generalization beyond public bench-
+marks (Nymeria-Plus [15] and RL-R CHAT [57]), we col-
+lect indoor multi-person conversation captures with time-
+synchronized Project Aria glasses [20] with participant
+consent and visualize simulated Unitree G1 [83] execu-
+tion. We register participants via Aria Machine Perception
+Services (MPS) SLAM (with automated face blurring on
+RGB video and rear-stereo 16 kHz speech extraction), re-
+construct textured metric room meshes and navmeshes in
+Habitat [66] from person-masked keyframes via COLMAP,
+OpenMVS, and OpenAI GPT-6 Astra [60], and animate sur-
+rounding participants along their tracked headset paths on
+rigged SMPL-X avatars using 10 Hz PEAR [91] joint rota-
+tions and offline appearance fitting (Sec. C.6). Given the
+recorded 2.0 s video and 10.0 s audio history, RoboLINE
+runs zero-shot to forecast timed Look controls and 2.0 s mo-
+tion plans that execute in Habitat and render kinematically
+on a Unitree G1 asset with a recorded SONIC [53] gait cy-
+cle (Sec. C.5).
+C. Implementation Details
+C.1. Formulation and Overview
+RoboLINE trains its visual tokenizer, spatial audio branch,
+interaction module, and conditional action module modu-
+larly over frozen visual and speech foundation backbones
+(Sec. 3.1). Table S1 summarizes the operating rates and
+representations across modules, and Table S2 lists the layer-
+by-layer network configurations. All 3D entity tracks, Look
+directions dt, and root–head states Aτ ∈R12 (Sec. 3.1)
+are expressed in the current head frame Ft = (ph
+t , ωh
+t ).
+Across the T = 20 (2.0 s at 10 Hz) visual window, all 20
+frames construct visual entity tracks, whereas the condi-
+tional action module takes only the latest 5 observed poses
+(0.5 s) from At−T +1:t so short-term momentum does not
+overpower visual and goal conditioning. Likewise, the 4 Hz
+interaction module (Sec. 3.3) ingests the full 10.0 s (40-step
+at 4 Hz) head-rotation history aligned with its 10.0 s audio–
+text buffer to capture conversational turn-taking, whereas
+the action module consumes the latest 2.0 s (8 steps at 4 Hz)
+of interaction context tokens alongside timed Look controls
+ct = (dt, δt), mapping +0.25 s and +0.5 s deadlines to
+10 Hz action steps 2 (+0.20 s) and 5 (+0.50 s).
+C.2. Spatially Grounded Entity-Aware Perception
+Visual representation (Fig. S1(a1)). Each 2.0 s video win-
+dow Vt contains T = 20 rectified 1,024 × 1,024 RGB
+frames at 10 Hz. Frozen YOLOX-X and ByteTrack [106]
+track object detections within each window, while Di-
+rectSAM [9] segments per-frame regions.
+Regions with
+≥70% pixel overlap inside a detection box are merged
+into that detection; remaining regions (≥128 pixels) are
+linked across frames via greedy 2D box IoU as static re-
+gion tracks (R). Tracks require at least 5 observations span-
+ning ≥0.5 s, and windows exceeding K = 50 candidates
+keep all person tracks while filtering short or distant non-
+person tracks. Per frame, frozen DINOv2 [61] ViT-L/14 ex-
+tracts area-weighted mask features and full-frame features
+(Full-frame temporal pooling). On recorded RGB, frozen
+UniDepthV2 [65] ViT-L/14 estimates metric depth, and
+valid mask depth pixels ([0.15, 20] m) are back-projected
+into Ft to take their median 3D position per track; in sim-
+ulation, the same visual frontend pairs rendered RGB with
+rendered metric depth.
+Visual tokenizer (Fig. S1(a2–a6); Table S2). All trans-
+former blocks use Pre-LayerNorm and GELU feed-forward
+layers (4× width, dropout 0.1). Per-frame DINO mask fea-
+tures and 5-D track geometry (3D coordinates in Ft plus
+depth-validity and visibility indicators) fuse per frame and
+pass through the 4-layer causal Temporal encoder to pro-
+duce one 512-D summary per track. In the 2-layer Cross-
+track encoder, a learned query added to projected Full-
+frame temporal pooling DINO features is prepended to the
+14
+
+
+Table S1. Operating rates and input–output representations across modules (Sec. 3.1). T = 20 and H = 20 denote observation and
+prediction horizons at 10 Hz, K ≤50 is the number of visual object tracks, and Ft is the current head frame at time t.
+Module
+Rate & Window
+Frame
+Output Shape
+Representation
+Visual feature extraction
+10 Hz, 2 s (T=20)
+Ft
+20×K×(1024+5)
+Track DINO features & 3D positions (K≤50)
+Visual tokenizer
+10 Hz, 2 s (T=20)
+Ft
+(1+50) × 1024
+Global scene, Dynamic, and Static tokens
+SceneBind audio branch
+4 Hz, 10 s (40 steps)
+Ft
+40 × 513
+Speaker azimuth, distance & confidence
+Audio–text fusion
+4 Hz, 10 s (40 steps)
+Ft
+40 × 192
+4 Hz audio–text tokens
+Interaction module
+4 Hz (+0.25 s, +0.5 s)
+Ft→World
+2 × 2
+Timed Look controls ct = (dt, δt)
+Conditional action module
+10 Hz, 2 s (H=20)
+Ft
+20 × 12
+Future root–head motion ˆAt+1:t+H
+Retargeting & control
+10 Hz / 30 Hz
+World
+Discrete action
+Forward, Turn Left/Right, Stop
+Table S2. Layer-by-layer network configurations (Secs. 3.2–
+3.4). Transf. and Dec. denote transformer and transformer decoder
+layers, h denotes attention heads, cond. proj. denotes conditioning
+projection, RoPE denotes rotary position embeddings, and K ≤
+50 is the number of visual object tracks (output shapes omit batch
+size).
+Component
+Layers & Width
+Output Shape
+Visual Tokenizer (Fig. S1)
+Track input fusion
+2-layer MLP (512)
+20×K×512
+Temporal encoder
+4× Transf. (512, 8h)
+K × 512
+Cross-track encoder
+2× Transf. (512, 8h)
+(K+1)×512
+Position MLP (static)
+2-layer MLP (5→512)
+K × 512
+Token assembly (PCA)
+Linear (1536→1024)
+(1+50)×1024
+Training decoders
+MLP / Linear (512)
+K×20×(3, 1)
+Spatial Audio & Interaction (Fig. S2)
+SceneBind audio branch 10-slot Dec. (512, 8h)
+40 × 513
+Audio–text fusion
+Gated MLP (192)
+40 × 192
+Gaze forecast transf.
+2× Transf. (192, 4h)
+42 × 192
+Gaze forecast head
+2-layer MLP (192→2)
+2 × 2
+Conditional Action Module (Fig. S3)
+Context self-attention
+2× Transf. (512, 8h)
+≤59 × 512
+Query & cond. proj.
+Linear + RoPE (512)
+25 × 512
+Conditional flow transf.
+12× Transf. (512, 8h)
+20 × 512
+Velocity head vθ
+Linear (512→12)
+20 × 12
+K track summaries, and all valid tracks attend across one
+another with a learned log-distance bias from squared 3D
+track separation d2, yielding one 512-D global scene latent
+and K per-track 512-D latents. Static region tracks (R) and
+stationary object categories (excluding people) are grouped
+into static clusters via complete-link clustering (≤0.6 m
+distance, ≥0.85 appearance cosine similarity) and encoded
+from their median 3D centers via the shared Position MLP.
+Concatenating each L2-normalized 512-D location feature
+with its 1,024-D pooled DINO feature forms a 1,536-D
+token (Sec. 3.2), whose 1,024-D appearance slice is pro-
+jected via training-set PCA to 512-D and normalized to
+form 1,024-D Dynamic, Static, and scene tokens. During
+training (50 epochs; Table S3), auxiliary heads (discarded
+at inference) decode dynamic track latents into per-frame
+3D positions (Lxyz), frame-to-frame displacements (∆xt =
+xt+1 −xt, upweighted on person tracks), visibility BCE
+(Lvis), and cosine DINO reconstruction on dynamic tracks
+(Ltrack DINO) and the global scene latent (Lscene DINO):
+Ltok = 4Lxyz + 100Lperson ∆x + 10Lother ∆x
++ Lvis + Ltrack DINO + 0.5Lscene DINO,
+(S1)
+using
+confidence-weighted
+Smooth-L1
+against
+UniDepthV2 3D targets (evaluated via held-out test
+ADE/FDE in Table S7).
+Spatial audio (Fig. S2(b1)).
+Rear-stereo 16 kHz audio
+over the 10 s history (40 steps at 4 Hz) is processed by
+the 10-slot SceneBind audio branch [11]. Specifically, pre-
+trained SceneBind models 3D sound-event azimuth, eleva-
+tion, and distance using a frozen M2D-CLAP [59] audio–
+language encoder and a 10-slot semantic decoder (treating
+slots whose top-3 semantic tags contain speech as speech
+candidates). Because rear-stereo glasses microphones pri-
+marily resolve horizontal cues and conversational interlocu-
+tors sit or stand near eye level, we freeze M2D-CLAP,
+the semantic decoder, and the pretrained elevation head
+(excluding elevation from the exported vector) while fine-
+tuning external-speaker azimuth (256-D), distance (256-D),
+confidence, auxiliary 24-bin azimuth, and wearer-role heads
+on RL-R CHAT [57] (Table S3) via Hungarian matching
+against active speakers (wrapped Smooth-L1 scaled by 30◦
+and 1 m, 24-bin azimuth weight 0.05, wearer BCE weight
+0.25, and 50% stereo reflection). At each 4 Hz step, we ex-
+port the highest-confidence external speech slot (confidence
+≥0.5, non-wearer role) as a 513-D horizontal localization
+vector (256-D azimuth, 256-D distance, 1-D confidence, ze-
+roed when inactive) alongside external-speech and wearer-
+15
+
+
+(a1) Spatially Grounded Entity-Aware Perception
+RGB history Vₜ
+T = 20 · 10 Hz
+YOLOX-X
+DirectSAM
+ByteTrack
+Region tracks
+K ≤ 50
+DINO
+Mask pooling
+Appearance
+T × K × 1024
+UniDepth
+Back-project
+3D track map
+T × K × 3
+Head frame ℱₜ
+H1
+H2
+H3
+R3
+R6
+R19
+R3
+R6
+R19
+H2
+H1
+(a2) Track input fusion
+Track at frame t
+DINO appearance
+1024
+Linear
+1024 → 512
+512
+3D position + flags
+3 + 1 + 1 = 5
+Linear + GELU
+5 → 512
+Linear
+512 → 512
+512
+Concatenate
+Linear
+1024 → 512
+T × K × 512
+(a3) Temporal encoder
+T frames + summary
+21 × 512 per track
+Q projection
+512 → 8 × 64
+K projection
+V projection
+QKᵀ / √64 + causal mask
+8 × 21 × 21
+Softmax
+×
+Merge + Wₒ
+8 × 64 → 512
++
+FFN + residual
+512 → 2048 → 512
+×4 blocks
+(a4) Cross-track encoder
+Track summaries
+K × 512
+Project +
+scene query
+Full-frame temporal pooling
+⊕
+N = K + 1
+Q / K / V
+N × 512 → 8 × N × 64
+QKᵀ / √64
+8 × N × N
++
+Softmax × V
+Merge heads
+3D distance d²
+−a log(1 + d²)
+ₕ
++ track-valid mask
+Residual + FFN
+×2 blocks
+Track latents
+Scene latent
+(a5) Visual token assembly
+Dynamic track H1
+512-D latent
+L₂ norm
+e.g., R3
+Static cluster
+3D center + flags
+Position MLP
+5 → 512 → 512 · L₂
+Scene latent
+512-D
+L₂ norm
+Location
+Pooled DINO
+1536-D tokens
+Appearance PCA
+1024-D tokens
+Scene
+Dynamic
+H1
+H2
+Static
+R3
+R6
+R19
+(a6) Training-only reconstruction heads
+Track latent
+512-D per track
++
+Timestep embeddings
+20 × 512
+Per-frame latent
+K × 20 × 512
+LayerNorm
+Linear 512→512
+GELU
+3D position head
+512 → 3
+Visibility head
+512 → 1
+K × 20 × 3
+K × 20 × 1
+Displacement 
+Δxₜ
+Motion loss
+Track DINO head
+512 → 1024
+Scene latent
+1 × 512
+Scene DINO head
+512 → 1024
+Figure S1. Visual tokenizer for spatially grounded entity-aware perception (Sec. 3.2). (a1–a2) Region tracks and per-frame feature
+fusion in Ft. (a3–a4) Temporal and Cross-track encoders. (a5) Scene (blue), Dynamic (gold), and Static (green) tokens before and after
+PCA on DINO appearance (purple). (a6) Training-only reconstruction heads.
+speech role indicators.
+C.3. Interaction Module
+Following Sec. 3.3 and Fig. S2(b2–d), the interaction mod-
+ule comprises three stages: (1) Audio–text fusion: Frozen
+Parakeet [74] TDT 0.6B transcribes each 0.25 s step from its
+causal audio prefix (≤10 s), and frozen T5 [68] v1.1 Large
+encodes contextual subword features aligned by word dura-
+tion. Projected 513-D spatial audio (using a learned 192-
+D missing-external embedding when no external speaker
+is active and adding a learned wearer embedding dur-
+ing wearer speech) is fused with projected T5 features
+(1,024 →192) through a 192-D gated residual MLP
+(masked on steps without transcribed words). (2) Gaze fore-
+cast: Each of the 40 historical 4 Hz steps (10 s) adds ob-
+served head rotation relative to Ft (flattened 3 × 3 rotation
+matrix plus validity indicator, projected to 192-D), followed
+by two learnable future queries at +0.25 s and +0.5 s (42 to-
+kens total). Two Pre-LN causal self-attention layers (width
+192, 4 heads, zero attention dropout) predict bounded yaw
+ψ = π tanh(y) and pitch ϕ =
+π
+2 tanh(p), trained with
+Smooth-L1 angular loss scaled by 15◦with inverse-square-
+root 24-bin yaw reweighting (clipped to [0.5, 2.0]). (3) Per-
+son grounding: Predicted external speech azimuth and dis-
+16
+
+
+(b1)  SceneBind audio branch
+Spatial audio
+Rear stereo
+M2D-CLAP
+Semantic decoder
+Frozen
+SELD features
+Time alignment
+10 slots
+Speech slots
++ confidence
+Spatial decoder
+Azimuth + distance
+256 + 256
+Wearer head
+Select external
+speech slot
+513-D spatial audio
+Role flags
+(b2)  Audio–text fusion
+Spatial audio
+513-D · 4 Hz
+Audio projection
++ role embeddings
+Missing external / wearer
+Speech prefix
+Parakeet ASR
++ T5
+Text projection
+1024 → 192
+Concatenate
+Residual MLP
+Sigmoid gate
+× word mask
+×
++
+Audio–text tokens
+40 × 192
+(b3)  Gaze forecast
+Audio–text tokens
+40 × 192
+Past head rotations
+10 → 192
++
+Append
+queries
+2 future queries
+Causal transformer
+42 × 192
+2 blocks · 4 heads
+Gaze head
+192 → 2
++0.25 s
++0.5 s
+Yaw / pitch
+(d)  Person grounding and robot control
+Gaze forecast
+Observed human tracks
+H1
+H1
+H1
+Person grounding
+Look ct = (dt, δt)
+Conditional
+action module
+Robot control
+Root path
+Acquire
+Hold
+Forward / Stop
+Turn to dt
+Through t + δt
+Figure S2. Spatial audio, gaze forecast, and timed Look control (Secs. 3.2, 3.3, 3.5). (b1) Given frozen M2D-CLAP [59] features,
+SceneBind selects an external speech slot by role and confidence. (b2) A gated residual fuses spatial audio with causal Parakeet–T5
+features on steps with transcribed words (4 Hz). (b3) Audio–text tokens and past head rotations condition two gaze queries at +0.25 and
++0.5 s. (d) Person grounding uses observed human tracks to form ct = (dt, δt) for the action module and robot controller. The controller
+acquires the heading, holds through the deadline, then resumes navigation.
+Table S3. Training hyperparameters across modules and stages (Secs. 3.2–3.6). Pretrain, Finetune w/ hard samples, and Post-train
+correspond to the three action training stages evaluated in Sec. 4.5; KL denotes the Flow-GRPO KL regularization weight, and ep./upd.
+denote epochs/updates. Supervised stages use AdamW on 8 GPUs in BF16 precision.
+Module / Stage
+Dataset / Split
+Batch
+Learning Rate
+Weight Decay
+Schedule
+Visual tokenizer
+Nymeria-Plus (429,111)
+1,024
+2 × 10−4
+0.05
+50 epochs
+SceneBind audio branch
+RL-R CHAT
+512
+10−5–3×10−4
+0.01
+Early stop (≤200 ep.)
+Interaction module
+RL-R CHAT
+512
+3×10−4→3×10−5
+0.01
+Early stop (≤30 ep.)
+Action: Pretrain
+Nymeria-Plus (423,827)
+1,024
+5×10−6→10−6
+0.05
+200 epochs
+Action: Finetune w/ hard samples Nymeria-Plus (1,458 hard)
+64
+5×10−6→10−6
+0.05
+Early stop (val. CF-SR)
+Action: Post-train (Flow-GRPO)
+Nymeria-Plus (1,458×8)
+11,664
+1 × 10−5
+0.0 (KL 0.02) 5,000 upd. (best val. CF-SR)
+tance match observed human tracks for active-speaker iden-
+tification, while person-track grounding refines forecasted
+gaze onto observed people (Sec. 3.3) to form ct = (dt, δt).
+C.4. Conditional Action Module and Hard-Sample
+Fine-Tuning
+Architecture and pretraining (Fig. S3; Tables S2–S3).
+With frozen perception and interaction encoders, a 2-layer
+self-attention encoder fuses up to 51 visual tokens (1,024 →
+512) with the latest 8 interaction context tokens (192 →
+512, 2.0 s at 4 Hz; 62.21 M parameters total, or 62.11 M
+for the audio-free variant). In the 12-layer conditional flow
+transformer with rotary position embeddings (RoPE), the
+25 pose tokens (5 latest observed poses plus 20 noisy fu-
+ture tokens Au, conditioned on flow step u, 3D goal gt, and
+up to two timed Look controls ct) self-attend before cross-
+17
+
+
+(c1)  Context self-attention
+Visual tokens
+H1
+H2
+R3
+≤51 × 1024
+Visual projection
+1024 → 512
+Audio–text–pose
+8 × 192  ·  2 s
+Context projection
+192 → 512
+Type + position
+Concatenate
+Context
+self-attention
+2 blocks · 8 heads
+Context validity mask
+Keys / values
+≤59 × 512
+(c2)  Motion queries and conditioning
+Past motion
+5 × 12
+Motion projection
+Noisy future Au
+20 × 12
+Motion projection
+Pose sequence
+25 × 512
+Conditioned
+motion queries
+Navigation goal gt
+Look ct
+Up to two
+Flow step u
+(c3)  Cross-attention in the conditional flow transformer
+Motion queries
+Pose
+self-attention
+Q projection
+20 future rows
+RoPE
+Encoded context
+K projection
+V projection
+QKᵀ / √64 + mask
+8 × 20 × N
+Softmax
+×
+N ≤ 59 context tokens
+Output projection
++ residual
+FFN + residual
+×12 blocks
+(c4)  Velocity head and flow matching
+Future hidden states
+20 × 512
+Velocity head
+512 → 12
+Root
+Head
+Position
+3-D
+Rotation
+3-D
+Position
+3-D
+Rotation
+3-D
+vθ(Au, u; 𝒞t)  ·  20 × 12
+Gaussian noise A₁
+Evaluate vθ
+Au−h = Au − h vθ
+Reverse Euler
+Repeat to u = 0
+h = 1/30 (Nymeria) or 1/20 (Social-MP3D)
+Predicted root–head motion
+Ât+1:t+H  ·  20 × 12
+Figure S3. Conditional action module (Sec. 3.4). (c1) Context self-attention encodes visual and audio–text–pose tokens as keys and
+values. (c2) Five past poses and 20 noisy future poses form the motion queries, conditioned on gt, up to two Look controls ct, and flow
+step u. (c3) After pose self-attention, the future queries cross-attend to the encoded context. (c4) The velocity head predicts the flow field
+vθ over 20 future 12-D root–head states. Reverse Euler integration from noise yields the motion chunk ˆAt+1:t+H.
+attending to the perception context Ct. The linear head pre-
+dicts vθ(Au, u; Ct) with flow-loss channel weights (5, 3, 1)
+on root position, root rotation, and head pose alongside
+the endpoint and Look auxiliary losses in Sec. 3.4. Imita-
+tion pretraining (Pretrain) runs for 200 epochs on 423,827
+Nymeria-Plus windows with 0.3 past-motion dropout (ap-
+plied during Pretrain only) and gradient clip 1.0; inference
+uses 30 reverse-Euler integration steps on Nymeria and 20
+steps on long-horizon Social-MP3D to reduce evaluation
+cost across multi-hundred-step episodes.
+Hard-sample filtering. Unfiltered walking videos are dom-
+inated by open corridors where straight-line progress to-
+ward gt already succeeds, biasing imitation toward straight
+paths and diluting RL group advantages on easy scenes
+(Sec. E.1). We curate collision-prone hard windows on reg-
+istered Nymeria-Plus clips by testing linear 3D root inter-
+polation from pr
+t to the 2.0 s endpoint gt: a window is
+selected when straight-line motion from pr
+t to gt violates
+static clearance (< 0.25 m cylinder radius) or peer-human
+clearance (< 0.50 m center spacing) whereas the recorded
+human trajectory detours around the obstacle (Sec. C.6).
+Scene-disjoint splitting yields 1,458 train, 183 validation,
+and 126 test hard windows (Nymeria Unseen combines
+these 126 hard test windows with 303 additional unseen test
+windows for 429 evaluation windows total).
+Hard-sample fine-tuning (Finetune w/ hard samples).
+Each action model is fine-tuned from its Pretrain model
+on the 1,458 hard training windows (Table S3) with four
+settings:
+(1) recorded-camera RGB visual tokens pre-
+serve real-world feature alignment before simulation post-
+training; (2) past-motion dropout is disabled (0.0) so all 5
+latest poses inform tight obstacle negotiation; (3) Look con-
+trols are zeroed during fine-tuning so adaptation focuses on
+static and human obstacle avoidance; and (4) closed-loop
+Habitat evaluation on the 183-window validation split (8
+stochastic rollouts per window) selects the best model (by
+CF-SR) after convergence.
+C.5. Intent-Based Retargeting and Robot Control
+At each control step (Sec. 3.5), our tracker prepends the re-
+alized root position to the planned root path in ˆAt+1:t+H
+and advances monotonically in arc length (0.35 m search
+window, 0.15 m look-ahead, 0.20 m goal arrival threshold)
+to issue mutually exclusive discrete actions (Turn Left/Right
+≤0.25 rad/step, Forward ≤0.20 m/step, Stop), waiting at
+the goal if a Look deadline remains pending. Because in-
+18
+
+
+Algorithm S1. Offline Nymeria-Plus Habitat scene assembly, appearance fitting, and verification (Sec. 3.6). Rigid coordinate regis-
+tration and PEAR avatar retargeting supply the scene geometry and motion; OpenAI GPT-6 Astra [60] selects scene and avatar appearance
+presets (with optional bounded obstacle alignment where needed), followed by clearance, navmesh, and replay verification.
+Inputs: Recorded RGB frames, head/camera calibration, SLAM wearer/peer trajectories, upstream stage/object geometry, humanoid avatar
+catalog, and 10 Hz PEAR body poses.
+Output: Assembled Habitat scene with verified clearance, navmesh, and trajectory-replay status, or Reject.
+Stage 1: Deterministic Geometry Registration, Camera Alignment, and Avatar Placement
+1:
+Load upstream stage/object geometry (released object meshes where available, with bounding-box collision fallbacks otherwise),
+apply the rigid world-to-Habitat coordinate transform, and reconstruct 1,024×1,024 pinhole cameras (≈92.86◦HFOV) at the
+source frames.
+2:
+Map unmodified wearer and peer root trajectories into Habitat (deriving peer root heading from track motion) and retarget 10 Hz
+PEAR-estimated 21-joint local SMPL-X rotations onto 8 rigged humanoid avatars per rendered frame.
+Stage 2A: Offline GPT-6 Astra Appearance Selection
+3:
+Render 9 frame-aligned recorded-vs.-Habitat comparison views and query GPT-6 Astra over a discrete catalog of 32 appearance
+presets (8 avatar appearance palettes ×4 global stage lighting/material tints: neutral, warm, cool, and dim, plus a reject option).
+4:
+if the fit is rejected then return Reject; otherwise apply the selected avatar palette and global stage tint while keeping scene
+geometry, cameras, and trajectories fixed.
+Stage 2B: Optional Bounded Obstacle Alignment
+5:
+When static clutter requires alignment adjustment, apply predefined bounded rigid obstacle translations (≤0.25 m) that preserve
+recorded trajectories and scene layout, subject to clearance and replay verification.
+Stage 3: Clearance, Navmesh, and Replay Verification
+6:
+Check wearer–static cylinder clearance (≥0.25 m), same-floor wearer–peer center spacing (≥0.50 m), shared connected
+navmesh reachability (0.25 m radius, 1.5 m height, 0.0125 m cells) across start, goal, and replay positions, and unchanged-
+trajectory replay in Habitat.
+place heading turns, Acquire/Hold Look pauses, and for-
+ward steps execute as separate discrete actions, travers-
+ing a 2.0 s (H = 20 waypoint) planned trajectory typ-
+ically requires > 20 discrete actions and is bounded by
+an 80-step episode timeout on Nymeria Unseen.
+Under
+Acquire/Hold scheduling on rigid-head embodiments (all
+closed-loop evaluations), each active request ct = (dt, δt)
+schedules root turns directly from dt and δt (without gat-
+ing on predicted head–root yaw gap): sorted by δt, for re-
+maining steps r and wrapped root yaw error e to dt, the
+controller locks bounded ±0.25 rad in-place turns with zero
+translation through t + δt whenever waiting one step would
+forfeit reachability (|e| > 0.25(r −1)), the navigation turn
+would forfeit reachability, or r = 1 (0.25 rad ≈14.3◦).
+When safe FMM fallback [75] is enabled, the controller
+switches to a causal depth-map FMM route waypoint only
+when the predicted look-ahead point is obstructed or strays
+> 0.30 m outside the safe corridor, disabling fallback after
+3 stalled steps (< 0.005 m motion); active Look turns retain
+priority.
+Animating Unitree G1 walking from root–head predic-
+tions. To animate Unitree G1 walking from 12-D root–
+head predictions in our simulated G1 demo videos on real-
+world Aria captures (Sec. B), we synchronize a recorded
+SONIC [53] leg-motion cycle to the executed planar tra-
+jectory: (1) the controller executes the predicted route and
+Look turns and records planar root states (x, z, ψ); (2) from
+an earlier 50 Hz SONIC + MuJoCo rollout, we extract one
+drift-removed, centered contact-to-contact cycle over the 12
+leg joints (3 hip, 1 knee, 2 ankle per leg); (3) gait phase ad-
+vances with distance traveled (0.52 m stride, plus a small
+turn advance) while joint amplitude scales with transla-
+tion/turning speed and shrinks during pivots; and (4) leg
+offsets are applied kinematically around the nominal Uni-
+tree G1 [83] pose in Habitat with sole-geometry vertical
+grounding.
+C.6. Real-to-Sim Scene Construction and Post-
+Training
+Offline Nymeria-Plus scene construction, GPT-6 As-
+tra appearance fitting, and verification (Algorithm S1).
+Scene construction and appearance fitting on Nymeria-
+Plus [15] (Sec. 3.6) are performed offline in Habitat [66]
+(new Aria demo captures use the separate COLMAP +
+OpenMVS reconstruction in Sec. B). Deterministic assem-
+bly loads upstream stage and object geometry (using re-
+leased object meshes where available and bounding-box
+collision fallbacks otherwise), applies the rigid world-to-
+Habitat registration, and reconstructs 1,024 × 1,024 pin-
+hole RGB/depth cameras (≈92.86◦HFOV) from recorded
+19
+
+
+head/camera calibration at the source frames.
+Recorded
+wearer and peer-root trajectories are replayed without modi-
+fication (with peer root heading derived from track motion),
+while 10 Hz PEAR [91]-estimated 21-joint local SMPL-X
+rotations from person crops are retargeted onto 8 rigged
+humanoid avatars per rendered frame. For RGB appear-
+ance fitting, OpenAI GPT-6 Astra [60] compares 9 frame-
+aligned recorded and rendered views against the humanoid
+avatar catalog and scene metadata, selecting from 32 dis-
+crete appearance presets (8 avatar appearance palettes ×4
+global stage lighting/material tints: neutral, warm, cool, and
+dim) or rejecting poorly matched fits; this step leaves scene
+geometry, camera calibration, and recorded trajectories un-
+changed and does not synthesize textures or motion. Where
+static clutter requires alignment adjustment, a separate op-
+tional step applies predefined bounded rigid obstacle trans-
+lations (≤0.25 m) while preserving recorded trajectories.
+Finally, static clearance, peer spacing, connected-navmesh
+reachability, and unchanged-trajectory replay checks (Al-
+gorithm S1, Stage 3) verify collision-free scenes (while un-
+certified episodes retain their recorded verification status),
+and all evaluated methods share the identical frozen scene
+assets on Nymeria Unseen.
+Group-relative optimization (Post-train). Starting from
+the hard-sample fine-tuned policy on the 1,458 hard train-
+ing clips, Flow-GRPO [49] runs for 5,000 updates using
+speech-gated Look controls ct from the frozen interac-
+tion module (Table S3). Each update samples 8 stochas-
+tic reverse-flow trajectories per clip (30 steps, noise scale
+σ = 0.3), executes them in Habitat to assign terminal
+rewards Ri ∈{−6, −1, +6} (Sec. 3.6), retains 8-rollout
+groups with nonzero reward variance, and updates on 6 de-
+noising steps with ratio clip [0.95, 1.05], KL weight 0.02,
+and gradient clip 0.2.
+Closed-loop Habitat validation (8
+rollouts per clip) selects the best policy across updates (by
+CF-SR).
+D. Details of Evaluations
+D.1. Execution Protocols
+Across all modules, training stages, and ablations, models
+are trained until convergence and selected on their respec-
+tive validation splits (Table S3). Look-controlled evalua-
+tions (Sec. 4.3) supply shared reference Look commands ct
+to all methods, whereas audio-driven navigation (Sec. 4.4)
+uses interaction-module gaze predictions; w/o timed Look
+and No Look disable both ct conditioning and Acquire/Hold
+turns:
+• Nymeria
+Unseen
+Look-controlled
+navigation
+(Secs. 4.3, 4.5;
+Table S7):
+Evaluates Pretrain →
+Finetune w/ hard samples (48.89% Real / 46.59% Sim
+SR without fallback in Sec. 4.5) →Post-train. From a
+2.0 s (T = 20) Habitat-rendered history at t = 0 across
+429 unseen windows (126 hard + 303 additional across
+42 scenes ×8 draws, 30 integration steps, 80-step 10 Hz
+limit, 65 windows with supplied reference Look com-
+mands per Sec. 3.4), RoboLINE with safe FMM fallback
+achieves 58.97% / 59.03 ± 1.25% SR (∆SR = +0.06),
+57.40% / 57.69 ± 1.11% CF-SR (∆CF-SR = +0.29),
+and 57.53% / 57.60 ± 1.22% SPL without / with timed
+Look (54.87 ± 0.88% SR and 53.38 ± 0.89% CF-SR
+without fallback).
+Across all 3,432 rollouts (59,781
+steps), FMM overrides 23.95% of steps (18.10% heading
+alignment, 5.85% forward). A* and SocialNav-Map plan
+on the causal 20-frame depth map, ORCA adds observed
+human states, and Falcon runs its standalone depth PPO
+policy under identical step limits and Acquire/Hold turns.
+• Audio-driven navigation on Nymeria Unseen (Sec. 4.4;
+Table S6): Pairs the post-trained policy zero-shot with
+the RL-R CHAT interaction module on an active-speech
+subset (66 episodes ×8 draws, 30 integration steps) with-
+out safe FMM fallback, forecasting Look controls from
+the 10.0 s audio prefix up to t = 0 (Sec. 5); the +4.73
+SR gain from No Look (47.92%) to Pred. gaze (52.65%;
+54.55% with GT person) reflects Look-conditioned plan-
+ning together with the initial Acquire/Hold turn pause.
+• Social-MP3D Zero-shot (Sec. 4.3): Evaluates the audio-
+free policy (62.11 M parameters, 20 integration steps)
+across 283 episodes ×3 pedestrian seeds ×2 frozen
+route-derived Look schedules ×8 draws (13,584 rollouts;
+53.47 ± 0.40% / 52.08 ± 2.99% SR without / with Look).
+Habitat 3.0 physics and 30 Hz causal FMM safety checks
+run for up to 500 steps while re-querying perception
+and the policy every 0.1 s (10 Hz simulated time) on live
+ORCA pedestrians (admitting each Look 0.5 s / 15 steps
+before deadline).
+D.2. Viewpoint and Embodiment Setup on Social-
+MP3D Zero-Shot
+On Social-MP3D Zero-shot, all methods share the same 283
+start/goal pairs, pedestrian seeds, 30 Hz discrete action lim-
+its, and frozen timed Look schedules per seed (sampled
+once along reference routes from pedestrians within 1.2–
+3.7 m and a 60◦field of view). To avoid out-of-distribution
+viewpoint distortion, each policy observes from its native
+training camera setup:
+• Falcon [23]: Trained on Boston Dynamics Spot in Habi-
+tat 3.0 [66] without forced root-turn pauses, Falcon uses
+its Spot jaw depth camera (256 × 256, 90◦HFOV,
+≈0.72 m height, ≈0.52 m forward of the root) without ex-
+ternal FMM fallback.
+• RoboLINE (Ours) and SocialNav-Map [105]: Trained
+on human egocentric video, RoboLINE (with its 30 Hz
+causal FMM safety check) and map-based SocialNav-
+Map share the identical head-height pinhole RGB-D cam-
+era (1,024 × 1,024, ≈1.51–1.55 m height with ≈16◦
+20
+
+
+Table S4. Comparison of SR and strict collision-free CF-SR on Nymeria Unseen (%). SR requires reaching within < 0.20 m of
+gt without any human collision (matching Sec. 4.3 of the main paper); strict CF-SR additionally excludes static contact through arrival
+(∆SR = SRw/ Look −SRw/o Look; ∆CF-SR = CF-SRw/ Look −CF-SRw/o Look). Best and second-best per column are bold and underlined.
+SR (zero human collision, %)
+CF-SR (zero human or static contact, %)
+Method
+w/o timed Look
+w/ timed Look
+∆SR ↑
+w/o timed Look
+w/ timed Look
+∆CF-SR ↑
+ORCA [84]
+22.38
+21.91
+−0.47
+21.45
+20.98
+−0.47
+A* [27]
+27.27
+26.57
+−0.70
+26.34
+25.64
+−0.70
+Falcon [23]
+30.94
+29.57
+−1.37
+28.58
+27.36
+−1.22
+SocialNav-Map [105]
+50.58
+49.42
+−1.16
+49.65
+48.48
+−1.17
+RoboLINE (Ours)
+58.97
+59.03
++0.06
+57.40
+57.69
++0.29
+downward pitch matching Nymeria-Plus).
+Comparative rankings on Social-MP3D Zero-shot (Sec. 4.3)
+apply to this unified 283-episode interaction-eligible proto-
+col under native training cameras and shared Acquire/Hold
+root turns: under w/o timed Look, RoboLINE (53.47 ±
+0.40% SR) and SocialNav-Map (52.89 ± 0.88% SR) per-
+form comparably (+0.58 points, within seed–schedule vari-
+ance), whereas under w/ timed Look SocialNav-Map drops
+−6.66 SR despite sharing the exact same camera while
+RoboLINE drops only −1.39 SR (52.08% vs. 46.23%,
++5.85 points).
+D.3. Details of Metrics
+Success Rate (SR) and Collision-Free Success Rate (CF-
+SR). Across both Nymeria Unseen and Social-MP3D Zero-
+shot (Sec. 4.3), SR follows the standard Social-MP3D
+social-navigation protocol [23]: reaching within < 0.20 m
+geodesic distance of gt within the step limit (80 steps on
+Nymeria Unseen; 500 steps on Social-MP3D) without any
+human collision.
+Meanwhile, during Flow-GRPO post-
+training (Sec. 3.6) and validation model selection, both
+static and human contacts terminate the rollout and incur
+the −6 collision penalty. On Nymeria Unseen, where any
+human or static contact immediately terminates the rollout,
+we also report strict CF-SR in Table S4, which addition-
+ally excludes static contact on the final arrival step (46 of
+3,432 rollouts for RoboLINE). All main-paper rankings and
+timed-Look conclusions hold identically under strict CF-
+SR: RoboLINE leads all baselines both without (57.40%)
+and with timed Look (57.69% vs. 48.48% for SocialNav-
+Map, +9.21 points; 53.38 ± 0.89% even without fallback)
+and improves under timed Look (∆CF-SR = +0.29),
+whereas all baselines degrade (−0.47 to −1.22). Standard
+Social-MP3D evaluators log human collisions only, so CF-
+SR is reported on Nymeria Unseen.
+SPL and ∆SR.
+Over N rollouts with success indica-
+tor Si ∈{0, 1}, shortest-path geodesic distance ℓ∗
+i , and
+executed horizontal path length pi, SPL =
+1
+N
+PN
+i=1 Si ·
+min(1, ℓ∗
+i / max(ℓ∗
+i , pi, 10−8)).
+∆SR
+=
+SRw/ Look −
+SRw/o Look (Sec. 4.3) measures robustness to scheduled
+Look turns.
+Gaze accuracy (Gaze) and Active-Speaker F1 (AS F1).
+On RL-R CHAT (Secs. 4.1 and 4.4), Gaze measures circu-
+lar 15◦yaw-bin accuracy over the historical steps (Percep-
+tion) and +0.25/+0.5 s forecasts (Forecast). In this evalua-
+tion, Track enables person-track gaze grounding (Sec. 3.3),
+whereas AS F1 spatially matches upstream SceneBind ex-
+ternal speech slots (confidence ≥0.5, non-wearer role) to
+observed human tracks (yielding the shared 67.04% AS F1
+across Ours, w/o transcription, and Full, vs. 63.62% for
+SELDnet [1] under the same track matching).
+Speaker
+and
+Look
+alignment
+(Human@15◦,
+Target@15◦).
+For audio-driven navigation on Nymeria
+Unseen (Sec. 4.4; Table S6; evaluated on active-speech
+episodes, as audio-free baselines do not process audio or re-
+port Human@15◦), Human@15◦measures the percentage
+of external-speaker references where executed horizontal
+root yaw aligns within 15◦of the speaker’s 3D bearing
+on any of steps 1–5 (0.5 s window), while Target@15◦
+evaluates yaw alignment within 15◦of each mode’s own
+commanded dt at the exact deadline (steps 2 and 5; No
+Look is scored passively against Pred. gaze rays, and oracle
+GT person selects the ground-truth person intersecting /
+angularly closest to the predicted gaze ray rather than by
+Euclidean distance). Because deterministic Acquire/Hold
+executes identical 0.25 rad/step in-place turns whenever dt
+is reachable, Target@15◦is largely controller-determined
+(85.27%–85.71% for Pred. gaze; 79.46% for GT person),
+and Pred. gaze scores higher on Target@15◦(85.49%) than
+GT person (79.46%) because eye-gaze rays deviate less
+from initial forward heading than full 3D person bearings,
+whereas Human@15◦directly reflects speaker orientation
+(64.32% for Pred. gaze and 86.59% for GT person, vs.
+38.18% without Look).
+ADE, FDE, and uncertainty (±). In Table S7 (55,937
+held-out 2 s clips), ADE and FDE measure mean Euclidean
+3D reconstruction error (cm) over all valid frames and the
+final valid frame of dynamic tracks relative to UniDepthV2
+21
+
+
+No Look
+Pred. gaze
+GT person
+35
+40
+45
+50
+55
+60
+SR (%) ↑
+39.4
+44.3
+44.3
+47.9
+52.6
+54.5
+(a) Navigation SR across Look targets & rewards
+Before post-train
+Nav + Look
+Nav-only
+Nav-only (hard samples, Ours)
+Nav + Human
+Nav + Human + Look
+0
+100
+200
+300
+Rollout count (out of 528)
+No Look
+Pred. gaze
+GT person
+253
+278
+288
+132
+104
+100
+(b) Outcomes of Nav-only (hard samples, Ours)
+Goal arrivals ↑
+Human contacts ↓
+Figure S4. Post-training reward and Look-target trends on Nymeria Unseen (from Table S6, without safe FMM fallback). (a)
+Navigation SR across Look targets (No Look, forecasted Pred. gaze, and oracle GT person) for different post-training setups. (b) Goal
+arrivals and human collisions across 528 rollouts (8 draws per episode) for Nav-only (hard samples, Ours).
+Table S5. Post-training variants, training splits, and reward terms (Sec. E.1). Hard uses the 1,458 collision-prone hard clips; Combined
+uses 2,839 clips (1,458 hard + 1,381 unobstructed interaction). Arrival (+6), Non-arrival (−1), and Collision (−6) are the terminal
+outcomes in Sec. 3.6; on collision-free rollouts, Human (+0.5) rewards root yaw within 30◦of an active simulator avatar within 30◦of the
+Look direction in steps 1–5, and Look (up to +0.5) rewards the fraction of +0.25 s/+0.5 s Look deadlines met within 15◦.
+Post-training variant
+Training Split
+Reward
+Before post-train
+Hard (1,458)
+–
+Nav-only (hard samples, Ours)
+Hard (1,458)
+Arrival +6, Non-arrival −1, Collision −6
+Nav-only
+Combined (2,839)
+Arrival +6, Non-arrival −1, Collision −6
+Nav + Human
+Combined (2,839)
+Arrival +6, Non-arrival −1, Collision −6, Human +0.5
+Nav + Look
+Combined (2,839)
+Arrival +6, Non-arrival −1, Collision −6, Look +0.5
+Nav + Human + Look
+Combined (2,839)
+Arrival +6, Non-arrival −1, Collision −6, Human +0.5, Look +0.5
+3D targets. Stochastic policy results on Nymeria Unseen
+report mean ± std across 8 independent rollout draws, and
+on Social-MP3D Zero-shot all methods report mean ± std
+across the 3 × 2 seed–schedule settings.
+E. Additional Quantitative Results
+E.1. Post-Training Strategy and Reward Design
+Setup. Table S5 specifies the training splits and reward
+terms for each post-training setup evaluated in Fig. S4 and
+Table S6. Starting from the fine-tuned policy (Before post-
+train), each Flow-GRPO [49] variant is trained to conver-
+gence and selected on the Habitat validation split (by CF-
+SR).
+Hard-sample post-training avoids advantage dilution.
+Comparing training splits under identical terminal naviga-
+tion rewards (Sec. 3.6), Nav-only (hard samples, Ours) on
+Hard (1,458) outperforms Nav-only on Combined (2,839)
+by +5.69, +1.89, and +4.36 SR points across No Look,
+Pred. gaze, and GT person (Fig. S4(a)), as focusing RL
+updates on collision-prone encounters prevents easy unob-
+structed clips from diluting group advantages.
+Look execution and within-Combined auxiliary re-
+wards. Fig. S4 and Table S6 separate three effects across
+Look modes and the Combined-split reward variants. First,
+for Nav-only (hard samples, Ours), enabling Pred. gaze (GT
+person) raises goal arrivals from 253 →278 (288) and
+cuts human collisions from 132 →104 (100) across 528
+rollouts (Fig. S4(b)), as Look-conditioned trajectory gener-
+ation at t = 0 coordinates with initial Acquire/Hold turn
+pauses while moving pedestrians clear the path. Second,
+within Combined, adding the Look reward leaves controller-
+dominated Target@15◦unchanged relative to Nav-only
+(85.71%; 85.38%–85.71% across all four Combined rows
+under Pred. gaze) and slightly lifts Human@15◦at a modest
+SR cost. Third, adding the Human reward (rewarding early
+root yaw within 30◦of an active simulator avatar within 30◦
+of the Look direction on collision-free rollouts) raises Com-
+bined-split SR across all Look modes without improving
+passive Human@15◦when Look turns are disabled. Be-
+cause + Human requires privileged simulator avatar states
+during post-training, we adopt label-free Nav-only (hard
+samples, Ours) as our default, gaining +8.33 to +10.23 SR
+points over Before post-train from terminal navigation out-
+comes alone.
+22
+
+
+Table S6. Post-training strategy and reward ablation on Nymeria Unseen (%) (mean ± std over 8 draws without safe FMM fallback;
+expanding Sec. 4.4 of the main paper, with variant definitions in Table S5). SR measures goal arrival without human collision, and
+Human@15◦/ Target@15◦measure horizontal root-yaw alignment within 15◦of the external speaker (in steps 1–5) / requested Look
+direction dt (at deadline; GT person selects the ground-truth person angularly closest to the predicted gaze ray).
+Look target
+Post-training variant
+SR ↑
+Human@15◦↑
+Target@15◦↑
+No Look
+Before post-train
+39.39 ± 5.61
+41.59 ± 2.65
+37.05 ± 1.26
+Nav-only (hard samples, Ours)
+47.92 ± 2.91
+38.18 ± 1.94
+34.49 ± 1.96
+Nav-only
+42.23 ± 3.48
+44.55 ± 2.75
+37.95 ± 1.72
+Nav + Human
+47.16 ± 2.62
+36.82 ± 3.60
+37.28 ± 2.69
+Nav + Look
+41.29 ± 3.21
+45.23 ± 2.47
+37.95 ± 1.85
+Nav + Human + Look
+49.62 ± 4.56
+38.18 ± 2.75
+35.83 ± 2.41
+Pred. gaze
+Before post-train
+44.32 ± 4.11
+63.41 ± 1.80
+85.27 ± 0.48
+Nav-only (hard samples, Ours)
+52.65 ± 2.25
+64.32 ± 0.94
+85.49 ± 0.41
+Nav-only
+50.76 ± 2.81
+64.55 ± 0.97
+85.71 ± 0.00
+Nav + Human
+55.11 ± 3.43
+63.86 ± 1.80
+85.38 ± 0.46
+Nav + Look
+48.11 ± 3.86
+65.45 ± 0.00
+85.71 ± 0.00
+Nav + Human + Look
+53.60 ± 2.91
+63.64 ± 0.97
+85.71 ± 0.00
+GT person
+Before post-train
+44.32 ± 4.56
+87.27 ± 1.37
+79.46 ± 0.00
+Nav-only (hard samples, Ours)
+54.55 ± 2.69
+86.59 ± 0.94
+79.46 ± 0.00
+Nav-only
+50.19 ± 2.62
+87.73 ± 0.84
+79.46 ± 0.00
+Nav + Human
+56.44 ± 3.21
+86.36 ± 0.97
+79.46 ± 0.00
+Nav + Look
+50.00 ± 3.44
+87.05 ± 0.64
+79.46 ± 0.00
+Nav + Human + Look
+56.63 ± 2.91
+87.05 ± 0.64
+79.46 ± 0.00
+RoboLINE
+(Ours)
++0.20 s
++0.50 s
+Arrived
+Falcon
++0.20 s
++0.50 s
+Collision
+SocialNavMap
++0.20 s
++0.50 s
+Timeout
+Perception Context
+Real
+Simulation
+Gaze control
+H2
+R6
+R7
+H4
+H2
+R7
+H16
+H7
+R6
+H4
+H7
+R6
+H4
+R7
+R62
+H7
+H2
+H16
+Start
+Goal
+Static contact
+Navigable / blocked
+0.5 m
+Top-down map + Object tracks
+R6
+R7
+R62
+Goal
+Goal
+Ours
+Falcon
+SocialNavMap
+Figure S5. Additional qualitative navigation in clutter on Nymeria Unseen (complementing Sec. 4.3 of the main paper). Top: recorded
+(Real) and rendered (Simulation) views, forecasted Gaze control, and top-down navmesh showing static region tracks (R), dynamic tracks
+(H), trajectories (Ours, Falcon, SocialNavMap), and Falcon’s collision (Static contact). Bottom: rollout views (including +0.20 s and
++0.50 s frames), where RoboLINE (Ours) reaches the goal (Arrived), Falcon hits a nearby obstacle (Collision), and SocialNav-Map stalls
+until the step limit (Timeout).
+23
+
+
+E.2. Appearance Reliance and Real-to-Sim Input
+Transfer
+Table S7. Inference-time track appearance ablation (Sec. 4.5,
+without safe FMM fallback). Tokenizer reports 3D dynamic-track
+reconstruction ADE / FDE (cm; 55,937 held-out windows), and
+Action model reports navigation SR / SPL (%; 429 Nymeria Un-
+seen windows ×8 draws). Removed disables track appearance;
+Swapped permutes appearance across tracks (tokenizer) or substi-
+tutes appearance by track slot across domains (action model).
+Tokenizer (cm)
+Action model (%)
+Appearance
+ADE ↓FDE ↓
+SR ↑
+SPL ↑
+Removed
+20.75
+20.04
+43.65 ± 1.17
+42.96 ± 1.26
+Swapped
+10.61
+12.23
+45.25 ± 0.54
+44.50 ± 0.54
+Original (Ours)
+6.51
+7.20
+48.89 ± 1.53 48.07 ± 1.47
+Inference-time appearance sensitivity and real-to-sim
+input consistency. Table S7 evaluates inference-time ap-
+pearance sensitivity on held-out tokenizer reconstruction
+(55,937 windows) and closed-loop navigation on the hard-
+sample fine-tuned policy (429 × 8 rollouts; 48.89 ± 1.53%
+Real SR without fallback, Sec. 4.5).
+Disabling appear-
+ance (Removed) worsens 3D dynamic-track reconstruction
+(6.51 →20.75 cm ADE, 7.20 →20.04 cm FDE) and
+lowers SR by 5.24 points, while mismatching appearance
+(Swapped: cross-track permutation for the tokenizer, or
+slot-wise cross-domain substitution for the action model)
+raises ADE to 10.61 cm and lowers SR by 3.64 points,
+showing that both modules rely on entity-aligned appear-
+ance. Across recorded (Real) vs. Habitat-rendered (Sim)
+RGB histories (Sec. 4.5), full-frame DINO drops by 2.77
+SR points (45.51% →42.74%), our audio-free visual Tok-
+enizer narrows the domain gap to 0.29 points (46.12% →
+45.83%), and our deployed multimodal Tokenizer + au-
+dio representation exhibits a 2.30-point gap (48.89% →
+46.59%) while achieving the highest absolute SR on both
+Real and Sim inputs.
+E.3. Runtime and Memory
+Table S8. Per-module inference latency and isolated peak allo-
+cated GPU memory on a single NVIDIA H100 GPU (Sec. 4.5).
+Visual feature extraction is reported per RGB frame; the visual
+tokenizer, interaction module, and conditional action module are
+reported per inference window (2 s visual history, 10 s audio his-
+tory, and 2 s predicted motion chunk).
+Component
+Mean Latency
+Peak Alloc. Mem
+Visual feature extraction
+77.90 ms / frame
+8.69 GiB
+Visual tokenizer
+4.45 ms
+0.14 GiB
+Interaction module
+97.58 ms
+3.73 GiB
+Conditional action module
+450.00 ms
+0.27 GiB
+H100 component latency and embedded memory bud-
+get.
+Table S8 reports isolated per-module GPU latency
+and peak allocated GPU memory measured on a single
+NVIDIA H100 80 GB GPU. On H100, per-frame visual
+backbone extraction runs in 77.90 ms (∼12.8 FPS, exclud-
+ing 2D tracking and mask pooling, within a 100 ms/10 Hz
+per-frame visual budget when caching the prior 19 frames’
+mask features and rigidly transforming cached 3D track
+points into Ft).
+With the prior 8 s of SceneBind fea-
+tures cached and the latest 2 s streamed at 4 Hz along-
+side one 10 s ASR pass, summing the isolated visual to-
+kenizer (4.45 ms) and interaction module (97.58 ms) tim-
+ings on H100, while the conditional action module requires
+450.00 ms per 2.0 s (20-step) trajectory chunk.
+Regard-
+ing memory footprint, our learned tokenizer (0.14 GiB) and
+action module (0.27 GiB) allocate ≈0.41 GiB combined,
+and summing isolated H100 component peak allocations
+with frozen visual (8.69 GiB) and audio–text–interaction
+(3.73 GiB) backbones totals 12.83 GiB (∼12.8 GiB), fitting
+within the nominal memory capacity of 16 GB Jetson Orin
+NX or 32 GB AGX Orin modules.
+F. Additional Qualitative Results
+F.1. Navigation in Cluttered Scenes
+Entity-grounded trajectories clear narrow indoor clut-
+ter where baselines collide or stall.
+Complementing
+Sec. 4.3 of the main paper, Fig. S5 visualizes a cluttered
+kitchen scene on Nymeria Unseen, showing multimodal
+perception and forecasted Gaze control (top) alongside
+closed-loop navigation rollouts (bottom, including +0.20 s
+and +0.50 s frames).
+Using persistent 3D static region
+tracks (R) and dynamic object tracks (H) across the narrow
+passage, RoboLINE steers cleanly around nearby movable
+objects (H) and counters to reach Goal (Arrived), whereas
+Falcon collides with static clutter (Static contact / Collision)
+and FMM-based SocialNav-Map turns repeatedly near the
+start until the step limit (Timeout).
+F.2. Conversational Gaze Forecasting
+Multimodal cues anticipate gaze shifts ahead of physical
+head rotation. Fig. S6 illustrates multi-party turn-taking on
+RL-R CHAT [57]. As speech shifts from P1 to P3, physical
+head yaw (dashed gray curve) lags behind rapid gaze and
+sound-source azimuth changes (P3 speaking →Turning to
+P3 →Gaze on P3), showing why holding current head ori-
+entation or instantaneous sound direction trails multimodal
+gaze forecasting with Person grounding.
+G. Potential Negative Societal Impacts
+Audiovisual interaction-aware navigation in shared human
+spaces entails two primary societal risks:
+24
+
+
+P1
+P2
+P3
+P1
+P2
+P3
+P1
+P2
+P3
+P1
+P2
+P3
+P2
+P3
+P3
+P2
+GT
+Gaze prediction
+Head yaw
+GT active speaker
+Active Speaker Prediction
+−10.0
+−8.0
+−6.0
+−4.0
+−2.0
+0.0
+0.5
+−50
+−25
+0
+25
+Yaw (°)
+−10.0
+−8.0
+−6.0
+−4.0
+−2.0
+0.0
+0.5
+Time (s)
+−50
+0
+Azimuth (°)
+GT
+Prediction
+P1 speaking
+Before turn
+P3 speaking
+Turning to P3
+Gaze on P3
+Future
+Gaze prediction
+Sound Source Azimuth Estimation
+Figure S6. Qualitative active-speaker detection and gaze fore-
+casting on RL-R CHAT (Sec. 4.4). Top: egocentric frames dur-
+ing a speaker transition from participant P1 to P3, showing de-
+tected person boxes (solid: predicted active speaker), ground-truth
+gaze (+), and predicted gaze (◦). Bottom: 10 s history and +0.5 s
+forecast of gaze yaw vs. observed head yaw (upper) and exter-
+nal sound-source azimuth (lower; reference speaker and azimuth
+tracks labeled GT in the plot).
+Bystander privacy.
+Continuous RGB-D, microphone,
+and speech capture risk unconsented bystander record-
+ing. RoboLINE runs locally on a single GPU over com-
+pact 3D entity tokens and rolling ≤10 s causal audio–
+transcript buffers without persistent raw-stream storage or
+cloud streaming. Practical deployments should enforce opt-
+in consent, buffer eviction, and onboard face/voice redac-
+tion; all Project Aria captures were collected with partici-
+pant consent and automated face blurring.
+Physical safety around humans. Mispredictions under oc-
+clusion or reverberation risk bystander collisions, especially
+around children, older adults, or mobility-impaired individ-
+uals.
+RoboLINE uses bounded root steps (≤0.20 m, ≤
+0.25 rad), contact-penalized post-training, and causal-depth
+safe FMM fallback; hardware deployment should pair cer-
+tified balance controllers, LiDAR/bumper emergency stops,
+and human oversight.
+25

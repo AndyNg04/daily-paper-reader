@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-05</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-06</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 34 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>14</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-05 21:54:44 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-06 22:37:05 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 5 日论文日报：筛读 35 篇论文，精读 15 篇、速读 20 篇。</p>
-<p>两篇 9 分精读最值得看：一篇从人机交互视角对照 Character.Ai 的设计初衷与实际用法，另一篇探讨个性化 AI 助手如何建立有边界的偏好记忆。</p>
-<p>建议先读 Character.Ai，再带着“哪些偏好值得 AI 记住？”这个问题读 GAPMem。</p>
+<p>12 月 6 日 AI 论文日报：今日筛读 34 篇，精读 14 篇、速读 20 篇，聚焦人如何理解 AI、如何使用它的建议。</p>
+<p>最值得看的是 9.0 分的健康说法核验研究：先自己判断、再看 AI 建议，会让人更觉得决定是自己做的，却没让之后的核验表现更好。</p>
+<p>下次遇到可疑的健康说法，不妨先记下自己的判断，再把 AI 建议当作核查线索，回到权威来源确认。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Curious Case of Character.Ai! Design Intent, Situated Use, and the Talking Machine: An HCI Perspective">The Curious Case of Character.Ai! Design Intent, Situated Use, and the Talking Machine: An HCI Perspective</span></li><li><span class="dpr-home-dashboard-paper-title" title="GAPMem: Boundary-First Graph-Constrained Preference Memory Formation for Personalized LLM Agents">GAPMem: Boundary-First Graph-Constrained Preference Memory Formation for Personalized LLM Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tactile-Based Robotic Object Manipulation: From Contact Perception and Sensorimotor Learning to Embodied Tactile Intelligence">Tactile-Based Robotic Object Manipulation: From Contact Perception and Sensorimotor Learning to Embodied Tactile Intelligence</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Deciding before AI advice: Greater perceived ownership, no later advantage in health-claim verification">Deciding before AI advice: Greater perceived ownership, no later advantage in health-claim verification</span></li><li><span class="dpr-home-dashboard-paper-title" title="Space and Time in Human Construals of AI">Space and Time in Human Construals of AI</span></li><li><span class="dpr-home-dashboard-paper-title" title="Screen2Bench: From Screen Recordings to Faithful and Verifiable Computer-Use Benchmarks">Screen2Bench: From Screen Recordings to Faithful and Verifiable Computer-Use Benchmarks</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>7</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Multimodal Dataset of Academic Writing Under Generative AI, Human-teacher and Rule-based Analytics Support">A Multimodal Dataset of Academic Writing Under Generative AI, Human-teacher and Rule-based Analytics Support</span></li><li><span class="dpr-home-dashboard-paper-title" title="Normative Learning with Mechanical Conscience against Emergent Risk in Distributed Collaborative Intelligence">Normative Learning with Mechanical Conscience against Emergent Risk in Distributed Collaborative Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tiny Spiking Network for Adaptive sEMG Gesture Recognition">Tiny Spiking Network for Adaptive sEMG Gesture Recognition</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Multi-Level Analysis of Communication in Multi-Agent LLM Games">Multi-Level Analysis of Communication in Multi-Agent LLM Games</span></li><li><span class="dpr-home-dashboard-paper-title" title="Distribution-Aligned M-Estimation">Distribution-Aligned M-Estimation</span></li><li><span class="dpr-home-dashboard-paper-title" title="TerminalWorld Multimodal: Agentic Terminal Use Is Visual">TerminalWorld Multimodal: Agentic Terminal Use Is Visual</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span></div>
 </section>
 </div>
 
