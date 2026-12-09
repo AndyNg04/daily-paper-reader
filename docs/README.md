@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-08</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-09</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 44 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>24</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-08 04:17:21 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-09 01:09:48 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 8 日论文速递：今日筛读 35 篇，精读 15 篇、速读 20 篇。</p>
-<p>两篇 9 分精读最值得看：一篇探究隐私研究中真人与合成参与者的差异，另一篇用无障碍树从手机操作轨迹中提取用户意图。</p>
-<p>如果只读一篇，建议先看隐私研究那篇，留意作者如何判断合成参与者能否代表真人。</p>
+<p>12 月 9 日论文日报：精读 24 篇、速读 20 篇，从 AI 的长期记忆看到 XR 的真实触感。</p>
+<p>最值得看的是满分 LifeTrail，它用长期真实生活记录评测多模态记忆、个性化和主动协助；9 分的 XR 触觉论文则关注如何测量、生成和呈现不同物体的物理属性。</p>
+<p>如果只读一篇，先看 LifeTrail 的评测任务：AI 助手该记住什么，又该在什么时候主动帮忙？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">24 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Understanding the Divergence Between Human and Synthetic Participants in Privacy Research">Understanding the Divergence Between Human and Synthetic Participants in Privacy Research</span></li><li><span class="dpr-home-dashboard-paper-title" title="AIX: Accessibility Tree-Based User Intent Extraction from Mobile UI Trajectories">AIX: Accessibility Tree-Based User Intent Extraction from Mobile UI Trajectories</span></li><li><span class="dpr-home-dashboard-paper-title" title="AgentMixerBench: Characterizing Privacy-Utility Tradeoffs in Open-Ended Multi-Agent Ecosystems">AgentMixerBench: Characterizing Privacy-Utility Tradeoffs in Open-Ended Multi-Agent Ecosystems</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="LifeTrail: Benchmarking Multimodal Memory, Personalization, and Proactive Assistance over Long-Horizon Real-World Life Traces">LifeTrail: Benchmarking Multimodal Memory, Personalization, and Proactive Assistance over Long-Horizon Real-World Life Traces</span></li><li><span class="dpr-home-dashboard-paper-title" title="Towards Scalable XR Haptics: Measuring, Generating, and Rendering Rich Physical Properties Across Diverse Objects">Towards Scalable XR Haptics: Measuring, Generating, and Rendering Rich Physical Properties Across Diverse Objects</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human or AI? Partner identity and social-relational differences in collaboration">Human or AI? Partner identity and social-relational differences in collaboration</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>9</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="E2Mem: Learning to Evolve Agentic Memory Efficiently via Reasoning within Semantic Boundaries">E2Mem: Learning to Evolve Agentic Memory Efficiently via Reasoning within Semantic Boundaries</span></li><li><span class="dpr-home-dashboard-paper-title" title="Laal: An Architecture for Causally-Grounded Generative Agent Simulation">Laal: An Architecture for Causally-Grounded Generative Agent Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="What Makes a Wrong Click? An Empirical Analysis of Decision Reliability and Failure Detection in GUI Agents">What Makes a Wrong Click? An Empirical Analysis of Decision Reliability and Failure Detection in GUI Agents</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Working Alone, Reaching Out: Unintended Communication Among Independently Operating LLM Agents">Working Alone, Reaching Out: Unintended Communication Among Independently Operating LLM Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Who Is Responsible When Personal Agents Buy Insurance? The Case for the Personal-Agent Broker">Who Is Responsible When Personal Agents Buy Insurance? The Case for the Personal-Agent Broker</span></li><li><span class="dpr-home-dashboard-paper-title" title="The evolution of econometric methods: AI-augmented topic modeling">The evolution of econometric methods: AI-augmented topic modeling</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span></div>
 </section>
 </div>
 
