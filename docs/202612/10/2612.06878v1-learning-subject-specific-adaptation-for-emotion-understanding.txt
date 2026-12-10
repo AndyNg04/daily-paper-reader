@@ -1,0 +1,2867 @@
+Learning Subject-Specific Adaptation for Emotion Understanding
+Shao-Yu Chang1, Jingyi Xu1, Hieu Le2, Dimitris Samaras1
+1Stony Brook University, USA
+2UNC-Charlotte, USA
+Abstract
+People express emotions differently. Psychological stud-
+ies highlight systematic individual differences in facial ex-
+pression and affective dynamics, yet most existing emotion
+recognition models apply shared prediction rules across in-
+dividuals. Inspired by these findings, we propose a person-
+alization framework that learns subject-specific behavioral
+profiles conditioned on a small support set of unlabeled
+videos. A lightweight hypernetwork generates low-rank pa-
+rameters that define subject-specific transformations of the
+query facial-behavior representations, producing personal-
+ized corrections to a frozen population-level predictor. We
+further tailor calibration to different prediction spaces: for
+continuous affect, we adjust the local affective level while
+preserving temporal variations; for categorical emotion, we
+recalibrate the relative evidence among emotion classes.
+Experiments across multiple datasets and backbone models
+demonstrate improved emotion recognition and meaningful
+subject-specific adaption.
+1. Introduction
+People express emotions differently.
+The same emotion
+can be expressed through distinct facial behaviors: a per-
+son shows happiness through a broad smile while another
+through subtle changes in the eyes or mouth. Psychological
+studies have shown that individuals exhibit distinct facial
+expression patterns that remain stable over time [16, 57],
+and that people can adapt their interpretation of emotions
+based on the facial expressive patterns observed from dif-
+ferent individuals [40]. However, most emotion recognition
+models apply a shared population-level mapping across in-
+dividuals. Consequently, even a strong model may misinter-
+pret individual expressions that differ from common popu-
+lation patterns, as seen in Fig. 1. Effective emotion under-
+standing should therefore account for both general emotion
+patterns and individual differences.
+Personalization remains challenging because emotion la-
+bels are rarely available for a new individual in real-world
+settings. Earlier subject-specific methods [10, 56] typically
+relied on labeled target-person samples, while recent ap-
+Angry
+Population pattern
+...
+Target individual
+GT: Angry
+   Population predictor
+   (AVF-​MAE++)
+Pred: Disgust
+   
+    SCLA (ours)
+Pred: Angry
+ Population predictor logits
+SCLA logits
+Subject-​
+specific
+Correction
+Angry
+Angry
+Disgust
+Figure 1. Subject-Specific Adaptation. The target individual’s
+expression of anger more closely resembles population patterns of
+disgust, leading the population predictor to misclassify it as dis-
+gust. SCLA accounts for the individual’s characteristic facial be-
+havior and calibrates the population logits to correctly recognize
+anger. (Best viewed at 4× magnification.)
+proaches such as CLIP-AUTT [65] explore label-free test-
+time adaptation. However, these methods focus on indi-
+vidual test videos rather than capturing expressive tenden-
+cies across multiple observations. Ideally, personalization
+should summarize an individual’s characteristic facial be-
+havior from a small set of observations and transfer this in-
+formation to new queries from the same person.
+Achieving this requires learning a useful subject be-
+havior profile from only a few unlabeled support observa-
+tions. One straightforward approach would be to directly
+infer subject-specific embeddings from these observations.
+However, learning high-dimensional representations from
+such limited data is challenging.
+Meanwhile, existing
+population-level predictors [46, 50, 59, 65, 68] already learn
+useful representations across individuals. Rather than learn-
+ing a new representation for each individual, we leverage
+these existing representations and use support observations
+to infer compact subject-specific parameters that determine
+how query representations should be transformed.
+Inspired by prior work on modeling individual differ-
+ences in facial expression style [21, 24, 57], we introduce
+a support-conditioned low-rank personalization framework
+that calibrates a frozen population-level emotion predictor
+1
+arXiv:2612.06878v1  [cs.CV]  4 Dec 2026
+
+
+to a previously unseen individual using only a small un-
+labeled support set.
+Rather than fine-tuning the popula-
+tion model, our framework learns subject-specific correc-
+tions that account for individual differences in emotional
+expression. It has three components: a frozen Population
+Emotion Predictor (PEP), which provides general emotion
+predictions; a Behavioral Profile Encoder (BP-Encoder),
+which summarizes the individual’s affective behavior from
+unlabeled support videos; and a Support-Conditioned Low-
+Rank Adapter (SCLA), which calibrates population predic-
+tions based on the behavioral profile and current query rep-
+resentations.
+Specifically, the BP-Encoder uses a frozen
+vision-language model [2] to describe observable affective
+behavior in support clips and aggregates the resulting se-
+mantic embeddings into a behavioral profile. A lightweight
+hypernetwork maps this profile to subject-specific low-rank
+parameters, which interact with the current query’s facial-
+behavior representation to generate subject-specific cali-
+bration corrections. Unlike conventional low-rank adapta-
+tion [27], these parameters are inferred directly from unla-
+beled support observations and calibrate the frozen predic-
+tor’s outputs without modifying that predictor’s weights.
+We tailor this support-set conditioned calibration to the
+distinct structures of continuous affect estimation and cat-
+egorical emotion recognition. Psychology findings show
+that valence–arousal judgments [43] and discrete emotion
+categories are related but capture different aspects of fa-
+cial expression [5], motivating task-specific calibration. For
+continuous affect, we recalibrate the individual’s local af-
+fective reference while preserving the temporal variations
+predicted by the population model. For categorical emotion
+recognition, we instead apply a subject-specific residual to
+the population logits, adjusting the weights of the relative
+evidence among classes [17].
+Improvements over a population model do not necessar-
+ily demonstrate subject-specific adaptation [61]. Psychol-
+ogy studies [6, 18] distinguish differences in emotional be-
+havior across individuals (between-subject) from variations
+within the same individual over time (within-subject). Since
+our goal is to capture individual differences in emotional
+expression, we primarily evaluate between-subject perfor-
+mance (Sec. 4) 1. We also compare correct- versus wrong-
+subject support in ablations (Sec. 5) to assess whether im-
+provements specifically benefit from the target individual’s
+behavioral observations. Across diverse datasets and popu-
+lation predictors, our results demonstrate improved emotion
+recognition and meaningful subject-specific adaptation.
+In summary, our main contributions are:
+• We propose a support-conditioned low-rank framework
+that captures individual differences in facial expres-
+sion through subject-specific adaptations of a frozen
+population-level emotion predictor.
+1within-subject analysis provided in the supplement.
+• We develop psychology-inspired calibration mechanisms
+for continuous affect and categorical emotion, preserving
+temporal variations while adjusting affective levels and
+relative class evidence, respectively.
+• We evaluate subject-specific calibration through between-
+subject performance and correct- versus wrong-subject
+support comparisons, with additional within-subject anal-
+ysis provided in the supplementary.
+2. Related Work
+Facial Emotion Recognition.
+Facial emotion recognition
+(FER) predicts affective states through categorical emotion
+labels [19] or continuous dimensions such as valence and
+arousal [35, 43]. While early approaches focused on static
+images [4, 33, 34, 52], recent methods increasingly model
+dynamic facial expressions [9, 46, 55, 58]. M3DFEL [55]
+captures short- and long-term facial dynamics, while Emoti-
+EffNet [46] combines frame-level features with temporal
+modeling. CLIP-based approaches [9, 23, 44, 68, 70] in-
+clude language semantics, while multimodal methods in-
+tegrate facial, acoustic, and linguistic information through
+audio-visual representation learning [50, 59] and vision lan-
+guage models [13, 30, 60]. These methods primarily learn
+population-level emotion representations. In contrast, we
+focus on calibrating existing predictors to individual affec-
+tive behavior, accounting for the distinct prediction struc-
+tures of continuous and categorical emotion.
+Personalized Emotion Understanding.
+Individual dif-
+ferences in emotional expression are well established in fa-
+cial affect analysis. Studies show that people exhibit sys-
+tematic and temporally stable differences in facial behav-
+ior [16], and early work on dynamic 3-D expressions [57]
+explicitly separated an individual’s expression style from
+shared expression dynamics. Further research highlights in-
+dividual differences in emotion perception [37] and distin-
+guishes individuals’ typical affective levels from their tem-
+poral variations [6, 18, 28, 38, 48]. These findings motivate
+subject-specific emotion modeling and separate evaluation
+of between- and within-subject performance.
+Early work [10, 11, 42] relied on labeled target
+data. Later work reduced this dependency through source
+reweighting [14], unsupervised domain adaptation [56], and
+source-free personalized feature translation [47].
+CLIP-
+AUTT [65] performs label-free test-time personalization
+through Action Unit prompting. Unlike these approaches,
+SCLA extracts a reusable behavioral profile from unlabeled
+support observations and uses it to calibrate separate queries
+without subject-specific optimization at inference.
+Support-Conditioned Adaptation.
+Few-shot and meta-
+learning methods [22, 49, 54] adapt predictions using lim-
+ited, typically labeled, examples. Recent personalization
+studies extend this idea to behavioral observations, includ-
+ing personalized gaze scanpath prediction [12, 61] and im-
+2
+
+
+Behavioral Profile Encoder (BP-​Encoder)
+Hypernetwork
+Subject 
+correction
+Support-​Conditioned  Low-​Rank Adapter (SCLA)
+Prompt: Analyze the 
+person's emotional state 
+and observable affective 
+behavior in this video.
+The person displays a mildly 
+positive yet somewhat 
+uncertain affect, with a subtle 
+closed-​mouth smile, slightly 
+furrowed brows, and a 
+sideways gaze suggesting a mix 
+of amusement and skepticism.
+The person appears 
+surprised or confused, with 
+raised eyebrows, widened
+eyes looking sideways, and a 
+partially open mouth 
+suggesting an animated 
+reaction of disbelief or 
+...
+Pooling
+Behavior 
+profile
+Population 
+Emotion Predictor
+VA
+EXPR
+Population-​level 
+emotion predictions
+Preserve 
+categorical logits
+Pooling
+Population Emotion Predictor (PEP)
+...
+Support set
+...
+Query sequence
+Subject affect anchor
+Anchor
+Recalibration
+VA only
+Query adaptation
+...
+Subject categorical residual
+Class centering
+Subject logits
+Softmax
+Pooling
+Pooling
+AU
+Extractor
+... 
+Figure 2. Overview of SCLA. The frozen Population Emotion Predictor (PEP) provides general emotion predictions, while the Behavioral
+Profile Encoder (BP-Encoder) extracts a subject-specific behavioral profile from unlabeled support observations. A hypernetwork generates
+subject-specific low-rank parameters, which interact with AU-based query representations to produce subject-specific corrections. For
+continuous affect estimation, SCLA recalibrates the affective anchor while preserving temporal variations predicted by PEP. For categorical
+emotion recognition, SCLA adjusts the relative evidence among classes through a subject-specific logit residual.
+age description [62]. Parameter-efficient approaches [25–
+27] further enable adaptation through generated or low-
+rank parameters.
+Building on these ideas, SCLA infers
+subject-specific low-rank corrections from unlabeled be-
+havioral support to calibrate frozen population predictions,
+with distinct calibration mechanisms for continuous affect
+and categorical emotion recognition.
+3. Method
+We propose a low-rank personalization framework that cali-
+brates an existing population predictor to an unseen individ-
+ual conditioned on a small support set of unlabeled behav-
+ioral observations. As shown in Fig. 2, our framework con-
+sists of three components: (1) a Population Emotion Pre-
+dictor (PEP), which provides population-level emotion pre-
+dictions; (2) a Behavioral Profile Encoder (BP-Encoder),
+which summarizes the target individual’s affective be-
+havior from unlabeled observations; and (3) a Support-
+Conditioned Low-Rank Adapter (SCLA), which generates
+subject-specific corrections based on the behavioral profile
+and query facial representations. We use the same adapta-
+tion architecture for continuous affect estimation (VA) and
+categorical expression recognition (EXPR), but tailor the
+calibration to their different prediction spaces.
+For VA,
+SCLA recalibrates the local affective level while preserving
+temporal variations predicted by PEP; for EXPR, it adjusts
+the relative evidence among emotion classes.
+Our key design principle is to decouple population-
+level emotion recognition from subject-specific calibration.
+Rather than fine-tuning the population predictor for each in-
+dividual, we keep PEP frozen and infer compact low-rank
+parameters from the support observations to calibrate its
+predictions. This design enables SCLA to serve as a plug-
+in module for different pretrained or task-adapted emotion
+predictors without modifying their parameters.
+3.1. Problem Formulation
+Let fθ denote a pretrained or task-adapted population pre-
+dictor. Given a query sequence xQ, the predictor produces
+oQ = fθ(xQ),
+(1)
+where oQ is the query-only population-level prediction.
+For an unseen subject s, we assume a small unlabeled
+support set Ss = {xS
+i }K
+i=1, where xS
+i denotes the i-th be-
+havioral observation and K is the support set size. Given the
+support set and a query sequence xQ from the same individ-
+ual, our objective is to obtain the personalized prediction
+oP
+s = F(xQ, Ss),
+(2)
+where F calibrates the population prediction using the tar-
+get subject’s behavioral information. Rather than training
+a separate predictor for each subject, we infer lightweight
+personalization parameters from the support observations to
+generate subject-specific corrections.
+3.2. Population Emotion Predictor
+The Population Emotion Predictor (PEP) is instantiated by a
+pretrained or task-adapted emotion recognition model, de-
+noted by fθ. Its parameters remain frozen during person-
+alization, allowing SCLA to calibrate predictions without
+changing the population model. To account for local facial
+dynamics, we divide each query sequence into contiguous
+3
+
+
+temporal blocks b and compute block-level averages of tem-
+porally resolved representations. This allows SCLA to ap-
+ply locally varying corrections while retaining the original
+temporal predictions from PEP.
+Population affective anchor.
+For continuous affect, the
+frozen PEP produces a temporally resolved affective tra-
+jectory ˆyQ
+t
+= [ˆvt, ˆat]⊤, where ˆvt and ˆat denote predicted
+valence and arousal.2 We divide each query sequence into
+contiguous temporal blocks b and define the local affective
+anchor as
+¯yQ
+b = 1
+|b|
+X
+t∈b
+ˆyQ
+t ,
+(3)
+and the temporal deviation relative to this anchor is then
+dQ
+t = ˆyQ
+t −¯yQ
+b .
+(4)
+Motivated by psychological research [28, 38] distinguish-
+ing typical affective levels from temporal dynamics, we
+separate local affective levels from within-block variations.
+SCLA then calibrates the local anchor while preserving the
+temporal deviations predicted by PEP.
+Population categorical evidence.
+For categorical emo-
+tion, the frozen PEP produces categorical logits ℓQ
+t
+∈
+RC, where C denotes the number of emotion categories.
+The corresponding class distribution is obtained as pQ
+t
+=
+softmax(ℓQ
+t ). Unlike continuous affect predictions, cate-
+gorical logits represent relative evidence among competing
+emotion classes. We therefore apply a subject residual to
+calibrate the relative evidence among emotion classes.
+3.3. Behavioral Profile Encoder
+The Behavioral Profile Encoder (BP-Encoder) summarizes
+the target individual’s characteristic affective behavior from
+unlabeled support observations. For each support set xS
+i
+from individual s, a frozen vision-language model gVLM
+generates a description of observable affective behavior,
+which is then encoded by a frozen text encoder gtext:
+ei = gtext
+ gVLM(xS
+i )
+
+,
+(5)
+where ei denotes the semantic embedding of the i-th sup-
+port set. The prompts focus on observable behavior without
+providing ground-truth labels 3.
+We aggregate the support embeddings into a behav-
+ioral profile by L2-normalizing each embedding, averaging
+across the support set, and normalizing again:
+zs = L2Norm
+ 
+1
+K
+K
+X
+i=1
+L2Norm(ei)
+!
+,
+(6)
+where L2Norm(x) = x/∥x∥2. The resulting behavioral
+profile zs summarizes information shared across the support
+sets and can be reused for queries from the same individual.
+2The same formulation applies to VAD and PAD by extending the af-
+fective vector to three dimensions.
+3Additional prompt details are provided in the supplementary.
+3.4. Support-Conditioned Low-Rank Adapter
+SCLA combines the subject’s behavioral profile zs from
+Eq. 6 with the facial behavior observed in the current query
+to generate subject-specific corrections. The correction is
+shared across both continuous affect and categorical emo-
+tion, while its application depends on the prediction space.
+3.4.1. Query Adaptation Representation
+We use a separate frozen facial-behavior adaptation encoder
+gA to extract Facial Action Unit (AU) [20] representations:
+hA
+t
+= gA(xAU
+t
+), where xAU
+t
+denotes the AU features at
+temporal unit t of the query sequence xQ. The encoder cap-
+tures temporal changes in facial behavior [63], while block-
+level averaging, ¯hA
+b =
+1
+|b|
+P
+t∈b hA
+t , provides a stable lo-
+cal representation. Unlike PEP, which predicts emotion di-
+rectly, gA provides a shared facial-behavior representation
+for personalization across different population predictors.
+For continuous affect estimation, the adaptation branch
+additionally uses a lightweight prediction head qA to esti-
+mate a reference affective level denoted by ˆyA
+t = qA(hA
+t ).
+Thus, it’s block-level pooling is
+¯yA
+b = 1
+|b|
+X
+t∈b
+ˆyA
+t .
+(7)
+This reference is used only to construct the personalized
+affective anchor; the final temporal predictions remain de-
+rived from the frozen PEP.
+3.4.2. Support-Conditioned Parameter Generation
+A lightweight hypernetwork [25] maps the behavioral pro-
+file zs to subject-specific coefficients as ∈Rr and bias
+bs ∈RD through (as, bs) = Hϕ(zs), where r is the adap-
+tation rank and D is the output dimension. These param-
+eters interact with the current block-level query AU repre-
+sentation ¯hA
+b to generate the correction:
+δs,b = bs + ∆Ws¯hA
+b ,
+(8)
+where ∆Ws = U diag(as)V ⊤. Here, U and V are learned
+low-rank factors shared across subjects within each task.
+We use rank r = 2.
+The profile-dependent coefficients
+as determine how these shared directions are combined for
+subject s, while the bias bs provides subject calibration.
+Unlike conventional low-rank adaptation [27], these cor-
+rections calibrate the frozen population predictor’s outputs
+without modifying its weights.
+3.4.3. Task-Specific Personalization
+Subject Affective Anchor.
+For continuous affect estima-
+tion, we use the correction δs,b to recalibrate the local af-
+fective anchor introduced in Sec. 3.2. Using the block-level
+adaptation reference defined in Eq. 7, the subject affective
+anchor is
+ˆµs,b = ¯yA
+b + δs,b.
+(9)
+4
+
+
+We recalibrate the PEP prediction by replacing its local
+affective level from Eq. 3 with the subject anchor:
+ˆyP
+s,t = ˆyQ
+t + η
+
+ˆµs,b −¯yQ
+b
+
+,
+t ∈b,
+(10)
+where η controls personalization strength. When η = 0, the
+prediction remains unchanged from PEP. When η = 1, the
+subject anchor fully replaces the population anchor while
+retaining the temporal deviations from Eq 4, denoted as
+ˆyP
+s,t = ˆµs,b + dQ
+t .
+We train the subject anchor with SmoothL1 regression
+and concordance correlation losses against the ground-truth
+block-level affective anchor:
+Laff = SmoothL1(ˆµs,b, µGT
+s,b )
++ λCCC(1 −CCCavg) + λRRadapter.
+(11)
+Here, CCCavg denotes concordance correlation averaged
+over affective dimensions, and Radapter regularizes the
+low-rank and bias components. We set λCCC = 0.5.
+Subject Categorical Residual.
+For categorical emotion
+recognition, we instead use δs,b as a residual over the pop-
+ulation logits.
+Since adding the same scalar to all class
+logits does not change the softmax distribution, we first re-
+move the class-independent component: C (δs,b) = δs,b −
+1
+C 11⊤δs,b. The subject logits are then
+ℓP
+s,t = ℓQ
+t + αC(δs,b),
+t ∈b,
+(12)
+where α controls personalization strength.
+The subject-
+specific class probabilities pP
+s,t are obtained by softmax.
+We optimize categorical personalization at both the
+individual-query and episode-distribution levels using
+cross-entropy and Jensen–Shannon divergence [31]:
+Lexpr = LCE + λJSLJS + λRRadapter,
+(13)
+where LCE supervises individual query predictions, and
+LJS
+= DJS(πs, ¯ps) measures the divergence between
+the empirical and predicted episode-level emotion distribu-
+tions, defined as πs,c =
+1
+Ns
+PNs
+i=1 1[yi = c] and ¯ps,c =
+1
+Ns
+PNs
+i=1 pP
+i,c, respectively.
+Here, Ns is the number of
+query observations in an episode, yi is the ground-truth
+emotion label, pP
+i,c is the subject-specific probability for
+class c, and 1[·] denotes the indicator function.
+The JS
+term encourages alignment with the subject’s overall emo-
+tion distribution.
+4. Experiments
+4.1. Dataset Setting
+We evaluate on 5 datasets with diverse recording conditions
+and affect annotations. (1) Aff-Wild2 [29] contains in-the-
+wild facial videos annotated with continuous VA and 8 emo-
+tion categories. We exclude the Other category. (2) IEMO-
+CAP [7] consists of dyadic interactions from 10 actors,
+Dataset
+#Train/Test
+#Seen/Unseen
+Affect
+#Classes
+Aff-Wild2 [29]
+356 / 76
+340 / 71
+VA
+8
+IEMOCAP [7]
+8,214 / 1,818
+8 / 2
+VAD
+10
+CREMA-D [8]
+5,974 / 1,463
+73 / 18
+×
+6
+AVCAffe [45]
+770 / 180
+86 / 20
+VA
+×
+Werewolf-XL [67]
+11,638 / 2,868
+103 / 26
+VAD (PAD)
+18
+Table 1. Dataset statistics. #Train/Test denotes the number of
+training and held-out prediction videos; #Seen/Unseen denotes the
+number of training and held-out subjects; Affect indicates the af-
+fect dimensions; #Classes denotes the number of categorical emo-
+tion classes. × indicates unavailable annotations.
+annotated with valence, arousal, and dominance (VAD)
+and categorical emotions.
+(3) CREMA-D [8] contains
+91 actors/actresses across 6 emotion categories. (4) AV-
+CAffe [45] captures remote collaborative interactions from
+106 participants, with ordinal VA ratings. (5) Werewolf-
+XL [67] contains spontaneous group interactions from 129
+subjects, annotated with pleasure, arousal, and dominance
+(PAD) and 18 emotion categories. We use subject-disjoint
+evaluation splits where identity information is available,
+with dataset-specific prediction units and label configura-
+tions. Detailed dataset statistics are summarized in Tab. 1.
+4.2. Experiment Setting
+Population Emotion Predictors.
+We evaluate 5 SOTA
+population emotion predictors from 3 architectural fami-
+lies. (1) CLIP-based methods include EmotionCLIP [68],
+which aligns verbal and nonverbal emotion representations
+through contrastive learning, and CLIP-AUTT [65], which
+leverages AU [20] prompts to capture fine-grained expres-
+sions. We evaluate both CLIP-AU, its population-level pre-
+dictor, and CLIP-AUTT, which performs test-time person-
+alization. We apply SCLA only to CLIP-AU to isolate the
+effect of our framework, while using CLIP-AUTT as an ex-
+isting personalization baseline. (2) AffectNet-based meth-
+ods include EmotiEffNet [46], an EfficientNet-based model
+pretrained on facial affect data. (3) Masked autoencoder
+(MAE)-based methods include HiCMAE [50], which
+combines hierarchical masked reconstruction and cross-
+modal contrastive learning, and AVF-MAE++ [59], which
+learns audio-visual affect representations through scalable
+masked modeling and cross-modal correlation learning.
+Implementation Details.
+We first adapt each population-
+level emotion predictor to the target dataset and freeze its
+parameters during personalization. For query adaptation,
+we extract AU [20] features from query videos using Open-
+Face v2 [3] and encode their temporal dynamics to ob-
+tain the query adaptation representations. For each indi-
+vidual, we generate behavioral descriptions from unlabeled
+support clips using Qwen3-VL-8B-Instruct [2] and encode
+them with frozen Qwen3-Embedding-0.6B [69], obtaining
+1,024-dimensional embeddings. We reduce the aggregated
+5
+
+
+Model
+Aff-Wild2
+IEMOCAP
+CREMA-D
+AVCAffe
+Werewolf-XL
+VA
+EXPR7
+VAD
+EXPR10
+EXPR4
+EXPR6
+EXPR4
+V
+A
+PAD
+CCC ↑
+PCC ↑
+Macro-F1 ↑
+UAR ↑
+WAR ↑
+CCC ↑
+PCC ↑
+UAR ↑
+WAR ↑
+UAR ↑
+WAR ↑
+UAR ↑
+WAR ↑
+UAR ↑
+WAR ↑
+WA-F1 ↑
+WA-F1 ↑
+CCC ↑
+PCC ↑
+CLIP-based
+EmotionCLIP [68]
+0.328
+0.366
+0.245
+0.262
+0.629
+0.315
+0.330
+0.176
+0.288
+0.454
+0.473
+0.508
+0.521
+0.628
+0.637
+0.336
+0.270
+0.344
+0.382
++ SCLA (ours)
+0.439
+0.473
+0.322
+0.335
+0.659
+0.355
+0.384
+0.187
+0.310
+0.474
+0.483
+0.641
+0.648
+0.749
+0.755
+0.366
+0.321
+0.391
+0.429
+CLIP-AU [65]
+0.401
+0.430
+0.356
+0.375
+0.630
+0.393
+0.419
+0.182
+0.314
+0.459
+0.498
+0.551
+0.562
+0.669
+0.677
+0.205
+0.281
+0.364
+0.389
+CLIP-AUTT
+0.356
+0.369
+0.389
+0.391
+0.679
+0.378
+0.407
+0.183
+0.315
+0.459
+0.498
+0.550
+0.562
+0.668
+0.675
+0.218
+0.274
+0.362
+0.386
++ SCLA (ours)
+0.481
+0.510
+0.392
+0.410
+0.710
+0.418
+0.463
+0.202
+0.337
+0.471
+0.515
+0.637
+0.644
+0.756
+0.762
+0.247
+0.364
+0.409
+0.445
+AffectNet-based
+EmotiEffNet [46]
+0.447
+0.520
+0.286
+0.315
+0.697
+0.403
+0.454
+0.202
+0.318
+0.500
+0.513
+0.650
+0.660
+0.750
+0.759
+0.403
+0.408
+0.278
+0.303
++ SCLA (ours)
+0.482
+0.543
+0.319
+0.341
+0.655
+0.414
+0.471
+0.201
+0.326
+0.505
+0.529
+0.710
+0.718
+0.790
+0.797
+0.412
+0.415
+0.363
+0.392
+MAE-based
+HiCMAE [50]
+0.360
+0.373
+0.234
+0.255
+0.592
+0.595
+0.633
+0.322
+0.520
+0.690
+0.694
+0.824
+0.829
+0.904
+0.908
+0.362
+0.311
+0.441
+0.480
++ SCLA (ours)
+0.443
+0.463
+0.347
+0.339
+0.652
+0.596
+0.635
+0.324
+0.521
+0.688
+0.693
+0.832
+0.836
+0.911
+0.914
+0.323
+0.329
+0.454
+0.496
+AVF-MAE++ [59]
+0.380
+0.407
+0.245
+0.270
+0.587
+0.568
+0.621
+0.218
+0.357
+0.646
+0.638
+0.823
+0.827
+0.917
+0.919
+0.192
+0.383
+0.471
+0.574
++ SCLA (ours)
+0.473
+0.493
+0.342
+0.349
+0.639
+0.570
+0.624
+0.237
+0.412
+0.626
+0.625
+0.831
+0.834
+0.922
+0.923
+0.290
+0.361
+0.482
+0.569
+Table 2. General prediction performance. Our method is denoted by + SCLA (ours). Blue rows highlight our method. Bold scores
+indicate improvements over the corresponding population-level predictor. ↑indicates that higher values are better.
+Family
+Model
+Aff-Wild2
+IEMOCAP
+CREMA-D
+AVCAffe
+Werewolf-XL
+VA
+EXPR7
+VAD
+EXPR10
+EXPR4
+EXPR6
+EXPR4
+V
+A
+PAD
+B-PCC ↑
+B-JSD ↓
+B-PCC ↑
+B-JSD ↓
+B-JSD ↓
+B-JSD ↓
+B-JSD ↓
+B-JSD ↓
+B-JSD ↓
+B-PCC ↑
+CLIP-based
+EmotionCLIP
+0.381
+0.285
+0.216
+0.081
+0.045
+0.151
+0.108
+0.235
+0.364
+0.444
++ SCLA (ours)
+0.623
+0.196
+0.223
+0.051
+0.037
+0.068
+0.036
+0.194
+0.286
+0.518
+CLIP-AU
+0.428
+0.183
+0.501
+0.086
+0.071
+0.173
+0.123
+0.424
+0.350
+0.457
+CLIP-AUTT
+0.387
+0.176
+0.372
+0.080
+0.067
+0.174
+0.123
+0.472
+0.500
+0.448
++ SCLA (ours)
+0.633
+0.149
+0.562
+0.040
+0.050
+0.075
+0.040
+0.293
+0.259
+0.568
+AffectNet-based
+EmotiEffNet
+0.597
+0.357
+0.132
+0.083
+0.048
+0.106
+0.075
+0.195
+0.315
+0.298
++ SCLA (ours)
+0.688
+0.235
+0.216
+0.062
+0.032
+0.059
+0.036
+0.175
+0.269
+0.510
+MAE-based
+HiCMAE
+0.428
+0.198
+0.428
+0.021
+0.010
+0.040
+0.023
+0.208
+0.494
+0.554
++ SCLA (ours)
+0.655
+0.176
+0.437
+0.019
+0.009
+0.035
+0.017
+0.207
+0.496
+0.627
+AVF-MAE++
+0.375
+0.214
+0.248
+0.059
+0.019
+0.040
+0.017
+0.199
+0.208
+0.675
++ SCLA (ours)
+0.594
+0.181
+0.277
+0.018
+0.014
+0.037
+0.015
+0.165
+0.180
+0.676
+Table 3. Between-Subject Calibration. Our method is denoted by + SCLA (ours). Blue highlighting indicates our method, excluding
+the model-family column. Continuous affect is evaluated using between-subject PCC (B-PCC, ↑), while categorical emotion and ordinal
+affect are evaluated using between-subject Jensen–Shannon divergence (B-JSD, ↓). Bold indicates improvements over the corresponding
+population predictor; complete within-person results are provided in the supplementary.
+support representation to 16 dimensions using PCA fitted
+on the training data. The support-conditioned adapter pre-
+dicts an additive bias and a rank-2 correction matrix. We
+initialize the adapter from a separately trained AU-based
+personalization model and optimize it using AdamW with
+a learning rate of 10−4. All population-level predictors and
+feature encoders remain frozen during adapter training.
+Inference.
+For each unseen individual, we independently
+sample five support sets, each containing K = 16 unlabeled
+clips, to account for support-set variability. Support clips
+are selected to avoid overlap with the corresponding query
+segments. The aggregated support embedding conditions
+the low-rank adapter to generate person-specific corrections
+to the frozen population predictor’s outputs. These correc-
+tions are shared across frames within each query block or
+applied to individual clips, depending on the dataset. We
+report results aggregated across the five support sets. All
+model parameters remain fixed during inference.
+4.3. Evaluation Metrics
+We evaluate our framework in two complementary ways:
+General Prediction Performance.
+For continuous affect,
+we report Concordance Correlation Coefficient (CCC) [32]
+and Pearson Correlation Coefficient (PCC). For categorical
+emotion recognition, we report macro-averaged F1 (Macro-
+F1), Unweighted Average Recall (UAR), and Weighted Av-
+erage Recall (WAR). For AVCAffe [45], we follow prior
+works [50, 59] and report weighted F1 (WA-F1).
+Between-Subject Analysis.
+Following psychological re-
+search on between-subject affective variation [6, 18], we fo-
+6
+
+
+cus on evaluating how well personalization captures differ-
+ences across individuals. For continuous affect, we report
+between-subject PCC (B-PCC), measuring the correlation
+of individual mean affective levels. For categorical emotion,
+including ordinal affect, we report between-subject Jensen–
+Shannon divergence (B-JSD) [31], measuring the alignment
+between predicted and ground-truth individual emotion dis-
+tributions. Complementary within-subject metrics and de-
+tailed formulations are provided in the supplementary.
+4.4. Main Results
+We evaluate our model across 5 datasets and 5 population
+emotion predictors, with results summarized in Tabs. 2 and
+3. We denote continuous affect estimation by its dimensions
+(e.g., VA for valence–arousal and VAD for valence–arousal-
+dominance), and categorical emotion recognition by EXPR
+followed by the number of emotion classes (e.g., EXPR7).
+Werewolf-XL uses pleasure instead of valence (PAD), while
+AVCAffe evaluates valence (V) and arousal (A) as separate
+ordinal classification tasks.
+General Prediction Performance.
+As shown in Tab. 2,
+SCLA generally improves prediction performance across
+diverse datasets, affective tasks, and population predic-
+tors.
+For example, SCLA improves AVF-MAE++ from
+0.380 to 0.473 in VA CCC and from 0.245 to 0.342 in
+EXPR7 Macro-F1 on Aff-Wild2, demonstrating its effec-
+tiveness for both continuous and categorical emotion pre-
+diction. The improvements also extend to other datasets;
+SCLA increases EmotionCLIP’s UAR from 0.508 to 0.641
+on CREMA-D EXPR6. These results show that subject-
+specific adaptation can enhance existing population predic-
+tors without modifying their parameters.
+Between-Subject Analysis.
+Tab. 3 examines whether the
+improvements reflect better modeling of individual differ-
+ences in emotional behavior. SCLA consistently improves
+between-subject performance for continuous affect and cat-
+egorical emotion, as reflected by higher B-PCC and lower
+B-JSD, respectively.
+Notably, SCLA also outperforms
+the existing personalization method CLIP-AUTT, achiev-
+ing average relative improvements of 39.5%, 42.1%, 62.2%,
+43.1%, and 26.8% in between-subject performance on each
+dataset, respectively. These results demonstrate that SCLA
+improves subject-specific calibration across diverse datasets
+and population predictors. Additional within-subject evalu-
+ations are provided in the supplementary.
+5. Analysis
+We conduct ablation studies to investigate the effective-
+ness of SCLA’s task-specific calibration mechanisms and
+the contribution of subject-specific behavioral information.
+Specifically, we examine (1) the subject affective anchor
+for continuous affect estimation, (2) the subject categori-
+cal residual for emotion recognition, and (3) the influence
+Predictor
+Ablation Method
+PCC ↑
+B-PCC ↑
+C–W ↑
+CLIP-AU [65]
+PEP
+43.12
+42.79
+0.00
+PEP-anchor
+45.50
+50.61
+4.09
+Query-adaptation-only
+46.08
+49.74
+0.00
+SCLA (ours)
+49.70
+58.23
+3.62
+EmotiEffNet [46]
+PEP
+52.09
+59.65
+0.00
+PEP-anchor
+52.53
+64.73
+3.82
+Query-adaptation-only
+52.57
+60.59
+0.00
+SCLA (ours)
+54.32
+65.64
+2.50
+AVF-MAE++ [59]
+PEP
+40.79
+37.50
+0.00
+PEP-anchor
+41.95
+41.47
+2.54
+Query-adaptation-only
+43.32
+43.40
+0.00
+SCLA (ours)
+45.42
+48.17
+5.87
+Table 4.
+Effect of Subject Affective Anchor on Aff-Wild2
+VA [29].
+Blue rows highlight SCLA (ours).
+B-PCC denotes
+between-subject Pearson correlation. C–W denotes the PCC dif-
+ference between correct- and wrong-subject support, in percentage
+points. Best result in bold for each predictor and metric.
+of personalization strength on prediction performance. To
+assess whether improvements arise from genuine subject-
+specific adaptation, we compare performance using correct-
+person (C) and wrong-person (W) support, drawn from the
+target and another individual, respectively. We denote the
+performance difference as C–W, measured using PCC for
+VA and Macro-F1 for EXPR7, and report it in percentage
+points. Larger positive C–W values indicate greater bene-
+fits from the correct individual’s support.
+We conduct experiments on Aff-Wild2 [29] VA and
+EXPR7 using K = 16 unlabeled support observations
+and frozen population predictors from three model families:
+CLIP-AU [65], EmotiEffNet [46], and AVF-MAE++ [59].
+Effect of Subject Affective Anchor.
+We examine the role
+of the affective reference in continuous affect personaliza-
+tion. We compare four variants: (1) PEP, the frozen popu-
+lation predictor without personalization; (2) PEP-anchor,
+which applies the support-conditioned correction to the
+population affective anchor instead of subject anchor; (3)
+Query-adaptation-only, which replaces the population af-
+fective anchor with the query adaptation reference with-
+out subject-specific correction; and (4) Subject affective
+anchor (ours), which combines the query adaptation ref-
+erence with the support-conditioned correction to obtain a
+subject-specific affective anchor.
+As shown in Tab. 4, our method achieves the highest
+overall and between-subject PCC across all three predictors,
+demonstrating the effectiveness of combining the query
+adaptation reference with subject-specific correction. Al-
+though PEP-anchor achieves slightly higher C–W for some
+predictors, our method provides stronger overall affective
+calibration while maintaining between-subject metrics.
+Effect of Subject Categorical Residual.
+We investigate
+the contributions of subject-specific behavioral information
+7
+
+
+Predictor
+Ablation Method
+Macro-F1 ↑
+B-JSD ↓
+C–W ↑
+CLIP-AU [65]
+PEP
+0.356
+0.127
+0.00
+Query-only
+0.332
+0.128
+0.00
+Subject bias
+0.377
+0.124
+7.82
+SCLA (ours)
+0.392
+0.123
+10.42
+EmotiEffNet [46]
+PEP
+0.286
+0.248
+0.00
+Query-only
+0.266
+0.172
+0.00
+Subject bias
+0.323
+0.164
+8.95
+SCLA (ours)
+0.319
+0.163
+9.14
+AVF-MAE++ [59]
+PEP
+0.245
+0.149
+0.00
+Query-only
+0.289
+0.133
+0.00
+Subject bias
+0.333
+0.128
+7.76
+SCLA (ours)
+0.342
+0.125
+8.91
+Table 5. Effect of Subject Categorical Residual on Aff-Wild2
+EXPR7 [29]. Blue rows highlight SCLA (ours). B-JSD denotes
+between-subject Jensen–Shannon divergence. C–W is the Macro-
+F1 difference between correct- and wrong-subject support, in %
+points. Best result in bold for each predictor and metric.
+and query adaptation to categorical personalization.
+We
+compare four variants: (1) PEP, the frozen population pre-
+dictor only; (2) Subject bias, which applies class-specific
+corrections using the subject’s behavioral profile without
+query adaptation; (3) Query-only, which applies correc-
+tions using query adaptation without the subject’s behav-
+ioral profile; and (4) Ours, which combines both sources
+through the subject categorical residual.
+As shown in Tab. 5, our method achieves the highest
+Macro-F1 for CLIP-AU and AVF-MAE++, while remain-
+ing competitive with Subject bias on EmotiEffNet. Com-
+pared with PEP and Query-only, the improvements high-
+light the importance of subject-specific behavioral informa-
+tion, while the gains over Subject bias demonstrate the ad-
+ditional benefit of query-dependent interactions. Most im-
+portantly, our method achieves the lowest B-JSD and high-
+est C–W across all three predictors, indicating improved
+between-subject distributional alignment and greater sensi-
+tivity to the correct subject’s support observations.
+Effect of Personalization Strength.
+We examine the in-
+fluence of personalization strength by varying η and α in
+Eq. 10 and Eq. 12, respectively, while keeping the trained
+checkpoints fixed. As shown in Fig. 3, moderate person-
+alization generally yields the best prediction performance
+across predictors.
+For VA, overall PCC typically peaks
+at intermediate strengths, while between-subject PCC in-
+creases substantially over the population baseline before
+slightly declining at higher strengths. For EXPR, Macro-F1
+generally improves with increasing personalization strength
+before saturating or declining, while between-subject JSD
+reaches its minimum around α = 0.5 for most predictors.
+These results demonstrate that subject-conditioned calibra-
+tion improves both prediction performance and between-
+subject alignment, while highlighting the importance of bal-
+(a) Continuous affect estimation.
+(b) Categorical emotion recognition.
+Figure 3. Effect of Personalization Strength on Aff-Wild2 [29].
+(a) Overall and between-person PCC as the VA calibration strength
+η varies. (b) Macro-F1 and between-person JSD as the EXPR
+calibration strength α varies.
+Moderate personalization gener-
+ally improves prediction performance and between-person align-
+ment, while stronger corrections may reduce accuracy. Each curve
+shows the mean across 3 seeds.
+ancing population predictions with subjec-specific correc-
+tions to avoid over-calibration.
+6. Conclusion and Discussion
+We introduced SCLA, a support-conditioned framework
+that personalizes population emotion predictors to unseen
+individuals using a small set of unlabeled observations.
+Through subject-specific low-rank corrections, SCLA im-
+proves both continuous affect estimation and categorical
+emotion recognition. Experiments across 5 datasets and 5
+population predictors demonstrate consistent improvements
+in prediction and between-subject alignment.
+Our findings highlight the importance of accounting for
+individual differences in emotion understanding, particu-
+larly in clinical settings where emotional distress may man-
+ifest through subtle, personalized facial behaviors. Future
+work will investigate SCLA on clinical interview videos to
+better distinguish characteristic expressions from meaning-
+ful emotional changes and support individualized affective
+assessment.
+7. LLM Usage Statement
+We used Claude (Anthropic) as a writing and coding assis-
+tant and ChatGPT (OpenAI) as a writing assistant. For the
+paper, they drafted parts of the text that the authors revised,
+edited the text for grammar, clarity and length, and helped
+with figure layouts. For the research, they helped write and
+debug the training, evaluation and analysis scripts.
+8
+
+
+References
+[1] H. Alrasheed, A. Alghihab, A. Pentland, and S. Al-
+ghowinem. Evaluating the capacity of large language models
+to interpret emotions in images. PLOS ONE, 20, 2025.
+[2] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, et al.
+Qwen3-VL technical report.
+arXiv
+preprint arXiv:2511.21631, 2025.
+[3] Tadas Baltruˇsaitis, Amir Zadeh, Yao Chong Lim, and Louis-
+Philippe Morency. Openface 2.0: Facial behavior analysis
+toolkit. In 2018 13th IEEE International Conference on Au-
+tomatic Face & Gesture Recognition (FG 2018), pages 59–
+66. IEEE, 2018.
+[4] Emad Barsoum, Cha Zhang, Cristian Canton-Ferrer, and
+Zhengyou Zhang. Training deep networks for facial expres-
+sion recognition with crowd-sourced label distribution. In
+Proceedings of the 18th ACM International Conference on
+Multimodal Interaction (ICMI), pages 279–283, 2016.
+[5] Jean-Yves Baudouin, Florenn Gallian, Jean-Michel Pinoit,
+and Fabrice Damon.
+Arousal, valence, and discrete cate-
+gories in facial emotion. Scientific Reports, 15:40268, 2025.
+[6] Annette Brose, Manuel C. Voelkle, Martin L¨ovd´en, Ulman
+Lindenberger, and Florian Schmiedek.
+Differences in the
+between-person and within-person structures of affect are a
+matter of degree. European Journal of Personality, 29(1):
+55–71, 2015.
+[7] Carlos
+Busso,
+Murtaza
+Bulut,
+Chi-Chun
+Lee,
+Abe
+Kazemzadeh, Emily Mower, Samuel Kim, Jeannette N.
+Chang, Sungbok Lee, and Shrikanth S. Narayanan. Iemo-
+cap: Interactive emotional dyadic motion capture database.
+Language Resources and Evaluation, 42(4):335–359, 2008.
+[8] Houwei Cao, David G. Cooper, Michael K. Keutmann,
+Ruben C. Gur, Ani Nenkova, and Ragini Verma. Crema-d:
+Crowd-sourced emotional multimodal actors dataset. IEEE
+Transactions on Affective Computing, 5(4):377–390, 2014.
+[9] Haodong Chen, Haojian Huang, Junhao Dong, Mingzhe
+Zheng, and Dian Shao.
+FineCLIPER: Multi-modal fine-
+grained CLIP for dynamic facial expression recognition with
+adapters.
+In Proceedings of the 32nd ACM International
+Conference on Multimedia, pages 2301–2310, 2024.
+[10] Jixu Chen, Xiaoming Liu, Peter Tu, and Amy Aragones.
+Person-specific expression recognition with transfer learn-
+ing. In Proceedings of the IEEE International Conference
+on Image Processing (ICIP), pages 2621–2624, 2012.
+[11] Jixu Chen, Xiaoming Liu, Peter Tu, and Amy Aragones.
+Learning person-specific models for facial expression and
+action unit recognition. Pattern Recognition Letters, 34(15):
+1964–1970, 2013.
+[12] Xianyu Chen, Ming Jiang, and Qi Zhao. Beyond average:
+Individualized visual scanpath prediction. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 25420–25431, 2024.
+[13] Zebang Cheng, Zhi-Qi Cheng, Jun-Yan He, Jingdong Sun,
+Kai Wang, Yuxiang Lin, Zheng Lian, Xiaojiang Peng, and
+Alexander G. Hauptmann.
+Emotion-llama:
+Multimodal
+emotion recognition and reasoning with instruction tun-
+ing. In Advances in Neural Information Processing Systems,
+2024.
+[14] Wen-Sheng Chu, Fernando De la Torre, and Jeffrey F. Cohn.
+Selective transfer machine for personalized facial action unit
+detection. In Proceedings of the IEEE Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 3515–
+3522, 2013.
+[15] Joon Son Chung, Arsha Nagrani, and Andrew Zisserman.
+VoxCeleb2: Deep speaker recognition. In Proceedings of
+INTERSPEECH, pages 1086–1090, 2018.
+[16] Jeffrey F. Cohn, Karen L. Schmidt, Ralph Gross, and Paul
+Ekman. Individual differences in facial expression: Stability
+over time, relation to self-reported emotion, and ability to
+inform person identification. In Proceedings of the 4th IEEE
+International Conference on Multimodal Interfaces (ICMI),
+pages 491–496, 2002.
+[17] Alan S. Cowen and Dacher Keltner. Self-report captures 27
+distinct categories of emotion bridged by continuous gradi-
+ents. Proceedings of the National Academy of Sciences, 114
+(38):E7900–E7909, 2017.
+[18] Patrick J. Curran and Daniel J. Bauer. The disaggregation
+of within-person and between-person effects in longitudinal
+models of change. Annual Review of Psychology, 62:583–
+619, 2011.
+[19] Paul Ekman. An argument for basic emotions. Cognition
+and Emotion, 6(3–4):169–200, 1992.
+[20] Paul Ekman and Wallace V. Friesen. Facial Action Coding
+System: A Technique for the Measurement of Facial Move-
+ment. Consulting Psychologists Press, Palo Alto, CA, 1978.
+[21] Yao Feng, Haiwen Feng, Michael J. Black, and Timo
+Bolkart. Learning an animatable detailed 3d face model from
+in-the-wild images. ACM Transactions on Graphics, 40(4):
+88:1–88:13, 2021.
+[22] Chelsea Finn, Pieter Abbeel, and Sergey Levine.
+Model-
+agnostic meta-learning for fast adaptation of deep networks.
+In Proceedings of the 34th International Conference on Ma-
+chine Learning, pages 1126–1135, 2017.
+[23] Niki Maria Foteinopoulou and Ioannis Patras. EmoCLIP: A
+vision-language method for zero-shot video facial expression
+recognition. In 2024 IEEE 18th International Conference on
+Automatic Face and Gesture Recognition (FG), 2024.
+[24] Yajie Gu, Nick Pears, and Hao Sun.
+Adversarial 3d face
+disentanglement of identity and expression. In IEEE Inter-
+national Conference on Automatic Face and Gesture Recog-
+nition (FG), 2023.
+[25] David Ha, Andrew M. Dai, and Quoc V. Le.
+Hypernet-
+works. In International Conference on Learning Represen-
+tations (ICLR), 2017.
+[26] Yiming Hao, Mutian Xu, Chongjie Ye, Jie Qin, Shunlin Lu,
+Yipeng Qin, and Xiaoguang Han. LoFA: Learning to pre-
+dict personalized prior for fast adaptation of visual genera-
+tive models. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+21986–21996, 2026.
+[27] Edward J. Hu, Yelong Shen, Phillip Wallis, Zeyuan Allen-
+Zhu, Yuanzhi Li, Shean Wang, Lu Wang, and Weizhu Chen.
+9
+
+
+LoRA: Low-rank adaptation of large language models. In In-
+ternational Conference on Learning Representations (ICLR),
+2022.
+[28] Tobias Koch, Miriam F. J¨ahne, Kenneth Koslowski, Peter
+Koval, Tanja Lischetzke, Daniel McNeish, and Jana Holt-
+mann. Improving the comparability of momentary affect as-
+sessments and accounting for item-specific effects in within-
+person affect dynamics.
+Communications Psychology, 4:
+121, 2026.
+[29] Dimitrios Kollias. Abaw: Valence-arousal estimation, ex-
+pression recognition, action unit detection and multi-task
+learning challenges. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition Work-
+shops, pages 2328–2336, 2022.
+[30] Zheng Lian, Haoyu Chen, Lan Chen, Haiyang Sun, Licai
+Sun, Yong Ren, Zebang Cheng, Bin Liu, Rui Liu, Xiao-
+jiang Peng, Jiangyan Yi, and Jianhua Tao.
+Affectgpt: A
+new dataset, model, and benchmark for emotion understand-
+ing with multimodal large language models. In Proceedings
+of the 42nd International Conference on Machine Learning,
+pages 36993–37014, 2025.
+[31] Jianhua Lin.
+Divergence measures based on the shannon
+entropy. IEEE Transactions on Information Theory, 37(1):
+145–151, 1991.
+[32] Lawrence I-Kuei Lin.
+A concordance correlation coeffi-
+cient to evaluate reproducibility. Biometrics, 45(1):255–268,
+1989.
+[33] Ping Liu, Shizhong Han, Zibo Meng, and Yan Tong. Facial
+expression recognition via a boosted deep belief network.
+In Proceedings of the IEEE Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 1805–1812, 2014.
+[34] Ali Mollahosseini, David Chan, and Mohammad H. Mahoor.
+Going deeper in facial expression recognition using deep
+neural networks. In IEEE Winter Conference on Applica-
+tions of Computer Vision (WACV), pages 1–10, 2016.
+[35] Ali Mollahosseini, Behzad Hasani, and Mohammad H. Ma-
+hoor. AffectNet: A database for facial expression, valence,
+and arousal computing in the wild. IEEE Transactions on
+Affective Computing, 10(1):18–31, 2019.
+[36] Ali Mollahosseini, Behzad Hasani, and Mohammad H. Ma-
+hoor. Affectnet: A database for facial expression, valence,
+and arousal computing in the wild. IEEE Transactions on
+Affective Computing, 10(1):18–31, 2019.
+[37] Thomas Murray, Nicola Binetti, Raghav Venkataramaiyer,
+Vinay Namboodiri, Darren Cosker, Essi Viding, and Isabelle
+Mareschal. Expression perceptive fields explain individual
+differences in the recognition of facial emotions. Communi-
+cations Psychology, 2:62, 2024.
+[38] Anthony D. Ong, Lijuan Wang, Yuan Fang, Guangjian
+Zhang, Raquael J. Joiner, Kenneth T. Wilcox, and C. S.
+Bergeman. Affect dynamics and depressive symptomatol-
+ogy: Revisiting the inertia–instability paradox. Emotion, 25
+(4):1060–1064, 2025.
+[39] Xiaojiang Peng, Jingyi Chen, Zebang Cheng, Bao Peng,
+Fengyi Wu, Yifei Dong, Shuyuan Tu, Qiyu Hu, Huiting
+Huang, Yuxiang Lin, et al. Emotion-LLaMAv2 and MMEV-
+erse: A new framework and benchmark for multimodal emo-
+tion understanding. arXiv preprint arXiv:2601.16449, 2026.
+[40] Rista C. Plate, Adrienne Wood, Kristina Woodard, and
+Seth D. Pollak.
+Probabilistic learning of emotion cate-
+gories. Journal of Experimental Psychology: General, 148
+(10):1814–1827, 2019.
+[41] Alec Radford, Jong Wook Kim, Chris Hallacy, Aditya
+Ramesh, Gabriel Goh, Sandhini Agarwal, Girish Sastry,
+Amanda Askell, Pamela Mishkin, Jack Clark, Gretchen
+Krueger, and Ilya Sutskever.
+Learning transferable visual
+models from natural language supervision. In Proceedings
+of the 38th International Conference on Machine Learning,
+pages 8748–8763. PMLR, 2021.
+[42] Martina Rescigno, Matteo Spezialetti, and Silvia Rossi. Per-
+sonalized models for facial emotion recognition through
+transfer learning. Multimedia Tools and Applications, 79:
+35811–35828, 2020.
+[43] James A. Russell. A circumplex model of affect. Journal of
+Personality and Social Psychology, 39(6):1161–1178, 1980.
+[44] Ibtissam Saadi, Abdenour Hadid, Douglas W. Cunningham,
+Abdelmalik Taleb-Ahmed, and Yassin El Hillali. PE-CLIP:
+A parameter-efficient fine-tuning of vision-language models
+for dynamic facial expression recognition. ACM Transac-
+tions on Multimedia Computing, Communications, and Ap-
+plications, 22(7):1–24, 2026.
+[45] Pritam Sarkar, Aaron Posen, and Ali Etemad. Avcaffe: A
+large scale audio-visual dataset of cognitive load and affect
+for remote work. In Proceedings of the AAAI Conference on
+Artificial Intelligence, pages 76–85, 2023.
+[46] Andrey V. Savchenko and Anna P. Sidorova. EmotiEffNet
+and temporal convolutional networks in video-based facial
+expression recognition and action unit detection.
+In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition Workshops (CVPRW), pages 4849–
+4859, 2024.
+[47] Masoumeh Sharafi, Soufiane Belharbi, Muhammad Zeeshan,
+Houssem Salem, Ali Etemad, Alessandro Lameiras Koerich,
+Marco Pedersoli, Simon L. Bacon, and Eric Granger. Per-
+sonalized feature translation for expression recognition: An
+efficient source-free domain adaptation method.
+In Inter-
+national Conference on Learning Representations (ICLR),
+2026.
+[48] Ian Shryock, David M. Condon, and Sara J. Weston. The
+stability of intraindividual means and standard deviations of
+affect. 2025.
+[49] Jake Snell, Kevin Swersky, and Richard S. Zemel. Prototyp-
+ical networks for few-shot learning. In Advances in Neural
+Information Processing Systems, pages 4077–4087, 2017.
+[50] Licai Sun, Zheng Lian, Bin Liu, and Jianhua Tao.
+HiC-
+MAE: Hierarchical contrastive masked autoencoder for self-
+supervised audio-visual emotion recognition.
+Information
+Fusion, 108:102382, 2024.
+[51] Mingxing Tan and Quoc Le. Efficientnet: Rethinking model
+scaling for convolutional neural networks. In Proceedings
+of the 36th International Conference on Machine Learning,
+pages 6105–6114. PMLR, 2019.
+[52] Yichuan Tang. Deep learning using linear support vector ma-
+chines. arXiv preprint arXiv:1306.0239, 2013.
+10
+
+
+[53] Laurens van der Maaten and Geoffrey Hinton. Visualizing
+data using t-sne. Journal of Machine Learning Research, 9:
+2579–2605, 2008.
+[54] Oriol Vinyals, Charles Blundell, Timothy Lillicrap, Koray
+Kavukcuoglu, and Daan Wierstra. Matching networks for
+one shot learning. In Advances in Neural Information Pro-
+cessing Systems, 2016.
+[55] Hanyang Wang, Bo Li, Shuang Wu, Siyuan Shen, Feng Liu,
+Shouhong Ding, and Aimin Zhou. Rethinking the learning
+paradigm for dynamic facial expression recognition. In Pro-
+ceedings of the IEEE/CVF Conference on Computer Vision
+and Pattern Recognition (CVPR), pages 17958–17968, 2023.
+[56] Shangfei Wang, Yanan Chang, Qiong Li, Can Wang, Guom-
+ing Li, and Meng Mao. Pose-robust personalized facial ex-
+pression recognition through unsupervised multi-source do-
+main adaptation. Pattern Recognition, 150:110311, 2024.
+[57] Yang Wang, Xiaolei Huang, Chan-Su Lee, Song Zhang,
+Zhiguo Li, Dimitris Samaras, Dimitris Metaxas, Ahmed El-
+gammal, and Peisen Huang.
+High resolution acquisition,
+learning and transfer of dynamic 3-d facial expressions.
+Computer Graphics Forum, 23(3):677–686, 2004.
+[58] Yan Wang, Yixuan Sun, Yiwen Huang, Zhongying Liu,
+Shuyong Gao, Wei Zhang, Weifeng Ge, and Wenqiang
+Zhang.
+FERV39k: A large-scale multi-scene dataset for
+facial expression recognition in videos. In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 20922–20931, 2022.
+[59] Xuecheng Wu, Heli Sun, Yifan Wang, Jiayu Nie, Jie Zhang,
+Yabing Wang, Junxiao Xue, and Liang He. AVF-MAE++:
+Scaling affective video facial masked autoencoders via effi-
+cient audio-visual self-supervised learning. In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 9142–9153, 2025.
+[60] Qinfu Xu, Liyuan Pan, Yiwei Wei, Shaozu Yuan, Jiaqi Chen,
+and Tianyu Liu.
+Emothinker: Advancing visual-acoustic
+emotion analysis via structural token selection and chain-of-
+thought reasoning. In Proceedings of the IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 1672–1682, 2026.
+[61] Ruoyu Xue, Jingyi Xu, Sounak Mondal, Hieu Le, Gre-
+gory Zelinsky, Minh Hoai, and Dimitris Samaras.
+Few-
+shot personalized scanpath prediction.
+In Proceedings of
+the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 13497–13507, 2025.
+[62] Ruoyu Xue, Hieu Le, Jingyi Xu, Sounak Mondal, Abe Leite,
+Gregory Zelinsky, Minh Hoai, and Dimitris Samaras. Per-
+sonalized image descriptions from attention sequences. In
+Proceedings of the IEEE/CVF Conference on Computer Vi-
+sion and Pattern Recognition (CVPR), pages 40042–40052,
+2026.
+[63] Yuening Yan, Jiayu Zhan, Oliver G. B. Garrod, Robin A. A.
+Ince, Rachael E. Jack, and Philippe G. Schyns. The brain
+computes dynamic facial movements for emotion catego-
+rization using a third pathway. Proceedings of the National
+Academy of Sciences, 122(25):e2423560122, 2025.
+[64] An Yang, Baosong Yang, Beichen Zhang, Binyuan Hui, Bo
+Zheng, et al.
+Qwen2.5 Technical Report.
+arXiv preprint
+arXiv:2412.15115, 2025.
+[65] Muhammad Osama Zeeshan, Masoumeh Sharafi, Benoˆıt
+Savary, Alessandro Lameiras Koerich, Marco Pedersoli,
+and Eric Granger. CLIP-AUTT: Test-time personalization
+with action unit prompting for fine-grained video emotion
+recognition. In European Conference on Computer Vision
+(ECCV), 2026.
+[66] Boqiang Zhang, Kehan Li, Zesen Cheng, Zhiqiang Hu,
+Yuqian Yuan, Guanzheng Chen, Sicong Leng, Yuming Jiang,
+Hang Zhang, Xin Li, et al. VideoLLaMA 3: Frontier mul-
+timodal foundation models for image and video understand-
+ing. arXiv preprint arXiv:2501.13106, 2025.
+[67] Kejun Zhang, Xinda Wu, Xinhang Xie, Xiaoran Zhang, Hui
+Zhang, Xiaoyu Chen, and Lingyun Sun.
+Werewolf-xl: A
+database for identifying spontaneous affect in large competi-
+tive group interactions. IEEE Transactions on Affective Com-
+puting, 14(2):1201–1214, 2023.
+[68] Sitao Zhang, Yimu Pan, and James Z. Wang. Learning emo-
+tion representations from verbal and nonverbal communica-
+tion. In Proceedings of the IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 18993–
+19004, 2023.
+[69] Yanzhao Zhang, Mingxin Li, Dingkun Long, Xin Zhang,
+Huan Lin, Baosong Yang, Pengjun Xie, An Yang, Dayiheng
+Liu, Junyang Lin, Fei Huang, and Jingren Zhou. Qwen3 em-
+bedding: Advancing text embedding and reranking through
+foundation models. arXiv preprint arXiv:2506.05176, 2025.
+[70] Zengqun Zhao and Ioannis Patras.
+Prompting visual-
+language models for dynamic facial expression recognition.
+In Proceedings of the British Machine Vision Conference
+(BMVC), 2023.
+11
+
+
+Learning Subject-Specific Adaptation for Emotion Understanding
+Supplementary Material
+1. Overview
+This supplementary material is organized as follows:
+• Sec. 2 provides additional implementation details, in-
+cluding dataset preparation (Sec. 2.1), population emo-
+tion predictors (Sec. 2.2), query adaptation encoder
+(Sec. 2.3), prompt design (Sec. 2.4), personalization met-
+rics (Sec. 2.5), and computational efficiency (Sec. 2.6).
+• Sec. 3 presents additional evaluations of within-subject
+performance (Sec. 3.1), comparisons with VLM base-
+lines (Sec. 3.2), and the consistency and distinctiveness
+of subject-specific adaptation parameters (Sec. 3.3).
+• Sec. 4 investigates the effects of behavioral profile di-
+mensionality and description prompts (Sec. 4.1), adapter
+components and rank (Sec. 4.2), and support set size
+(Sec. 4.3).
+2. Implementation Details
+2.1. Dataset Setting
+We provide additional details on data preprocessing, eval-
+uation splits, and support/query construction for the five
+datasets, with their emotion labels summarized in Tab. 6.
+Unless otherwise specified, personalization uses K = 16
+unlabeled support observations with five independently
+sampled support sets per evaluation episode.
+PEP and
+SCLA are evaluated on the same eligible query observations
+to ensure fair comparisons.
+Aff-Wild2 [29].
+Each subject-video is divided into short
+clips and chronological query blocks, with predictions and
+facial-behavior features aligned to the original frame in-
+dices. For categorical emotion (EXPR7), frames annotated
+as Other are excluded from supervision and evaluation but
+retained for temporal context.
+Support observations are
+selected from the same subject-video while excluding the
+query block and overlapping clips. Experiments use three
+split/training seeds.
+IEMOCAP [7].
+We normalize the original VAD ratings
+from [1, 5] to [−1, 1] and merge Excitement into Happiness
+for EXPR4, following previous works [50, 59]. We follow
+five leave-one-session-out folds, each holding out two un-
+seen speakers for evaluation. Support observations are se-
+lected from the same speaker, excluding overlapping utter-
+ances and the corresponding query blocks.
+CREMA-D [8].
+We divide the 91 actors into five actor-
+independent folds. For each fold, one group of actors is
+held out for testing, while the remaining groups are used
+for training and validation. Each clip is divided into four-
+second temporal blocks, with 16 sampled frames per block.
+Approximately one quarter of each actor’s clips are reserved
+as queries, and support observations are sampled from the
+remaining clips.
+AVCAffe [45].
+Each annotation belongs to a participant–
+task recording, with shorter segments inheriting the same
+label. We follow the official participant split of 86 train-
+ing and 20 held-out subjects. Support and query observa-
+tions are separated using fixed early/late segment reserves,
+allowing support from different tasks of the same partici-
+pant. Evaluation is performed on eligible query segments
+and aggregated at the participant–task level.
+Werewolf-XL [67].
+We evaluate individual speaking
+clips, normalizing the original PAD ratings from [−2, 2]
+to [−1, 1]. We divide participants into five groups, ensur-
+ing that each participant belongs to only one group, and
+hold out one group for testing in each fold.
+Using the
+official participation records, we identify participants ap-
+pearing in multiple sessions and divide their speaking clips
+within each session into up to eight chronological query
+blocks. Support excludes the query block, adjacent obser-
+vations, and temporally overlapping clips, while allowing
+observations from other sessions involving the same partic-
+ipant.
+2.2. Population Emotion Predictor
+We evaluate SCLA using five population emotion predic-
+tors (PEPs) initialized from released pretrained models and
+adapted to each target dataset using task-specific predic-
+tion heads. The resulting checkpoints remain frozen during
+SCLA training and evaluation.
+EmotionCLIP [68].
+We use the pretrained video encoder
+to extract features from eight uniformly sampled frames
+per clip.
+The backbone remains frozen, and only task-
+specific prediction heads are trained. For continuous af-
+fect estimation, we use ridge regression, while categorical
+emotion recognition uses multinomial logistic regression.
+AVCAffe [45] uses separate five-class classifiers for VA.
+For longer recordings, features are extracted from temporal
+blocks and aggregated according to the dataset’s prediction
+units. Feature normalization and regularization are deter-
+mined using training-side data.
+EmotiEffNet [46].
+We use an AffectNet [36]-pretrained
+EfficientNet-B2 [51] as a frozen facial feature extractor.
+For Aff-Wild2 [29], VA uses a clip-constant regression
+probe, while EXPR7 uses a linear classification probe. For
+IEMOCAP [7], CREMA-D [8], Werewolf-XL [67], and
+AVCAffe [45], we process the extracted features using an
+MLP with hidden dimensions of 256 and 64. Task-specific
+1
+
+
+Dataset
+Continuous Affect
+Categorical Emotion
+Aff-Wild2 [29]
+Valence, Arousal
+EXPR7: Neutral, Anger, Disgust, Fear, Happiness, Sadness, Surprise
+IEMOCAP [7]
+Valence, Arousal, Dominance
+EXPR10: Neutral, Happiness, Sadness, Anger, Surprise, Fear, Dis-
+gust, Frustration, Excitement, Other
+EXPR4: Anger, Happiness, Neutral, Sadness
+CREMA-D [8]
+–
+EXPR6: Anger, Disgust, Fear, Happy, Neutral, Sad
+EXPR4: Anger, Happy, Neutral, Sad
+AVCAffe [45]
+Valence, Arousal
+(five ordinal levels each)
+–
+Werewolf-XL [67]
+Pleasure, Arousal, Dominance
+–
+Table 6. Annotations across datasets. Continuous affect dimensions and categorical emotion classes used in our experiments. For
+IEMOCAP EXPR4, Excitement is merged into Happiness. Aff-Wild2 excludes the Other category. – denotes a task not evaluated.
+AU
+Facial Action
+AU01
+Inner brow raiser
+AU02
+Outer brow raiser
+AU04
+Brow lowerer
+AU05
+Upper lid raiser
+AU06
+Cheek raiser
+AU09
+Nose wrinkler
+AU12
+Lip corner puller
+AU15
+Lip corner depressor
+AU17
+Chin raiser
+AU20
+Lip stretcher
+AU25
+Lips part
+AU26
+Jaw drop
+Table 7. The 12 OpenFace v2 AU intensity channels used by the
+query adaptation encoder.
+output layers predict continuous affect or categorical emo-
+tion, with separate five-class valence and arousal classifiers
+for AVCAffe. Each task-specific head is trained indepen-
+dently while the EfficientNet backbone remains frozen.
+CLIP-AUTT [65].
+We adopt the CLIP-AU architecture
+from CLIP-AUTT, using frozen CLIP ViT-B/32 [41] image
+and text encoders together with trainable AU-text adapta-
+tion, temporal modeling, and task-specific prediction heads.
+The temporal module processes ordered video-frame repre-
+sentations using four layers with 512-dimensional features.
+We train classification heads for the corresponding expres-
+sion categories and extend the architecture with regression
+heads for continuous affect estimation. For AVCAffe [45],
+separate five-class classifiers predict VA.
+HiCMAE [50].
+We initialize HiCMAE from its Vox-
+Celeb2 [15] audiovisual pretrained checkpoint. Following
+its own training methodology, we fine-tune the pretrained
+audiovisual model on each target dataset with task-specific
+classification or regression heads. Audio and video inputs
+are temporally aligned, and predictions from multiple tem-
+poral windows are aggregated when applicable.
+AVF-MAE++ [59].
+We initialize AVF-MAE++ from
+its pretrained audiovisual checkpoint.
+Similar to HiC-
+MAE [50], we fine-tune the pretrained audiovisual model
+with task-specific classification or regression heads for each
+dataset.
+For IEMOCAP [7], we process 16-frame video
+windows with aligned 16-kHz audio and average predic-
+tions across two temporal views. CREMA-D [8] predictions
+are aggregated over contiguous clip segments, while AV-
+CAffe [45] uses separate five-class valence and arousal clas-
+sifiers. Werewolf-XL [67] uses a three-dimensional PAD
+regression head.
+2.3. Query Adaptation Encoder
+AU Extraction and Normalization.
+We extract facial
+Action Unit (AU) [20] intensities using OpenFace v2 [3].
+We select 12 AU intensity channels, summarized in Tab. 7.
+Each channel is standardized using the mean and standard
+deviation computed from the corresponding training data.
+Missing AU values are interpolated temporally where ap-
+plicable, while frames without valid annotations or features
+remain excluded from evaluation.
+Facial-behavior Adaptation Encoder.
+As introduced in
+Sec. 3.4.1 of the main paper, the Facial-behavior Adapta-
+tion Encoder gA processes standardized AU sequences us-
+ing a two-layer temporal Transformer with four attention
+heads, a hidden dimension of 128, and a feed-forward di-
+mension of 256. The encoder uses a linear input projec-
+tion and positional encoding. Depending on the task, we
+extract either 64-dimensional hidden features from an inter-
+mediate prediction head for continuous affect estimation or
+128-dimensional Transformer features for categorical and
+ordinal prediction. Sequence sampling varies by dataset:
+IEMOCAP [7], AVCAffe [45], and Werewolf-XL [67] use
+32 sampled frames per observation, CREMA-D [8] uses 16
+2
+
+
+Metric
+Definition
+B-PCC
+corrs
+
+{µGT
+s
+}S
+s=1, {ˆµP
+s }S
+s=1
+
+W-PCC
+corrs,t
+
+ys,t −µGT
+s
+, ˆyP
+s,t −ˆµP
+s
+
+B-JSD
+1
+S
+X
+s
+"
+H
+ 
+¯pP
+s + πs
+2
+!
+−H(¯pP
+s ) + H(πs)
+2
+#
+,
+H(p) = −
+C
+X
+c=1
+pc log pc
+W-JSD
+1
+S
+X
+s
+1
+Ns
+X
+t
+"
+H
+ 
+pP
+s,t + eys,t
+2
+!
+−
+H(pP
+s,t) + H(eys,t)
+2
+#
+,
+H(p) = −
+C
+X
+c=1
+pc log pc
+Table 8. Formulas of personalization metrics. s indexes sub-
+jects, t indexes their query observations, S is the number of sub-
+jects, and Ns is the number of queries for subject s. For con-
+tinuous affect, ys,t and ˆyP
+s,t denote ground-truth and personalized
+predictions. µGT
+s
+and ˆµP
+s are their subject-level means. For cat-
+egorical emotion, pP
+s,t denotes predicted class probabilities, πs is
+the empirical subject emotion distribution, and ¯pP
+s is its predicted
+counterpart. C is the number of classes. corrs computes Pear-
+son correlation across subjects, whereas corrs,t computes Pearson
+correlation across pooled subject-centered observations. PCC is
+computed separately for each affect dimension and then averaged.
+sampled frames per temporal block, and Aff-Wild2 [29] re-
+tains its aligned frame sequences. Temporal features are av-
+eraged within each observation or query block to construct
+the adaptation representation.
+AU-Based Affect Predictor.
+For continuous affect esti-
+mation, we train a lightweight AU-based regression head
+qA using labeled data from the corresponding training split.
+The predictor remains frozen during SCLA training and in-
+ference. As described in Sec. 3.4.1 of the main paper, its
+predictions are averaged within each query block to obtain
+the AU-based affective reference in Eq. 7. This reference
+constructs the subject-specific affective anchor while pre-
+serving the temporal deviations predicted by PEP.
+2.4. Prompt Design
+For each support clip, we uniformly sample 16 frames in
+chronological order and provide them to the frozen Qwen3-
+VL-8B-Instruct model [2] with a task-specific prompt. We
+use the Emotion + Behavior prompt (third row under Con-
+tinuous Affect in Tab. 16) for continuous affect estimation
+and the Emotion Evidence prompt (first row under Categor-
+ical Emotion in Tab. 16) for categorical emotion recogni-
+tion. The model receives only visual information, without
+audio, transcripts, ground-truth labels, or participant iden-
+tities.
+Descriptions are generated deterministically using
+greedy decoding, with a maximum of 256 generated tokens,
+and are treated as model-derived behavioral observations
+rather than ground-truth emotion annotations.
+2.5. Personalization Metrics
+Between- and Within-Subject Metrics.
+Tab. 8 provides
+the detailed formulations of between- and within-subject
+evaluation metrics. For continuous affect, B-PCC measures
+correlation across subject-level mean predictions, while W-
+PCC measures correlation across subject-centered observa-
+tions. For categorical and ordinal affect, B-JSD compares
+subject-level emotion distributions, whereas W-JSD evalu-
+ates the query-level distribution errors, averaged within and
+then across subjects.
+Correct-vs-Wrong Support Metrics.
+Correct support
+consists of eligible observations from the query individ-
+ual, while wrong support is sampled from another held-
+out individual. Both conditions use the same support size,
+query observations, model checkpoints, and personaliza-
+tion strength. We report the C–W performance difference,
+where positive values indicate that correct-subject support
+provides greater benefit.
+2.6. Computational Cost and Efficiency
+The SCLA adapter introduces only 168–480 trainable pa-
+rameters across the inspected dataset configurations, con-
+sisting of a linear hypernetwork and shared low-rank fac-
+tors. Support descriptions and text embeddings are precom-
+puted and cached for reuse across predictors and support
+draws. Personalization requires only support aggregation,
+parameter generation, and feed-forward query corrections,
+without additional optimization at inference. The compu-
+tational costs of the frozen PEP and feature extraction are
+separate from the adapter overhead.
+3. Additional Evaluations
+3.1. Within-Subject Analysis
+Tab. 9 shows the within-subject evaluation across all
+datasets and population predictors. For categorical and or-
+dinal affect, SCLA reduces W-JSD in 34 of 35 model–task
+comparisons, indicating improved observation-level predic-
+tion accuracy. For continuous affect, W-PCC improves for
+all predictors on Werewolf-XL [67] and four of five pre-
+dictors on IEMOCAP [7]. On Aff-Wild2 [29], W-PCC de-
+creases marginally, despite substantial improvements in B-
+PCC (Tab. 3). This modest trade-off is reasonable given
+SCLA’s primary objective of improving subject-specific af-
+fective calibration. By preserving the population predic-
+tor’s temporal deviations within each query block, SCLA
+substantially improves between-subject calibration while
+largely maintaining within-subject affective dynamics.
+3.2. Comparison with VLM Baselines
+To investigate whether VLM-generated emotion informa-
+tion alone accounts for SCLA’s improvements, we evaluate
+3
+
+
+Family
+Model
+Aff-Wild2
+IEMOCAP
+CREMA-D
+AVCAffe
+Werewolf-XL
+VA
+EXPR7
+VAD
+EXPR10
+EXPR4
+EXPR6
+EXPR4
+V
+A
+PAD
+W-PCC ↑
+W-JSD ↓
+W-PCC ↑
+W-JSD ↓
+W-JSD ↓
+W-JSD ↓
+W-JSD ↓
+W-JSD ↓
+W-JSD ↓
+W-PCC ↑
+CLIP-based
+EmotionCLIP
+0.300
+0.438
+0.380
+0.597
+0.446
+0.417
+0.319
+0.524
+0.577
+0.395
++ SCLA (ours)
+0.287
+0.343
+0.399
+0.587
+0.444
+0.320
+0.226
+0.486
+0.519
+0.416
+CLIP-AU
+0.358
+0.281
+0.450
+0.583
+0.446
+0.400
+0.288
+0.674
+0.552
+0.385
+CLIP-AUTT
+0.441
+0.258
+0.437
+0.583
+0.435
+0.400
+0.288
+0.703
+0.674
+0.387
++ SCLA (ours)
+0.337
+0.302
+0.461
+0.565
+0.434
+0.311
+0.202
+0.570
+0.489
+0.425
+AffectNet-based
+EmotiEffNet
+0.381
+0.534
+0.483
+0.593
+0.426
+0.304
+0.217
+0.488
+0.533
+0.292
++ SCLA (ours)
+0.373
+0.396
+0.485
+0.581
+0.417
+0.266
+0.183
+0.468
+0.501
+0.370
+MAE-based
+HiCMAE
+0.293
+0.321
+0.650
+0.332
+0.227
+0.154
+0.086
+0.312
+0.513
+0.467
++ SCLA (ours)
+0.284
+0.315
+0.651
+0.331
+0.226
+0.150
+0.079
+0.268
+0.497
+0.470
+AVF-MAE++
+0.355
+0.340
+0.656
+0.382
+0.280
+0.153
+0.077
+0.394
+0.340
+0.546
++ SCLA (ours)
+0.342
+0.319
+0.655
+0.361
+0.264
+0.150
+0.076
+0.370
+0.335
+0.552
+Table 9. Within-Subject Performance. Our method is denoted by + SCLA (ours). Blue rows highlight our method. Continuous affect
+is evaluated using within-subject Pearson correlation (W-PCC, ↑), while categorical emotion and ordinal affect are evaluated using within-
+subject Jensen–Shannon divergence (W-JSD, ↓). Bold indicates improvements over the corresponding population predictor. CLIP-AUTT
+is included as a separate test-time personalization baseline.
+VA
+EXPR7
+Method
+CCC ↑
+PCC ↑
+B-PCC ↑
+Macro-F1 ↑
+UAR ↑
+WAR ↑
+B-JSD ↓
+Qwen3-VL [2]
+0.3520
+0.3856
+0.6179
+0.1849
+0.2445
+0.3076
+0.2277
++ PEP
+0.4388
+0.4633
+0.5330
+0.2717
+0.3067
+0.5390
+0.1866
+Emotion-LLaMA-v2 [39]
+0.2839
+0.3482
+0.6406
+0.1787
+0.2538
+0.3230
+0.3476
++ PEP
+0.4226
+0.4765
+0.5880
+0.2887
+0.3269
+0.5875
+0.2002
+VideoLLaMA3 [66]
+0.3242
+0.3578
+0.5692
+0.2380
+0.2655
+0.5519
+0.1753
++ PEP
+0.4228
+0.4550
+0.5109
+0.2909
+0.3137
+0.6324
+0.1665
+SCLA Avg. (Ours)
+0.4634
+0.4964
+0.6389
+0.3445
+0.3549
+0.6566
+0.1335
+Table 10. Comparison with VLM baselines on Aff-Wild2 [29].
+VLM-only baselines predict emotions from descriptions of unla-
+beled support clips. + PEP denotes training-free calibration of
+frozen population predictors using VLM-inferred emotions. PEP-
+based results are averaged across five predictors and three seeds.
+B- denotes between-subject performance.
+on two settings: VLM-based emotion prediction and VLM-
+guided PEP calibration on Aff-Wild2 [29] dataset.
+VLM-Based
+Emotion
+Prediction.
+We
+use
+Qwen3-
+VL [2], Emotion-LLaMA-v2 [39], and VideoLLaMA3 [66]
+to generate descriptions from unlabeled support clips, using
+the same Emotion + Behavior prompt for VA and Emotion
+Evidence prompt for EXPR7 (Sec. 2.4). Inspired by prior
+work on mapping generated responses to categorical emo-
+tion labels [30] and estimating valence and arousal from im-
+age descriptions [1], we use a frozen Qwen2.5-3B-Instruct
+model [64] to convert each description into VA scores in
+[−1, 1] or one of seven emotion categories. For each sup-
+port set of K = 16 clips, we average the VA scores or com-
+pute the empirical distribution of predicted emotion labels.
+These predictions are assigned to the corresponding queries
+without using a PEP or learned adaptation.
+VLM-Guided PEP Calibration.
+We further evaluate a
+training-free baseline that combines frozen PEP predictions
+with the same VLM-inferred emotion information. For VA,
+we shift the PEP’s block-level prediction mean toward the
+inferred VA scores while preserving within-block temporal
+deviations. For EXPR7, we blend the PEP’s class proba-
+bilities with the inferred emotion distribution. Calibration
+strengths are selected using training-side validation data.
+Both settings follow the same support/query protocol and
+three seeds as SCLA, without additional adapter training.
+Results.
+As shown in Tab. 10, SCLA achieves the high-
+est CCC and PCC for VA and the best performance across
+all EXPR7 metrics. Although Emotion-LLaMA-v2 alone
+achieves a slightly higher VA B-PCC, its overall prediction
+performance remains substantially below SCLA. VLM-
+guided PEP calibration generally improves overall predic-
+tion performance over VLM-only prediction, but does not
+match SCLA. These results suggest that directly using
+VLM-inferred emotion information is insufficient to repro-
+duce the benefits of learned subject-specific adaptation.
+3.3. Subject-Specific Representation Analysis
+To investigate whether SCLA generates consistent and dis-
+tinguishable subject-specific representations, we analyze
+the personalization parameters produced by the trained hy-
+pernetwork (Sec. 3.4.2 of the main paper). Specifically, we
+examine the rank-2 coefficients as and biases bs, and con-
+catenating them for below experiments. We consider SCLA
+with AVF-MAE++ [59] as the PEP on Aff-Wild2 [29],
+CREMA-D [8], AVCAffe [45], and Werewolf-XL [67]. All
+analyses use held-out subjects and frozen checkpoints with-
+out further training. IEMOCAP [7] is excluded because
+each held-out fold contains only two subjects, limiting the
+analysis of subject separation.
+4
+
+
+Figure 4. Visualization of Subject-Specific Personalization Pa-
+rameters. t-SNE [53] projections of the hypernetwork-generated
+parameters [as; bs] for five selected held-out subjects per dataset.
+Each subject contributes 100 support draws (K = 16), with one
+point per draw. Colors distinguish subjects, and projections are
+fitted independently for each dataset.
+Figure 5. Subject-Specific Parameter Similarity. Mean cosine
+similarity of concatenated hypernetwork outputs [as; bs]. Same-
+subject similarities exceed different-subject similarities across all
+four datasets.
+Subject Embeddings Visualization.
+For each of five se-
+lected held-out subjects per dataset, we independently sam-
+ple 100 support sets of K = 16 unlabeled clips and vi-
+sualize the corresponding concatenated parameters [as; bs]
+using t-SNE [53]. As shown in Fig. 4, parameters from the
+same subject generally form compact clusters, while those
+from different subjects are largely separated. This illustrates
+the consistency and distinctiveness of SCLA’s generated pa-
+rameters across varying support observations.
+Subject Embedding Similarity.
+We further quantify pa-
+rameter consistency using cosine similarity of [as; bs]. For
+each held-out subject, we use five inference support draws
+and standardize the resulting parameters using training-
+set statistics.
+Same-subject similarity compares param-
+eters from different support draws of the same individ-
+ual, whereas different-subject similarity compares param-
+eters across individuals, with equal subject weighting. As
+VA
+EXPR7
+PCA
+PCC ↑
+B-PCC ↑
+C-W (%) ↑
+F1 ↑
+B-JSD ↓
+C-W (%) ↑
+4
+0.4990
+0.6299
++8.91
+0.2836
+0.1734
++3.81
+8
+0.4641
+0.5439
++3.53
+0.2934
+0.1744
++5.49
+16
+0.4964
+0.6389
++7.89
+0.3445
+0.1335
++9.19
+32
+0.4741
+0.5713
++7.37
+0.2987
+0.1803
++7.07
+64
+0.4680
+0.5621
++5.02
+0.3061
+0.1864
++6.33
+128
+0.4649
+0.5657
++4.59
+0.2914
+0.1798
++6.56
+256
+0.4651
+0.5801
++5.64
+0.3035
+0.1726
++5.50
+No PCA
+0.4663
+0.5516
++5.74
+0.3006
+0.1788
++6.82
+Table 11.
+Effect of PCA dimensionality on Aff-Wild2 [29].
+B- denotes between-subject metric, and C-W denotes the correct-
+versus-wrong subject support difference in %. ↑means higher is
+better while ↓means lower is better. Best results are bolded, and
+the blue row highlights the default dimensionality.
+Continuous Affect (VA)
+Prompt Focus
+PCC ↑
+B-PCC ↑
+C-W (%) ↑
+Emotion
+0.4787
+0.5746
++5.64
+Behavior
+0.4832
+0.6027
++8.13
+Emotion + Behavior
+0.4964
+0.6389
++7.89
+Categorical Emotion (EXPR7)
+Prompt Focus
+Macro-F1 ↑
+B-JSD ↓
+C-W (%) ↑
+Emotion Evidence
+0.3445
+0.1335
++9.19
+Facial Actions
+0.2931
+0.1666
++4.04
+Temporal
+0.2803
+0.1688
++4.53
+Table 12.
+Effect of description prompts on Aff-Wild2 [29].
+Results are averaged across five PEPs and three seeds. B- de-
+notes between-subject performance, and C-W denotes correct-
+versus-wrong subject support difference in percentage points. ↑
+means higher is better while ↓means lower is better. Best results
+are bolded within each task, and blue rows highlight the default
+prompts.
+shown in Fig. 5, same-subject similarity exceeds different-
+subject similarity across all four datasets.
+Furthermore,
+same-subject similarity exceeds different-subject similar-
+ity for 100%, 100%, 95%, and 90.5% of evaluated sub-
+jects on Aff-Wild2 [29], CREMA-D [8], AVCAffe [45],
+and Werewolf-XL [67], respectively. These results provide
+quantitative evidence that SCLA generates consistent and
+subject-distinctive personalization parameters.
+4. More Ablation Results
+4.1. Behavioral Profile Representations
+Effect of Profile Dimensionality.
+We investigate the ef-
+fect of PCA dimensionality on the support behavioral pro-
+file by varying the number of principal components from 4
+to 256, while also evaluating the original 1024-dimensional
+profile without PCA. Results are averaged across five PEPs
+on Aff-Wild2 [29]. As shown in Tab. 11, 16 components
+provide a favorable balance across both tasks, achieving
+the highest VA B-PCC and the best performance across all
+5
+
+
+Continuous Affect (VA)
+Ablation Method
+PCC ↑
+B-PCC ↑
+C-W (%) ↑
+PEP-only
+0.4192
+0.4417
++0.00
+Bias-only
+0.4918
+0.6303
++8.92
+Low-rank-only
+0.4866
+0.6093
++5.27
+SCLA (Ours)
+0.4964
+0.6389
++7.89
+Categorical Emotion (EXPR7)
+Ablation Method
+Macro-F1 ↑
+B-JSD ↓
+C-W (%) ↑
+PEP-only
+0.2731
+0.1716
++0.00
+Bias-only
+0.3358
+0.1358
++8.51
+Low-rank-only
+0.3087
+0.1469
++2.34
+SCLA (Ours)
+0.3445
+0.1335
++9.19
+Table 13.
+Contribution of adapter components on Aff-
+Wild2 [29].
+Results are averaged across five PEPs and three
+seeds. B- denotes between-subject performance, and C-W denotes
+the correct-versus-wrong subject support difference in percentage
+points. ↑means higher is better while ↓means lower is better. Best
+results are bolded, and the blue row highlights the default dimen-
+sionality.
+EXPR7 metrics. Increasing the dimensionality beyond 16
+provides no consistent improvements. Positive C–W differ-
+ences across all settings indicate that correct-subject sup-
+port remains beneficial.
+Effect of Description Prompts.
+We investigate the effect
+of description prompts on the behavioral profile using six
+variants with different focuses, as detailed in Table 16. Re-
+sults are averaged across five PEPs on Aff-Wild2 [29]. As
+shown in Tab. 12, combining emotion interpretation with
+observable behavior achieves the highest PCC and B-PCC
+for VA, while maintaining a C–W difference comparable to
+that of the behavior-only prompt. For EXPR7, the emotion-
+evidence prompt consistently outperforms the alternatives
+across all three metrics. These results suggest that contin-
+uous affect personalization benefits from combining affec-
+tive interpretation with observable behavior, whereas cate-
+gorical emotion benefits from descriptions that emphasize
+evidence supporting specific emotion categories. Neverthe-
+less, all prompt variants maintain positive C–W differences,
+indicating that subject-specific information can be extracted
+across different description strategies.
+4.2. Low-Rank Adapter Design
+Contribution of Adapter Components.
+We investigate
+the contributions of the subject-specific bias and low-rank
+interaction by comparing four variants:
+(1) PEP-only,
+without personalization; (2) Bias-only, using the support-
+conditioned bias without the query-dependent low-rank cor-
+rection; (3) Low-rank-only, using the query-dependent low-
+rank correction without the support-conditioned bias; and
+(4) SCLA (Ours), combining both components. Results are
+VA
+EXPR7
+Rank
+PCC ↑
+B-PCC ↑
+C-W ↑
+F1 ↑
+B-JSD ↓
+C-W ↑
+1
+0.4775
+0.5670
++6.31
+0.3056
+0.1696
++6.61
+2
+0.4964
+0.6389
++7.89
+0.3445
+0.1335
++9.19
+4
+0.4842
+0.5932
++6.41
+0.3087
+0.1755
++6.46
+8
+0.4643
+0.5401
++3.26
+0.2919
+0.1774
++5.98
+Table 14. Effect of adapter rank on Aff-Wild2 [29]. Results are
+averaged across five PEPs and three seeds. B- denotes between-
+subject performance, and C-W denotes the correct-versus-wrong
+subject support difference in percentage points. ↑means higher is
+better while ↓means lower is better. Best results are bolded, and
+the blue row highlights the default rank.
+VA
+EXPR7
+K
+PCC ↑
+B-PCC ↑
+C-W (%) ↑
+F1 ↑
+B-JSD ↓
+C-W (%) ↑
+1
+0.4667
+0.5708
++2.82
+0.2812
+0.1638
++3.20
+4
+0.4757
+0.5797
++4.33
+0.3091
+0.1606
++7.01
+8
+0.4739
+0.5656
++4.53
+0.3041
+0.1626
++6.38
+16
+0.4964
+0.6389
++7.89
+0.3445
+0.1335
++9.19
+Table 15. Effect of support set size on Aff-Wild2 [29]. Re-
+sults are averaged across five PEPs and three seeds.
+B- de-
+notes between-subject performance, and C-W denotes the correct-
+versus-wrong subject support difference in percentage points. ↑
+means higher is better while ↓means lower is better. Best results
+are bolded, and the blue row highlights the default support size.
+averaged across five PEPs on Aff-Wild2 [29]. As shown in
+Tab. 13, SCLA achieves the highest overall prediction and
+between-subject performance for both tasks, as well as the
+highest C–W for EXPR7. Although Bias-only achieves a
+slightly higher C–W for VA, combining both components
+improves overall prediction and calibration.
+These find-
+ings suggest that the bias captures subject-specific affective
+tendencies, while the low-rank interaction provides comple-
+mentary query-dependent corrections.
+Effect of Adapter Rank.
+We investigate the effect of
+adapter rank by varying the rank from 1 to 8 on Aff-
+Wild2 [29], with results averaged across five PEPs.
+As
+shown in Tab. 14, rank 2 achieves the best performance
+across all evaluated metrics for both VA and EXPR7. In-
+creasing the rank beyond 2 does not improve performance,
+suggesting that additional adaptation capacity is unneces-
+sary for these tasks. These results support the use of a com-
+pact rank-2 adapter for effective subject-specific calibration.
+4.3. Support Set Size
+We investigate the effect of support set size by varying
+the number of unlabeled support clips K ∈{1, 4, 8, 16}
+on Aff-Wild2 [29], with results averaged across all PEPs.
+As shown in Tab. 15, larger support sets generally im-
+prove subject-specific calibration, although the gains are not
+strictly monotonic. Using K = 16 achieves the best perfor-
+mance across all evaluated metrics for both tasks. Positive
+6
+
+
+Prompt Focus
+Description Text
+Continuous Affect
+Emotion
+Analyze the person’s emotional state in this video. Identify the primary emotion and any secondary or mixed emotions
+using open-vocabulary emotion terms. Describe the emotional intensity, including emotional intensity, valence, arousal,
+dominance. If the evidence is uncertain or mixed, state that explicitly. Briefly explain which visible behaviors support
+the interpretation. Do not describe identity, age, gender, ethnicity, clothing, hairstyle, accessories, or background. Re-
+spond in one concise paragraph of about 60–100 words.
+Behavior
+Analyze the person’s observable affect-related behavior in this video. Focus on facial expression, eyebrows, eyes and
+gaze, mouth movement, facial tension, head pose and movement, and upper-body behavior when visible. Describe how
+these cues change over time and whether the expression is subtle, restrained, neutral, animated, or intense. Avoid iden-
+tity and irrelevant appearance or background details. Do not force an emotion label; if appropriate, briefly state the emo-
+tion or emotions most consistent with the observed behavior. Respond in one concise paragraph of about 60–100 words.
+Emotion + Behavior
+Analyze the person’s emotional state and observable affective behavior in this video. Identify the primary emotion
+and any secondary or mixed emotions using open-vocabulary terms. Describe emotional intensity, including valence,
+arousal, dominance, or uncertainty. Explain the visible evidence from facial expression, eyebrows, eyes or gaze, mouth
+behavior, facial tension, head movement, and upper-body behavior when visible. Describe meaningful changes over time
+and whether the expression is subtle, restrained, neutral, animated, or intense. Do not describe identity or irrelevant ap-
+pearance/background information. Respond in one concise paragraph of about 60–100 words.
+Categorical Emotion
+Emotion Evidence
+Determine which emotion categories best match the person’s visible behavior in this video. State the most likely cat-
+egory and, when the evidence is ambiguous, one or two plausible alternatives. Focus on the facial and behavioral evi-
+dence that helps distinguish the candidate categories from one another, such as eyebrow configuration, eye openness,
+gaze, nose movement, lip shape, mouth opening, jaw position, facial tension, and head movement. Do not rely mainly on
+generic valence or arousal descriptions. If the evidence is weak or mixed, say so explicitly. Do not describe identity or
+irrelevant appearance/background information. Respond in one concise paragraph of about 50–80 words.
+Facial Actions
+Describe the observable facial actions that are most useful for distinguishing emotion categories in this video. Pay par-
+ticular attention to eyebrow raising or lowering, eye widening or narrowing, gaze changes, nose wrinkling, lip-corner
+movement, lip pressing or stretching, mouth opening, jaw movement, facial tension, head movement, and how these cues
+change over time. Emphasize concrete visible actions rather than broad affect words. Briefly note which emotion cate-
+gories these visual cues could help distinguish, but do not force a category when the evidence is unclear. Respond in one
+concise paragraph of about 50–80 words.
+Temporal
+Identify the most likely emotion category expressed in the video and describe how the most discriminative facial cues de-
+velop over time. Explain whether key cues emerge, strengthen, peak, persist, weaken, or disappear. If multiple categories
+are plausible, state the main alternatives and explain which visible cues favor one interpretation over another. Focus on
+facial actions and temporal evidence rather than generic valence/arousal. State uncertainty when appropriate. Respond in
+one concise paragraph of about 60–90 words.
+Table 16. Description prompts evaluated in the ablation. The prompts are grouped by their intended focus on continuous affect or cate-
+gorical emotion. Red text highlights emotion- and behavior-related terms, and black underlines emphasize the distinguishing instructions.
+C–W differences at every support size indicate that even
+a single unlabeled observation can provide useful subject-
+specific information. These results suggest that additional
+support observations help construct more representative be-
+havioral profiles.
+7
