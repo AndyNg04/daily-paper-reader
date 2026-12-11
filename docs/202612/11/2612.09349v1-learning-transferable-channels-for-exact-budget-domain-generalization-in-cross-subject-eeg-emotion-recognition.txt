@@ -1,0 +1,1525 @@
+Learning Transferable Channels for Exact-Budget Domain Generalization in
+Cross-Subject EEG Emotion Recognition
+Qiang Wang, Liying Yang∗, Jiayun Song
+School of Computer Science and Technology, Xidian University, Xi’an 710126, China
+qiang.wang@stu.xidian.edu.cn, yangliying1208@163.com, syj@stu.xidian.edu.cn
+Abstract
+Cross-subject electroencephalography (EEG) emotion recog-
+nition aims to generalize models trained on source subjects
+to unseen target subjects without target-domain calibration.
+Existing domain generalization methods address inter-subject
+shifts through representation learning while retaining full-
+channel inputs, which may preserve redundant or subject-
+specific signals and increase acquisition costs. To address
+these limitations, we propose TACL-DG, a transferability-
+aware channel learning framework that learns a fixed subset of
+K channels from source data to achieve exact-budget domain
+generalization. Specifically, TACL-DG constructs source-to-
+source meta-transfer tasks in which the predictor is adapted
+on one source subject and evaluated on the remaining sub-
+jects, thereby learning channel utility based on cross-subject
+transferability. To enforce an exact channel budget, a straight-
+through estimator enables end-to-end optimization of a dis-
+crete hard Top-K mask, allowing channel transferability to be
+evaluated under the resulting K-channel input structure. Fur-
+thermore, we introduce a Pareto gradient aggregation strategy
+to coordinate the transfer optimization directions induced by
+diverse source subjects. Once trained, the learned channel
+subset is used to prune the input space and corresponding
+model parameters, yielding a sparse predictor without tar-
+get subject adaptation. Experiments on three benchmark EEG
+datasets demonstrate that TACL-DG achieves competitive per-
+formance using only 12 fixed channels, substantially reducing
+EEG acquisition requirements while lowering FLOPs by ap-
+proximately 56% on 62-channel datasets.
+Code — https://github.com/qwangwl/TACL-DG
+Introduction
+EEG-based emotion recognition plays an important role in
+affective brain–computer interfaces, mental health monitor-
+ing, and natural human–computer interaction (Alarcao and
+Fonseca 2017). However, deploying an EEG recognition
+model to unseen users remains challenging because neural
+responses vary substantially across subjects due to differ-
+ences in physiology, affective patterns, and acquisition con-
+ditions (Apicella et al. 2024; Wang, Zhang, and Di 2024).
+Domain generalization (DG) addresses this challenge by
+learning from multiple source subjects without accessing
+∗Corresponding author.
+data from the target subject, thereby enabling calibration-
+free recognition (Zhou et al. 2022; Li et al. 2026). Existing
+EEG DG studies, however, largely assume that the full set
+of electrodes available during training will also be acquired
+at deployment. This assumption limits practical applicabil-
+ity, as high-density EEG systems increase hardware cost,
+preparation time, and user burden (Apicella et al. 2022).
+Real-world cross-subject recognition therefore requires more
+than generalization alone: the model must preserve perfor-
+mance on unseen subjects while operating under a fixed and
+limited acquisition budget (Kommineni et al. 2026). This
+motivates exact-budget domain generalization, where full-
+channel source recordings are available for training, but de-
+ployment on every unseen subject is restricted to a single
+fixed K-channel subset learned exclusively from the source
+domains.
+This deployment constraint reveals a gap in most exist-
+ing EEG DG methods, which optimize cross-subject robust-
+ness within a predefined, typically full-channel, sensing inter-
+face. Approaches based on data augmentation (Wang, Zhang,
+and Tang 2024), distribution alignment (Zhao, Yan, and Lu
+2021), or domain-invariant feature learning (Shen et al. 2022)
+may improve learned representations but leave channel acqui-
+sition outside the learning objective. This omission matters
+because inter-subject variability can already arise at the chan-
+nel level, as electrodes differ in their sensitivity to affective
+states, physiological characteristics, artifacts, and acquisi-
+tion noise (Yang et al. 2024). Consequently, some channels
+may encode transferable affective information, whereas oth-
+ers may emphasize subject-specific patterns whose influence
+may not be fully mitigated through representation learning.
+A fixed deployment budget therefore motivates learning not
+only how EEG signals should be encoded, but also which
+channels should form the sensing interface for unseen sub-
+jects.
+A straightforward approach to learning such a sensing
+interface is to combine an existing EEG domain generaliza-
+tion model with a conventional channel selector (Msonda,
+He, and Lu 2021). However, this decoupled strategy has
+two limitations. First, conventional selectors typically rank
+electrodes according to source-domain statistics or classifi-
+cation performance, thereby assessing their discriminability
+on observed source subjects rather than their transferability
+under subject shift (Xu et al. 2021; Zheng 2016). A highly
+arXiv:2612.09349v1  [cs.HC]  6 Dec 2026
+
+
+ranked channel may encode transferable affective informa-
+tion, but its apparent utility may also reflect subject-specific
+correlations within the source population. Second, conven-
+tional channel selection is typically separated from predic-
+tor learning. Selecting channels before training prevents the
+predictor from exploiting full-channel source supervision,
+whereas post-hoc selection does not explicitly optimize the
+predictor for sparse deployment. These limitations motivate a
+joint framework that retains full-channel source supervision
+for predictor learning while evaluating candidate K-channel
+subsets through cross-subject transfer.
+To this end, we propose TACL-DG, a transferability-aware
+channel learning framework for exact-budget domain gener-
+alization. TACL-DG jointly learns a generalizable EEG pre-
+dictor and its exact-budget input structure. TACL-DG con-
+structs source-to-source support–query tasks in which a pre-
+dictor is adapted on one source subject and evaluated on the
+remaining subjects under a shared channel mask. The result-
+ing query losses jointly optimize the predictor and channel
+scores, so that channel utility is learned from cross-subject
+transfer rather than pooled-source discriminability. A global
+hard Top-K mask is optimized using a Straight-Through Es-
+timator (STE), ensuring that the sparse transfer branches use
+exactly K channels during training and that the same cardi-
+nality is retained at deployment. Because different support
+subjects may induce conflicting transfer optimization direc-
+tions, Pareto gradient aggregation (Désidéri 2012; Sener and
+Koltun 2018) coordinates these directions when jointly up-
+dating the predictor parameters and shared channel scores.
+After training, only the selected input channels are retained,
+while model parameters associated with the unselected chan-
+nels are pruned. The resulting standalone sparse predictor re-
+quires neither target adaptation nor acquisition of unselected
+electrodes.
+The main contributions of this paper are as follows:
+1. We formulate cross-subject EEG emotion recognition un-
+der a strict acquisition budget as exact-budget domain
+generalization, in which both the predictor and a fixed
+K-channel subset are learned exclusively from source
+subjects.
+2. This paper proposes TACL-DG, which jointly learns the
+predictor and a globally shared channel structure through
+source-to-source meta-transfer. An STE-optimized hard
+Top-K mask enforces exact channel cardinality, while
+Pareto gradient aggregation coordinates conflicting trans-
+fer optimization directions across source subjects.
+3. Experiments conducted on three public EEG datasets
+demonstrate that TACL-DG achieves competitive per-
+formance using only 12 fixed channels while reducing
+FLOPs by approximately 56% on the 62-channel datasets.
+Related Work
+Cross-Subject EEG Emotion Recognition
+Cross-subject EEG emotion recognition aims to learn affec-
+tive representations across individuals with different EEG
+distributions (He and Wu 2019). Existing methods mainly
+follow domain adaptation or domain generalization. Domain
+adaptation reduces source–target discrepancies through rep-
+resentation alignment but requires unlabeled EEG from the
+target subject during training (Li et al. 2018b; Zhao, Yan,
+and Lu 2021; Zhou et al. 2023). In contrast, domain general-
+ization learns exclusively from source subjects and evaluates
+on unseen individuals. CLISA aligns responses from differ-
+ent subjects exposed to the same emotional stimuli through
+contrastive learning (Shen et al. 2022), whereas DMMR
+combines cross-subject mutual reconstruction with hidden-
+layer augmentation and noise perturbation (Wang, Zhang,
+and Tang 2024). Despite their different mechanisms, these
+approaches optimize transferable representations within a
+predefined, typically full-channel sensing interface. They de-
+termine how acquired signals should be encoded, but not
+which electrodes should be acquired under a strict budget.
+TACL-DG extends cross-subject generalization from predic-
+tor learning to input-structure learning, using inter-subject
+transfer performance to optimize a shared channel subset.
+EEG Channel Selection for Exact-Budget
+Acquisition
+Reducing EEG acquisition costs requires identifying a com-
+pact channel subset while preserving task-relevant neural
+information. Classical filter-based methods rank electrodes
+using statistical criteria such as ReliefF or normalized mutual
+information (Zhang et al. 2016; Wang, Hu, and Song 2019).
+More recent studies have explored graph- and attention-based
+channel selection (Lin et al. 2023), metaheuristic subset op-
+timization (Kouka et al. 2023), and brain-network-guided
+electrode screening (Qu et al. 2024; Valderrama and She-
+oran 2025). Nevertheless, these methods generally deter-
+mine channel utility from classification performance, fea-
+ture statistics, or attention weights derived from observed
+data, while cross-subject robustness is evaluated after rather
+than directly optimized during selection. In contrast, TACL-
+DG explicitly incorporates cross-subject transferability into
+channel learning by embedding a globally shared hard Top-K
+mask into source-to-source meta-transfer tasks.
+Method
+This section presents our proposed TACL-DG, which learns
+a fixed K-channel sensing interface from full-channel source
+recordings for deployment on unseen subjects. As illustrated
+in Figure 1, TACL-DG evaluates a globally shared hard Top-
+K mask through source-to-source meta-transfer episodes and
+coordinates the resulting subject-conditioned objectives via
+Pareto gradient aggregation. This sparse transfer signal is
+complemented by a training-only full-channel classification
+loss that directly supervises the global predictor. Once train-
+ing is complete, the learned mask is fixed and used to instanti-
+ate a structurally sparse predictor for target-subject inference.
+Problem Formulation
+Let Ds = {Ds
+i }N
+i=1 denote the labeled domains collected
+from N source subjects, where each subject constitutes
+an individual domain. The i-th source domain is given by
+Ds
+i = {(xs
+ij, ys
+ij)}ni
+j=1, where xs
+ij ∈RC×d contains C EEG
+channels with d features per channel, and ys
+ij ∈{1, . . . , L}
+
+
+…
+Learnable 
+channel scores 𝓏
+𝒟1
+s
+𝒟2
+s
+𝒟M
+s
+Source Domains
+Exact-K STE 
+Mask
+0 0 1
+…
+0
+1
+1
+ℛ steps
+𝑓𝜃
+𝑓𝜃1′
+ℛ steps
+𝑓𝜃
+𝑓𝜃i
+′
+ℛ steps
+𝑓𝜃
+𝑓𝜃M
+′
+Support S1
+Support Si
+Support SM
+Queries Q−1
+Queries Q−i
+Queries Q−M
+T1
+Ti
+TM
+Query 
+evaluation
+Query 
+evaluation
+Query 
+evaluation
+T1
+Ti
+TM
+Pareto Gradient
+Aggregator
+Weighted 
+Transfer Loss ℓtr
+Meta Update
+(𝜃,𝓏)
+Step 3. Pareto-Aggregated 
+Meta-Update
+Step 2. Source-to-Source Meta-Transfer Evaluation
+Step 1. Exact-K Mask Construction
+𝓏fixed
+𝓏fixed
+𝓏fixed
+Figure 1: Overview of TACL-DG. A globally shared hard Top-K mask is evaluated through source-to-source meta-transfer
+tasks, whose objectives are coordinated by Pareto gradient aggregation to jointly optimize the predictor and channel scores.
+is the corresponding emotion label. Here, L denotes the total
+number of emotion classes. The source domains share the
+same channel and label spaces but may follow different joint
+distributions.
+Under exact-budget domain generalization, deployment on
+the unseen target subject is restricted to exactly K < C
+channels. Using only the full-channel recordings from the
+source domains Ds, we aim to learn a predictor fθ together
+with a globally shared binary channel mask
+m ∈MK =
+
+m ∈{0, 1}C | ∥m∥0 = K
+	
+.
+(1)
+After training, the learned mask m∗determines the fixed
+channel subset
+I∗= {c | m∗
+c = 1},
+|I∗| = K.
+(2)
+At deployment, only the channels indexed by I∗are acquired
+from the unseen target subject, yielding xt
+I∗∈RK×d. The
+trained predictor is accordingly converted into a structurally
+sparse predictor fθ∗
+I∗: RK×d →RL that operates directly
+on this input.
+Exact-Budget Channel Learning
+Direct optimization over the discrete feasible set MK is not
+amenable to gradient-based learning. TACL-DG therefore
+parameterizes channel selection using a globally shared score
+vector z ∈RC, where zc represents the relative selection
+preference for channel c. The scores are shared across source
+domains and meta-transfer tasks, thereby inducing a common
+channel subset rather than subject-specific configurations.
+Let IK(z) denote the indices of the K largest scores. The
+corresponding hard Top-K mask is defined as
+IK(z) = TopK(z, K),
+hc(z) =
+1,
+c ∈IK(z),
+0,
+otherwise,
+c = 1, . . . , C.
+(3)
+By construction, h(z) ∈MK, so exactly K channels are
+active in each sparse forward pass.
+Although the hard Top-K operator satisfies the cardinality
+constraint exactly, it is non-differentiable with respect to z.
+We therefore employ a straight-through estimator (Bengio,
+Léonard, and Courville 2013) to propagate task gradients to
+the channel scores. Specifically, we compute a continuous
+surrogate gate as s = σ(z) and construct the training-time
+mask as
+em = s + stopgrad (h(z) −s) .
+(4)
+The stopgrad(·) operator preserves its argument in the for-
+ward pass while blocking its gradient during backpropaga-
+tion. Consequently, em = h(z) in the forward pass, whereas
+its gradient with respect to z is inherited from s. With em
+broadcast along the feature dimension, x ⊙em retains the
+original input shape while activating exactly K channel rows.
+Within each source-to-source meta-transfer task, the same
+globally shared hard mask is applied to the support and query
+computations, allowing the subsequent transfer objectives to
+optimize z according to the cross-subject utility of a common
+K-channel subset.
+Transferability-Aware Source-to-Source Learning
+To optimize the channel scores for cross-subject transfer,
+we construct episodic source-to-source tasks following the
+meta-learning formulation of MLDG (Li et al. 2018a; Finn,
+
+
+Abbeel, and Levine 2017). At each meta-iteration, we sample
+a domain index set B ⊆{1, . . . , N} with |B| = M and draw
+a support batch Si and a query batch Qi from each domain
+i ∈B. Each sampled domain serves in turn as the adaptation
+domain, while the other domains evaluate transfer from the
+adapted predictor. This produces one meta-transfer task per
+adaptation domain:
+Ei = (Si, Q−i) ,
+Q−i = {Qj | j ∈B \ {i}} .
+(5)
+Within task Ei, the predictor is adapted on Si under the cur-
+rent globally shared hard mask. We define the corresponding
+adaptation loss as
+Ladp
+i
+(θ, z) =
+1
+|Si|
+X
+(x,y)∈Si
+ℓCE (fθ (x ⊙em(z)) , y) ,
+(6)
+where ℓCE denotes the cross-entropy loss. Starting from the
+global predictor parameters, R inner-loop updates are per-
+formed as
+θ(0)
+i
+= θ,
+θ(r+1)
+i
+= θ(r)
+i
+−η∇θ(r)
+i Ladp
+i
+
+θ(r)
+i , z
+
+,
+(7)
+for r = 0, . . . , R−1, where η is the inner-loop learning rate.
+Only the predictor parameters are updated in the inner loop;
+z is not adapted separately for individual tasks and remains
+a shared outer-loop parameter.
+The adapted predictor is then evaluated on the query batch
+from every other sampled domain. For j ∈B \ {i}, the
+directed transfer loss from adaptation domain i to evaluation
+domain j is
+Ltr
+i→j =
+1
+|Qj|
+X
+(x,y)∈Qj
+ℓCE
+
+fθ(R)
+i
+(x ⊙em(z)) , y
+
+.
+(8)
+The transfer losses associated with adaptation domain i are
+averaged to obtain
+Ti =
+1
+M −1
+X
+j∈B\{i}
+Ltr
+i→j.
+(9)
+Each
+meta-iteration
+therefore
+yields
+M
+adaptation-
+conditioned objectives {Ti}i∈B. These objectives jointly su-
+pervise the predictor and channel scores through transfer
+performance across source subjects.
+Pareto Gradient Aggregation
+Each transfer objective Ti measures the average query loss
+obtained after adapting the predictor to source subject i under
+the globally shared K-channel mask. Because EEG distribu-
+tions vary across subjects, the inner loop produces subject-
+dependent parameter trajectories θ(R)
+i
+. The same channel
+configuration may therefore exhibit different transfer behav-
+ior across adaptation subjects, such that an update that im-
+proves one objective may be ineffective or detrimental for
+another. Uniform averaging assigns identical importance to
+all objectives but does not explicitly account for these inter-
+actions (Yu et al. 2020; Liu et al. 2021).
+We therefore treat the M adaptation-conditioned objec-
+tives as a multi-objective optimization problem over the pre-
+dictor parameters and channel scores:
+min
+θ,z T(θ, z) = [Ti(θ, z)]i∈B .
+(10)
+The multi-objective formulation seeks a Pareto-stationary
+solution, at which no common descent direction exists for
+all transfer objectives. To this end, we employ the Multi-
+ple Gradient Descent Algorithm (MGDA) (Désidéri 2012),
+which adaptively determines the aggregation weights from
+the local geometry of the objective gradients.
+For each objective, we compute
+gi = ∇(θ,z)Ti(θ, z),
+i ∈B.
+(11)
+These gradients characterize how the shared predictor and
+channel scores affect transfer after adaptation to different
+source subjects. We construct the Gram matrix G ∈RM×M
+with entries Gij = g⊤
+i gj. A negative entry indicates lo-
+cally conflicting descent directions, whereas a positive entry
+indicates local compatibility.
+MGDA searches for the convex combination of objective
+gradients that is closest to the origin:
+α∗= arg
+min
+α∈∆M−1
+
+X
+i∈B
+αigi
+
+2
+2
+= arg
+min
+α∈∆M−1 α⊤Gα,
+(12)
+where ∆M−1 = {α ≥0 | 1⊤α = 1} is the probability sim-
+plex. Let g∗= P
+i∈B α∗
+i gi denote the resulting aggregate
+gradient. The simplex constraint places g∗in the convex hull
+of the objective gradients, and the optimality condition of
+the minimum-norm problem gives g⊤
+i g∗≥∥g∗∥2
+2 for every
+i ∈B. If g∗= 0, the origin lies in this convex hull, sat-
+isfying the first-order condition for Pareto stationarity. Oth-
+erwise, g⊤
+i (−g∗) < 0 for every objective, so −g∗provides
+a common descent direction. MGDA therefore either identi-
+fies an update that decreases all sampled objectives to first
+order or reaches a Pareto-stationary point. Following (Sener
+and Koltun 2018), we solve the quadratic problem using the
+Frank–Wolfe procedure detailed in Appendix A.
+Using the optimized coefficients, which are detached and
+treated as constants during the outer update, we define the
+coordinated transfer loss as
+Ltr =
+X
+i∈B
+α∗
+i Ti.
+(13)
+Overall Training Objective
+The transfer objective trains the predictor through adaptation-
+conditioned K-channel support and query computations. To
+additionally exploit the complementary supervision available
+in full-channel source recordings, we introduce a training-
+only classification loss over the support sets:
+Lsup(θ) = 1
+M
+X
+i∈B
+1
+|Si|
+X
+(x,y)∈Si
+ℓCE(fθ(x), y) .
+(14)
+This objective is evaluated at the global parameters θ and
+provides direct within-domain supervision for the shared pre-
+dictor.
+
+
+The overall training objective is defined as
+Loverall(θ, z) = Lsup(θ) + Ltr(θ, z).
+(15)
+The former updates only θ, whereas the latter jointly opti-
+mizes θ and the channel scores z. Consequently, the shared
+predictor receives both direct source-domain supervision and
+cross-subject transfer supervision, while channel selection is
+governed exclusively by transferability under the exact bud-
+get.
+Sparse Target-Subject Inference
+After training, we instantiate m∗= h(z∗) and fix the re-
+sulting channel set I∗= IK(z∗) before target-subject infer-
+ence. At deployment, a target sample is acquired directly as
+xt
+I∗∈RK×d, so unselected channels need not be measured
+or supplied to the predictor.
+To instantiate a structurally sparse predictor, let W(1) ∈
+RH×Cd denote the first-layer weight matrix acting on the
+vectorized input. We partition it by channel as W(1) =
+[W(1)
+1 , . . . , W(1)
+C ], where W(1)
+c
+∈RH×d. Writing the se-
+lected indices as i∗
+1 < · · · < i∗
+K, we retain only the corre-
+sponding blocks:
+W(1)
+I∗= [W(1)
+i∗
+1 , . . . , W(1)
+i∗
+K ] ∈RH×Kd.
+(16)
+Let θ∗
+I∗denote the resulting parameters, with the first-layer
+bias and all subsequent layers inherited from θ∗. When the
+selected channels are arranged in the same order, the resulting
+sparse predictor is functionally equivalent to applying the
+learned hard mask to the full predictor:
+fθ∗
+I∗(xt
+I∗) = fθ∗(xt ⊙h(z∗)).
+(17)
+This conversion requires no retraining and removes H(C −
+K)d first-layer weights. The target prediction is then obtained
+as byt = arg max[fθ∗
+I∗(xt
+I∗)].
+Experiments
+Datasets
+We evaluate TACL-DG on three public EEG emotion
+datasets: SEED (Zheng and Lu 2015), SEED-IV (Zheng et al.
+2019), and DEAP (Koelstra et al. 2011).
+SEED and SEED-IV contain 62-channel EEG record-
+ings from 15 subjects across three sessions. Following prior
+work (Zhao, Yan, and Lu 2021; Wang, Zhang, and Tang
+2024), we use the provided differential entropy (DE) fea-
+tures from the first session. SEED comprises 15 trials asso-
+ciated with negative, neutral, and positive emotions, whereas
+SEED-IV comprises 24 trials covering neutral, sad, fear, and
+happy emotions. The five-band DE features from 62 channels
+yield a 310-dimensional feature vector for each sample.
+DEAP contains 32-channel EEG recordings from 32 sub-
+jects, each of whom viewed 40 one-minute music videos.
+We construct two binary recognition tasks based on the self-
+reported arousal and valence ratings, denoted by DEAP-A
+and DEAP-V, respectively. Ratings greater than or equal to
+5 are assigned to the high class, and the remaining ratings
+to the low class. The stimulus recordings are segmented into
+non-overlapping 1-second windows, from which DE features
+are extracted over five frequency bands. The five-band DE
+features from 32 channels yield a 160-dimensional feature
+vector for each sample.
+Implementation Details
+To ensure a fair comparison with existing methods, we fol-
+low established experimental protocols (Zhao, Yan, and Lu
+2021; Wang, Zhang, and Tang 2024). We adopt leave-one-
+subject-out (LOSO) cross-validation, treating each subject
+in turn as the target domain and the remaining subjects as
+source domains. We report the mean accuracy and standard
+deviation across all target subjects.
+Regarding model hyperparameters, the predictor consists
+of four fully connected layers, with all three intermediate
+dimensions set to 64. A fixed budget of 12 channels is used for
+all tasks. The model is trained using RMSprop with a learning
+rate of 1e−3, weight decay of 1e−5, and a batch size of 96.
+At each meta-iteration, three source domains are sampled,
+and the predictor is adapted for 1 inner-loop step with a
+learning rate of 1e−3 using second-order meta-gradients.
+The maximum number of Frank–Wolfe iterations and the
+convergence tolerance are set to 50 and 1e−6, respectively.
+To ensure reproducibility, the random seed is fixed to 20.
+Additional implementation details are provided in the code
+repository.
+Main Results
+We compare TACL-DG with an MLP baseline and repre-
+sentative methods for cross-subject EEG domain general-
+ization. DGDANN and DResNet employ adversarial learn-
+ing (Ma et al. 2019); GMSS (Li et al. 2022) and CLISA (Shen
+et al. 2022) learn transferable representations through self-
+supervised and contrastive objectives; MAS-DGAT-Net (Liu
+et al. 2024) models spatial dependencies with dynamic graph
+attention; and DMMR (Wang, Zhang, and Tang 2024) and
+RSM-CoDG (Wu et al. 2026) improve generalization through
+reconstruction and collaborative learning, respectively.
+As shown in Table 1, TACL-DG achieves the highest mean
+accuracy across all four tasks. Its consistent performance
+across datasets with different electrode configurations and la-
+bel spaces supports the effectiveness of the proposed method
+under cross-subject settings. Notably, these results are ob-
+tained using a fixed 12-channel subset at deployment, indicat-
+ing that effective cross-subject recognition can be maintained
+under a substantially reduced acquisition budget. To com-
+plement the accuracy-based evaluation, Appendix B reports
+macro-F1 and Cohen’s κ for TACL-DG, while Appendix C
+evaluates robustness across random seeds.
+Ablation Study
+We conduct ablation experiments on SEED and SEED-IV
+to examine the contributions of the training components and
+compare alternative channel-learning strategies. The compo-
+nent and channel-learning results are summarized in Table 2.
+Component ablations. We evaluate three variants of TACL-
+DG. “w/o Meta-Learning” removes the inner-loop adaptation
+and instead optimizes the full-channel and sparse-channel
+
+
+Method
+SEED
+SEED-IV
+DEAP-A
+DEAP-V
+MLP
+81.18 ± 6.38
+64.22 ± 12.19
+63.02 ± 7.31
+63.71 ± 7.99
+DGDANN
+82.27 ± 5.99
+67.25 ± 11.51
+64.75 ± 7.95
+67.22 ± 6.55
+DResNet
+83.36 ± 4.58
+72.47 ± 10.45
+71.29 ± 7.25
+68.55 ± 4.89
+GMSS
+86.52 ± 6.22
+73.48 ± 7.41
+–
+–
+CLISA
+86.40 ± 6.40
+–
+–
+–
+MAS-DGAT-Net
+80.02 ± 5.79
+70.22 ± 9.12
+64.76 ± 5.02
+62.86 ± 5.34
+DMMR
+88.27 ± 5.62
+72.70 ± 8.01
+–
+–
+RSM-CoDG
+86.35 ± 7.17
+71.59 ± 9.78
+–
+–
+TACL-DG
+89.60 ± 3.12
+74.54 ± 7.43
+74.19 ± 6.79
+71.90 ± 5.71
+Table 1: Accuracy (%) comparison of TACL-DG and existing methods on SEED, SEED-IV, DEAP-A, and DEAP-V.
+Method
+SEED
+SEED-IV
+Component Ablations
+w/o Meta-Learning
+82.94 ± 7.09
+68.38 ± 10.48
+w/o Global Support
+84.03 ± 6.91
+64.33 ± 11.38
+w/o Pareto Aggregation
+88.03 ± 3.19
+73.11 ± 9.85
+Channel-Learning Strategies
+Full-Channel Input
+83.61 ± 6.03
+66.89 ± 11.42
+Random Top-K
+79.73 ± 4.25
+65.54 ± 9.88
+Soft Channel Gating
+79.80 ± 6.18
+64.77 ± 11.90
+TACL-DG
+89.60 ± 3.12
+74.54 ± 7.43
+Table 2: Ablation studies on SEED and SEED-IV (%).
+objectives directly on pooled source batches; “w/o Global
+Support” removes the full-channel support objective, leav-
+ing the predictor and channel scores to be learned solely
+from the episodic transfer objectives; “w/o Pareto Aggrega-
+tion” replaces the MGDA-derived coefficients with uniform
+weights.
+Removing either meta-learning or global support super-
+vision leads to substantial performance degradation on both
+datasets. The former result supports the use of adaptation-
+conditioned source-to-source tasks for assessing channel util-
+ity under simulated subject shift, while the latter highlights
+the importance of full-channel source supervision for learn-
+ing a stable shared predictor. Uniform aggregation also re-
+sults in consistently lower performance, although the degra-
+dation is less pronounced. This indicates that Pareto aggre-
+gation provides a complementary benefit by coordinating the
+transfer objectives induced by different adaptation subjects.
+Channel-learning strategies. We further compare TACL-
+DG with three alternative channel-learning strategies. “Full-
+Channel Input” removes channel selection and retains all
+electrodes. “Random Top-K” uses a fixed randomly selected
+subset, providing an unoptimized counterpart under the same
+deployment cardinality. “Soft Channel Gating” learns con-
+tinuous sigmoid gates and converts them into a hard Top-K
+subset only at inference. In contrast, TACL-DG evaluates its
+sparse training branches under a discrete hard Top-K struc-
+ture through the STE.
+TACL-DG consistently outperforms all three alternatives
+4
+8
+12
+16
+20
+24
+Selected channels (K)
+(a)
+70
+75
+80
+85
+90
+Accuracy (%)
+SEED
+SEED-IV
+DEAP-V
+DEAP-A
+4
+8
+12
+16
+20
+24
+62
+Selected channels (K)
+(b)
+0
+20
+40
+60
+Params / FLOPs (×103)
+12.42
+24.45
+28.42
+56.45
+Parameters
+FLOPs
+Figure 2: Effects of the channel budget K on recognition per-
+formance and deployment complexity. (a) Mean accuracy
+on SEED, SEED-IV, DEAP-A, and DEAP-V under differ-
+ent channel budgets. (b) Numbers of parameters and FLOPs
+of the physically pruned deployment model under the 62-
+channel input configuration.
+on both datasets. Its advantage over Full-Channel Input in-
+dicates that retaining all available electrodes does not neces-
+sarily improve cross-subject recognition under the evaluated
+setting. The comparison with Random Top-K demonstrates
+the benefit of optimizing the channel subset rather than rely-
+ing on dimensionality reduction alone. The inferior perfor-
+mance of Soft Channel Gating further supports evaluating
+the sparse predictor under a hard cardinality constraint dur-
+ing optimization. Collectively, these results attribute the ob-
+served gains to transferability-aware channel learning under
+the prescribed deployment budget.
+Effect of Channel Budget and Model Complexity
+We investigate the sensitivity of TACL-DG to the channel
+budget while keeping all other experimental settings fixed.
+As shown in Figure 2(a), recognition performance varies
+non-monotonically across all four tasks. SEED and SEED-
+IV improve as K increases to 12 and generally deteriorate
+when additional channels are retained. The two DEAP tasks
+exhibit comparatively flatter but task-dependent variations,
+remaining competitive over several channel budgets. These
+results indicate that the marginal utility of additional elec-
+trodes depends on the recognition task and that increasing
+the acquisition budget does not necessarily improve cross-
+subject generalization.
+Figure 2(b) further quantifies the deployment complexity
+under the 62-channel input configuration. Physical input-
+
+
+MLP
+DGDANN
+DResNet
+TACL-DG
+Method
+65
+70
+75
+80
+85
+90
+Accuracy (%)
+TACL-DG
+NMI
+Attention
+All Channels
+ReliefF
+Figure 3: Two-stage evaluation of channel subsets on SEED.
+Each selection strategy first identifies a fixed 12-channel sub-
+set, after which each predictor is retrained from scratch using
+only the selected channels. The All channels condition retains
+all 62 electrodes.
+layer pruning removes both the unselected input dimensions
+and their associated model parameters, causing the parame-
+ter count and FLOPs to increase approximately linearly with
+K. At K = 12, the deployment model retains only 19.35%
+of the available channels while reducing the parameter count
+and FLOPs by 56.30% and 56.69%, respectively, relative
+to the full-channel model. Overall, the analysis shows that
+the prespecified budget K = 12 provides consistently com-
+petitive performance across all four tasks while supporting
+a compact sensing configuration and reduced deployment
+complexity.
+Analysis of the Learned Channel Subset
+We conduct a two-stage evaluation on SEED to determine
+whether the learned subset remains useful beyond the pre-
+dictor used during channel learning. For each LOSO fold,
+TACL-DG, attention-based selection (Bai et al. 2025), Reli-
+efF (Zhang et al. 2016), and NMI (Wang, Hu, and Song 2019)
+are fitted exclusively on the source subjects to identify a 12-
+channel subset. The resulting subset is fixed within that fold.
+MLP, DGDANN, DResNet, and TACL-DG are then retrained
+from scratch on the source subjects using the corresponding
+subset and evaluated on the held-out target subject. The full-
+channel condition follows the same training and evaluation
+procedure while retaining all 62 electrodes. This separation
+between subset discovery and predictor training isolates the
+utility of the selected input structure from the parameters
+learned during channel selection.
+As shown in Figure 3, the subset identified by TACL-
+DG achieves the highest mean accuracy for every evalu-
+ated predictor and consistently exceeds the corresponding
+full-channel condition. Its advantage also persists for MLP,
+DGDANN, and DResNet, which are trained independently
+of the TACL-DG channel-learning process. By contrast, the
+attention-, ReliefF-, and NMI-based subsets yield less con-
+sistent performance across predictors. These results indicate
+that transferability-aware channel learning identifies a com-
+pact input structure whose utility extends across different
+recognition models, rather than relying solely on model-
+specific co-adaptation between the selector and predictor.
+(a) TACL-DG
+(b) ReliefF
+(c) NMI
+(d) Attention
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Figure 4: Channel-selection frequency across 15 LOSO folds
+on SEED. Color denotes the proportion of folds in which each
+electrode belongs to the selected 12-channel subset.
+Figure 4 shows that ReliefF, NMI, and attention-based
+selection favor lateral temporal electrodes, while TACL-
+DG also covers frontal, central, and parietal sites. Affec-
+tive appraisal and regulation interact with sensory processing
+and attention (Pessoa 2008). For audiovisual stimuli, frontal
+channels may reflect appraisal, while temporal and parietal
+channels may capture sensory cues (Niaki et al. 2025). Com-
+plementary regional cues may aid cross-subject transfer (Fig-
+ure 3); To further discuss the stability of channel selection,
+we examine in Appendix E how the selected subsets differ
+across datasets and how consistent they are across random
+seeds and LOSO folds.
+Conclusion
+In this work, we formulated cross-subject EEG emotion
+recognition under a strict acquisition constraint as exact-
+budget domain generalization and introduced TACL-DG to
+jointly learn a generalizable predictor and a fixed K-channel
+subset exclusively from source subjects. TACL-DG com-
+bines full-channel source supervision with source-to-source
+meta-transfer under an STE-optimized hard Top-K mask,
+while Pareto gradient aggregation coordinates the transfer
+objectives induced by different adaptation subjects. Across
+three datasets, TACL-DG achieves competitive recognition
+accuracy using a fixed 12-channel subset. The ablation and
+cross-model analyses further support the contribution of
+transferability-aware subset learning, while physical prun-
+ing reduces both model parameters and FLOPs by approx-
+imately 56% under the 62-channel configuration. These re-
+sults demonstrate the value of jointly optimizing the predictor
+and its deployment input structure.
+
+
+Acknowledgments
+This work is supported in part by the National Natural
+Science Foundation of China under Grants 62374121 and
+61974109, and in part by the Fundamental Research Funds
+for the Central Universities and the Postgraduate Innovation
+Fund of Xidian University under Grant YJSJ26014.
+References
+Alarcao, S. M.; and Fonseca, M. J. 2017. Emotions recog-
+nition using EEG signals: A survey. IEEE transactions on
+affective computing, 10(3): 374–393.
+Apicella, A.; Arpaia, P.; D’Errico, G.; Marocco, D.; Mas-
+trati, G.; Moccaldi, N.; and Prevete, R. 2024. Toward cross-
+subject and cross-session generalization in EEG-based emo-
+tion recognition: Systematic review, taxonomy, and methods.
+Neurocomputing, 604: 128354.
+Apicella, A.; Arpaia, P.; Isgro, F.; Mastrati, G.; and Moccaldi,
+N. 2022.
+A survey on EEG-based solutions for emotion
+recognition with a low number of channels. IEEE Access,
+10: 117411–117428.
+Bai, Y.; Yang, L.; Gao, R.; Wang, Q.; Song, J.; and Yao, K.
+2025. EEG Channel Selection Algorithm Based on Atten-
+tion Mechanism for Emotion Recognition. In 2025 IEEE In-
+ternational Conference on Bioinformatics and Biomedicine
+(BIBM), 6950–6957. IEEE.
+Bengio, Y.; Léonard, N.; and Courville, A. 2013. Estimat-
+ing or propagating gradients through stochastic neurons for
+conditional computation. arXiv:1308.3432.
+Désidéri, J.-A. 2012. Multiple-gradient descent algorithm
+(MGDA) for multiobjective optimization. Comptes Rendus.
+Mathématique, 350(5-6): 313–318.
+Finn, C.; Abbeel, P.; and Levine, S. 2017. Model-agnostic
+meta-learning for fast adaptation of deep networks. In In-
+ternational conference on machine learning, 1126–1135.
+PMLR.
+He, H.; and Wu, D. 2019.
+Transfer learning for brain–
+computer interfaces: A Euclidean space data alignment ap-
+proach.
+IEEE Transactions on Biomedical Engineering,
+67(2): 399–410.
+Koelstra, S.; Muhl, C.; Soleymani, M.; Lee, J.-S.; Yazdani,
+A.; Ebrahimi, T.; Pun, T.; Nijholt, A.; and Patras, I. 2011.
+Deap: A database for emotion analysis; using physiological
+signals. IEEE transactions on affective computing, 3(1): 18–
+31.
+Kommineni, A.; Zhou, E.; Avramidis, K.; Feng, T.; and
+Narayanan, S. 2026. A Multi-dimensional Framework for
+Evaluating Generalization in EEG Foundation Models. In
+Conference on Health, Inference, and Learning, 221–244.
+PMLR.
+Kouka, N.; Fourati, R.; Fdhila, R.; Siarry, P.; and Alimi, A. M.
+2023. EEG channel selection-based binary particle swarm
+optimization with recurrent convolutional autoencoder for
+emotion recognition.
+Biomedical Signal Processing and
+Control, 84: 104783.
+Li, D.; Yang, Y.; Song, Y.-Z.; and Hospedales, T. 2018a.
+Learning to generalize: Meta-learning for domain general-
+ization. In Proceedings of the AAAI conference on artificial
+intelligence, volume 32.
+Li, H.; Jin, Y.-M.; Zheng, W.-L.; and Lu, B.-L. 2018b. Cross-
+subject emotion recognition using deep adaptation networks.
+In International conference on neural information process-
+ing, 403–413. Springer.
+Li, T.; Yan, Y.; Dou, F.; Song, W.; and Zhang, X. 2026.
+Cross-subject generalization for EEG decoding: a survey of
+deep learning methods. Progress in Biomedical Engineering,
+8(2): 022013.
+Li, Y.; Chen, J.; Li, F.; Fu, B.; Wu, H.; Ji, Y.; Zhou, Y.; Niu, Y.;
+Shi, G.; and Zheng, W. 2022. GMSS: Graph-based multi-task
+self-supervised learning for EEG emotion recognition. IEEE
+Transactions on Affective Computing, 14(3): 2512–2525.
+Lin, X.; Chen, J.; Ma, W.; Tang, W.; and Wang, Y. 2023. EEG
+emotion recognition using improved graph neural network
+with channel selection. Computer Methods and Programs in
+Biomedicine, 231: 107380.
+Liu, B.; Liu, X.; Jin, X.; Stone, P.; et al. 2021. Conflict-
+averse gradient descent for multi-task learning. In Advances
+in neural information processing systems.
+Liu, S.; Wang, X.; Jiang, M.; An, Y.; Gu, Z.; Li, B.; and
+Zhang, Y. 2024. MAS-DGAT-Net: A dynamic graph atten-
+tion network with multibranch feature extraction and staged
+fusion for EEG emotion recognition. Knowledge-Based Sys-
+tems, 305: 112599.
+Ma, B.-Q.; Li, H.; Zheng, W.-L.; and Lu, B.-L. 2019. Reduc-
+ing the subject variability of EEG signals with adversarial
+domain generalization. In International Conference on Neu-
+ral Information Processing, 30–42. Springer.
+Msonda, J. R.; He, Z.; and Lu, C. 2021. Feature reconstruc-
+tion based channel selection for emotion recognition using
+EEG.
+In 2021 IEEE Signal Processing in Medicine and
+Biology Symposium (SPMB), 1–7. IEEE.
+Niaki, M.; Dharia, S. Y.; Chen, Y.; and Valderrama, C. E.
+2025.
+Bipartite graph adversarial network for subject-
+independent emotion recognition. IEEE Journal of Biomed-
+ical and Health Informatics, 29(10): 7234–7247.
+Pessoa, L. 2008. On the relationship between emotion and
+cognition. Nature Reviews Neuroscience, 9(2): 148–158.
+Qu, G.; Wang, F.; Bi, J.; An, Z.; Hu, F.; Li, H.; and Han,
+S. 2024. A hybrid critical channel selection framework for
+EEG emotion recognition. IEEE Sensors Journal, 24(9):
+14881–14893.
+Sener, O.; and Koltun, V. 2018. Multi-task learning as multi-
+objective optimization. Advances in neural information pro-
+cessing systems, 31.
+Shen, X.; Liu, X.; Hu, X.; Zhang, D.; and Song, S. 2022. Con-
+trastive learning of subject-invariant EEG representations for
+cross-subject emotion recognition. IEEE Transactions on Af-
+fective Computing, 14(3): 2496–2511.
+Valderrama, C. E.; and Sheoran, A. 2025. Identifying rele-
+vant EEG channels for subject-independent emotion recog-
+nition using attention network layers. Frontiers in psychiatry,
+16: 1494369.
+
+
+Wang, Y.; Zhang, B.; and Di, L. 2024. Research progress of
+EEG-based emotion recognition: A survey. ACM Computing
+Surveys, 56(11): 1–49.
+Wang, Y.; Zhang, B.; and Tang, Y. 2024. DMMR: Cross-
+subject domain generalization for EEG-based emotion recog-
+nition via denoising mixed mutual reconstruction. In Pro-
+ceedings of the AAAI conference on artificial intelligence,
+volume 38, 628–636.
+Wang, Z.-M.; Hu, S.-Y.; and Song, H. 2019. Channel selec-
+tion method for EEG emotion recognition using normalized
+mutual information. IEEE access, 7: 143303–143311.
+Wu, W.; Li, Y.; Shi, Y.; Zeng, W.; Qin, L.; Yang, Y.; Zhou,
+K.; Zhang, Z.; Siok, W. T.; and Wang, N. 2026. Region-
+aware Spatiotemporal Modeling with Collaborative Domain
+Generalization for Cross-Subject EEG Emotion Recognition.
+arXiv:2601.15615.
+Xu, X.; Jia, T.; Li, Q.; Wei, F.; Ye, L.; and Wu, X. 2021.
+EEG feature selection via global redundancy minimization
+for emotion recognition.
+IEEE Transactions on Affective
+Computing, 14(1): 421–435.
+Yang, Y.; Wang, Z.; Tao, W.; Liu, X.; Jia, Z.; Wang, B.; and
+Wan, F. 2024. Spectral-spatial attention alignment for multi-
+source domain adaptation in EEG-based emotion recogni-
+tion.
+IEEE Transactions on Affective Computing, 15(4):
+2012–2024.
+Yu, T.; Kumar, S.; Gupta, A.; Levine, S.; Hausman, K.; and
+Finn, C. 2020. Gradient surgery for multi-task learning. Ad-
+vances in neural information processing systems, 33: 5824–
+5836.
+Zhang, J.; Chen, M.; Zhao, S.; Hu, S.; Shi, Z.; and Cao,
+Y. 2016. ReliefF-based EEG sensor selection methods for
+emotion recognition. Sensors, 16(10): 1558.
+Zhao, L.-M.; Yan, X.; and Lu, B.-L. 2021. Plug-and-play do-
+main adaptation for cross-subject EEG-based emotion recog-
+nition. In Proceedings of the AAAI conference on artificial
+intelligence, volume 35, 863–870.
+Zheng, W. 2016. Multichannel EEG-based emotion recog-
+nition via group sparse canonical correlation analysis. IEEE
+Transactions on Cognitive and Developmental Systems, 9(3):
+281–290.
+Zheng, W.-L.; Liu, W.; Lu, Y.; Lu, B.-L.; Cichocki, A.; et al.
+2019. Emotionmeter: A multimodal framework for recog-
+nizing human emotions. IEEE Trans. Cybern., 49(3): 1110–
+1122.
+Zheng, W.-L.; and Lu, B.-L. 2015. Investigating critical fre-
+quency bands and channels for EEG-based emotion recog-
+nition with deep neural networks. IEEE Transactions on
+autonomous mental development, 7(3): 162–175.
+Zhou, K.; Liu, Z.; Qiao, Y.; Xiang, T.; and Loy, C. C. 2022.
+Domain generalization: A survey. IEEE transactions on pat-
+tern analysis and machine intelligence, 45(4): 4396–4415.
+Zhou, R.; Zhang, Z.; Fu, H.; Zhang, L.; Li, L.; Huang, G.;
+Li, F.; Yang, X.; Dong, Y.; Zhang, Y.-T.; et al. 2023. PR-PL:
+A novel prototypical representation based pairwise learning
+framework for emotion recognition using EEG signals. IEEE
+Transactions on Affective Computing, 15(2): 657–670.
+
+
+Appendix
+A.
+Frank–Wolfe Solver for MGDA
+At each meta-iteration, the Gram matrix G is fixed while
+solving the simplex-constrained quadratic problem intro-
+duced in the main paper. We initialize the coefficients uni-
+formly as α(0) =
+1
+M 1. At iteration r, let
+u(r) = Gα(r).
+(18)
+The Frank–Wolfe linear minimization oracle selects a vertex
+of the probability simplex:
+qr = arg min
+i∈B u(r)
+i ,
+d(r) = eqr −α(r),
+(19)
+where eqr is the one-hot vector associated with objective qr.
+The corresponding Frank–Wolfe gap is
+δr =
+ α(r)⊤u(r) −u(r)
+qr = −
+ d(r)⊤Gα(r).
+(20)
+When δr ≤ϵ, the current coefficients satisfy the prescribed
+first-order tolerance. Otherwise, exact line search along the
+feasible segment from α(r) to eqr gives
+ηr = clip[0,1]
+ 
+δr
+ d(r)⊤Gd(r)
+!
+,
+α(r+1) = α(r) + ηrd(r).
+(21)
+Because the update is a convex combination of two points
+in the simplex, every iterate remains nonnegative and sums
+to one. The procedure terminates when the Frank–Wolfe gap
+or the maximum coefficient change is at most ϵ, when the
+line-search denominator is numerically zero, or when the
+maximum number of iterations TFW is reached. We set ϵ =
+10−6 and TFW = 50. Algorithm 1 summarizes the complete
+procedure.
+B.
+Evaluation under Additional Metrics
+To complement the accuracy-based evaluation in the main
+paper, we further assess TACL-DG using macro-F1 and Co-
+hen’s κ. Macro-F1 assigns equal importance to each class,
+while Cohen’s κ measures prediction–label agreement after
+correcting for agreement expected by chance. Table 3 reports
+the mean and standard deviation across held-out subjects un-
+der the same LOSO protocol as the main experiments.
+Dataset
+Accuracy (%)
+Macro-F1
+Cohen’s κ
+SEED
+89.60 ± 3.12
+0.90 ± 0.03 0.8440 ± 0.0468
+SEED-IV
+74.54 ± 7.43
+0.73 ± 0.08 0.6584 ± 0.0969
+DEAP-A
+74.19 ± 6.79
+0.66 ± 0.09 0.3403 ± 0.1528
+DEAP-V
+71.90 ± 5.71
+0.69 ± 0.06 0.3877 ± 0.1148
+Table 3: Performance of TACL-DG under additional evalu-
+ation metrics.
+The lower κ values on DEAP should be interpreted in
+light of its chance correction. Specifically, Cohen’s κ =
+(po−pe)/(1−pe) discounts the observed agreement po by the
+expected agreement pe, which is determined by the empirical
+Algorithm 1: Frank–Wolfe solver for the MGDA coefficients
+Require: Gram matrix G, maximum iterations TFW, toler-
+ance ϵ
+1: α ←
+1
+M 1
+2: for r = 0, . . . , TFW −1 do
+3:
+u ←Gα
+4:
+q ←arg mini ui
+5:
+δ ←α⊤u −uq
+6:
+if δ ≤ϵ then
+7:
+break
+8:
+end if
+9:
+d ←eq −α
+10:
+b ←d⊤Gd
+11:
+if b ≤10−12 then
+12:
+break
+13:
+end if
+14:
+η ←clip[0,1](δ/b)
+15:
+α+ ←α + ηd
+16:
+if ∥α+ −α∥∞≤ϵ then
+17:
+α ←α+; break
+18:
+end if
+19:
+α ←α+
+20: end for
+21: return α
+class and prediction marginals. When either marginal is im-
+balanced, pe increases and κ can remain modest even when
+accuracy is comparatively high. The gap between accuracy
+and macro-F1, particularly on DEAP-A, is also consistent
+with less balanced class-wise performance. The DEAP re-
+sults therefore do not contradict the reported accuracy; rather,
+they provide a stricter view of performance after accounting
+for chance agreement and variation across classes.
+C.
+Robustness
+To assess sensitivity to stochastic optimization, we repeat
+the LOSO evaluation using five random seeds with other-
+wise identical settings. Each seed-specific entry in Table 4
+is the mean accuracy across held-out subjects, while the fi-
+nal column reports the mean and sample standard deviation
+across the five seed-level accuracies.
+Dataset
+Seed 20 Seed 21 Seed 22 Seed 23 Seed 24
+Mean±Std.
+SEED
+89.60
+87.90
+88.17
+87.62
+87.72
+88.20 ± 0.81
+SEED-IV
+74.54
+73.60
+75.28
+73.65
+73.05
+74.02 ± 0.88
+DEAP-A
+74.19
+73.23
+73.67
+73.82
+73.93
+73.77 ± 0.36
+DEAP-V
+71.90
+73.41
+73.49
+73.27
+73.94
+73.20 ± 0.77
+Table 4: Accuracy (%) of TACL-DG across five random
+seeds.
+The small across-seed standard deviations indicate that
+TACL-DG remains stable across random initializations and
+source-domain sampling sequences.
+
+
+D.
+Parameter Sensitivity Analysis
+We analyze the sensitivity of TACL-DG to the number of
+source domains sampled per meta-iteration, denoted by M,
+and the number of inner-loop adaptation steps, denoted by
+R. We vary one parameter at a time while keeping all other
+settings fixed. Figure 5 reports the mean accuracy and stan-
+dard deviation across LOSO target subjects on SEED and
+SEED-IV.
+2
+3
+5
+6
+7
+Number of domains per iteration
+(a)
+70
+75
+80
+85
+90
+Accuracy (%)
+SEED
+SEED-IV
+1
+3
+5
+7
+9
+Number of inner steps
+(b)
+SEED
+SEED-IV
+Figure 5: Sensitivity to episodic meta-training parameters on
+SEED and SEED-IV. (a) Accuracy with different numbers
+of source domains sampled per meta-iteration. (b) Accuracy
+with different numbers of inner-loop adaptation steps. Error
+bars denote the standard deviation across LOSO target sub-
+jects.
+Number of domains per iteration. As shown in Figure 5(a),
+the performance on both datasets remains relatively stable
+across the tested values of M. The mean accuracy varies
+within approximately 2.1% on SEED and 1.7% on SEED-
+IV, with overlapping standard-deviation ranges across the
+settings. The default M = 3 achieves the highest mean ac-
+curacy on both datasets.
+Number of inner-loop steps. Figure 5(b) shows similarly
+stable performance for R ∈{1, 3, 5, 7, 9}. SEED remains
+close to 89%, while the variations on SEED-IV are small
+relative to the across-subject standard deviations. We there-
+fore retain the default R = 1. Overall, TACL-DG is robust
+to both meta-training parameters over the evaluated ranges.
+E.
+Stability of Channel Selection
+TACL-DG jointly learns a channel subset and a predictor un-
+der a fixed channel budget. We examine how the learned sub-
+sets vary across LOSO folds, datasets, and random seeds to
+characterize the consistency of electrode selection under dif-
+ferent training conditions. Specifically, we assess sensitivity
+to source-subject composition across LOSO folds, compare
+selection patterns across datasets, and evaluate reproducibil-
+ity across repeated runs with different random seeds.
+Consistency across LOSO folds. We quantify electrode se-
+lection frequency as the proportion of LOSO folds in which
+each electrode belongs to the learned 12-channel subset, us-
+ing 15 folds for SEED and SEED-IV and 32 folds for DEAP-V
+and DEAP-A. Table 5 lists the 12 most frequently selected
+electrodes for each task.
+Task
+Channels (selection frequency, %)
+SEED
+T7 (93.3), P2 (73.3), F8 (60.0), C1 (60.0),
+FPZ (53.3), CP2 (53.3), P3 (53.3), P1 (53.3),
+F2 (46.7), T8 (46.7), CB2 (46.7), FP1 (33.3)
+SEED-IV P2 (73.3), CP6 (66.7), FC1 (60.0), FPZ (53.3),
+T7 (53.3), CZ (53.3), FT7 (46.7), CP3 (46.7),
+P5 (46.7), PZ (46.7), FP2 (40.0), CPZ (40.0)
+DEAP-V
+FC2 (81.2), CP6 (75.0), P4 (71.9), PO4 (71.9),
+Fz (59.4), FP1 (56.2), F7 (56.2), AF4 (56.2),
+O2 (56.2), Oz (53.1), C3 (50.0), CP5 (46.9)
+DEAP-A
+O2 (65.6), FP1 (62.5), C4 (62.5), FC1 (56.2),
+O1 (56.2), AF4 (56.2), FC2 (56.2), F7 (53.1),
+PO3 (53.1), Fz (53.1), F8 (43.8), Cz (43.8)
+Table 5: Electrode selection frequencies across LOSO folds.
+For each task, the 12 most frequently selected electrodes are
+listed in descending order. Values in parentheses denote the
+percentage of folds in which each electrode is selected. The
+entries summarize individual electrode frequencies across
+folds.
+The selection frequencies reveal recurring preferences for
+certain electrodes across LOSO folds, with T7 selected in
+14 of 15 folds (93.3%) on SEED. Nevertheless, no electrode
+is selected in every fold of any task, and the overall chan-
+nel configuration varies across folds. This variability may
+reflect inter-subject differences and stochastic optimization:
+each LOSO fold changes the source-subject composition and
+the source-to-source transfer tasks, potentially altering the
+estimated predictive utility of individual electrodes. When
+electrodes near the Top-K threshold receive similar scores,
+small ranking changes can alter subset membership.
+Selection patterns across datasets. Figure 6 compares elec-
+trode selection frequencies across four recognition tasks
+for TACL-DG, ReliefF, NMI, and attention-based selection.
+TACL-DG exhibits spatially distributed selection patterns
+across tasks, while the locations of frequently selected elec-
+trodes vary. On SEED and SEED-IV, recurring selections
+span temporal, frontal, central, and parietal sites. On DEAP-
+V, prominent selections include right frontocentral and pos-
+terior sites, whereas DEAP-A shows more pronounced bi-
+lateral occipital selections alongside frontal and central
+coverage. The differences between DEAP-V and DEAP-A,
+which share the same electrode configuration, further indi-
+cate task-dependent selection preferences. ReliefF, NMI, and
+attention-based selection also exhibit changes across datasets
+and tasks. These observations suggest that channel selection
+reflects dataset- and task-specific predictive information.
+Consistency across random seeds. We examine the repro-
+ducibility of aggregate channel preferences across five ran-
+dom seeds (20–24). For each seed, we aggregate electrode
+selection counts over all LOSO folds using the channel sub-
+sets and retain the 12 most frequently selected electrodes,
+breaking ties by the original dataset channel order. Table 6
+groups electrodes by this frequency.
+A core set of electrodes appears in all five aggregated
+lists. On SEED, this set comprises F8, T7, T8, P1, and P2.
+SEED-IV, DEAP-V, and DEAP-A each retain two electrodes
+
+
+SEED
+TACL-DG
+ReliefF
+NMI
+Attention
+SEED-IV
+DEAP-V
+DEAP-A
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Selection frequency
+Figure 6: Electrode selection frequencies across datasets and recognition tasks. Rows correspond to SEED, SEED-IV, DEAP-V,
+and DEAP-A, and columns correspond to TACL-DG, ReliefF, NMI, and attention-based selection. Color denotes the proportion
+of LOSO folds in which each electrode is included in the selected 12-channel subset.
+across all five lists: T7 and P2, C3 and FC2, and FP1 and
+AF4, respectively. Other electrodes occur less consistently,
+indicating variation in aggregate selection preferences across
+random seeds. The LOSO partitions remain the same across
+seeds, while training randomness can alter the learned sub-
+sets and their resulting frequency rankings.
+F.
+Limitations
+The selected channel configuration varies across subject
+splits, datasets, and random seeds, as shown in Appendix E.
+Changes in source-subject composition and recognition tasks
+can alter the predictive utility of individual electrodes, while
+training randomness can affect their learned rankings. The
+current objective optimizes transfer performance under a
+channel budget without explicitly enforcing selection con-
+sistency across these conditions. Consequently, each trained
+model uses a fixed subset at deployment, but independently
+trained models may select different electrodes. This variabil-
+ity complicates the use of a common hardware layout across
+training populations and tasks.
+TACL-DG jointly learns the channel subset and predictor
+for a prespecified budget K. This budget determines the num-
+ber of active channels during sparse training and the input di-
+mensions retained in the pruned deployment model. Channel
+scores and predictor parameters are therefore optimized for
+the chosen acquisition configuration. Changing K requires
+rerunning joint channel selection and predictor training in
+the current workflow. Evaluating several budgets or adapt-
+ing the model to devices with different channel capacities
+consequently requires separate training runs, increasing the
+computational cost of deployment preparation.
+
+
+Task
+Frequency (seeds)
+Electrodes
+SEED
+100% (5/5)
+F8, T7, T8, P1, P2
+80% (4/5)
+FPZ, C1, P3
+60% (3/5)
+CPZ, CP2
+40% (2/5)
+FP2, AF4, F2, FT7, O2
+20% (1/5)
+FP1, F4, C4, CP3, CP4, OZ, CB2
+SEED-IV
+100% (5/5)
+T7, P2
+80% (4/5)
+FPZ, CZ, CP4
+60% (3/5)
+FP1, FT7, FC1, TP7, CP3, PZ
+40% (2/5)
+FP2, FC6, CPZ, CP6
+20% (1/5)
+F7, F2, C1, T8, CP5, P7, P5, P1, P8, PO6, OZ, CB2
+DEAP-V
+100% (5/5)
+C3, FC2
+80% (4/5)
+Oz, Fz, PO4
+60% (3/5)
+FP1, CP5, Cz, CP6, O2
+40% (2/5)
+AF3, F7, PO3, AF4, F4, C4, T8
+20% (1/5)
+FC5, FC1, P3, O1, Pz, FP2, F8, P4, P8
+DEAP-A
+100% (5/5)
+FP1, AF4
+80% (4/5)
+PO3, O1, C4
+60% (3/5)
+P3, Fz, F8, FC2, Cz, O2
+40% (2/5)
+F7, FC5, FC1, T7, CP5, P8
+20% (1/5)
+AF3, F3, CP1, Oz, Pz, F4, FC6, T8
+Table 6: Electrode recurrence across five seed-specific Top-12 lists. Each list is obtained by aggregating Channel selections over
+all LOSO folds for one seed. Electrodes are grouped by the number of aggregated lists in which they occur.

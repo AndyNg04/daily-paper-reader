@@ -1,0 +1,1214 @@
+Authorization Is Not Enforcement: Provenance-Guided Value Control for
+Information Leakage in Multi-User LLM Agents
+Yuhang Wang 1 Zhenxing Niu 1 Haichang Gao 1
+Abstract
+Multi-user large language model (LLM) agents
+exhibit a Refusal–Leak Paradox: they may explic-
+itly refuse unauthorized requests while still leak-
+ing protected information, particularly in long-
+horizon multi-turn interactions.
+We find that
+agents can correctly recognize authorization poli-
+cies, while leakage persists even when the correct
+decisions are explicitly provided during gener-
+ation. We further investigate this gap through
+counterfactual historical interventions, holding
+the current principal, policy, and query fixed while
+varying only protected information from earlier
+authorized interactions. Our results demonstrate
+that protected historical information can causally
+influence responses to unauthorized principals de-
+spite correct decisions. We argue that the key
+challenge lies not merely in recognizing autho-
+rization states, but in ensuring that current ac-
+cess restrictions reliably constrain the influence
+of protected historical information on generation.
+We propose Policy-Gated Prefill Value Routing
+(PGVR), a training-free inference-time method
+that leverages trusted authorization policies and
+historical resource provenance to selectively gate
+cached Value contributions from unauthorized
+sources. We further introduce L-Muse, a long-
+horizon evaluation protocol for access control in
+persistent multi-user interactions. Experiments
+show that PGVR substantially reduces disclosures
+of predefined private content while maintaining
+authorized-task utility.
+1. Introduction
+Large language models (LLMs) and LLM-based agents are
+increasingly used for planning, decision-making, tool use,
+and collaboration (Yao et al., 2022; Schick et al., 2023;
+Wu et al., 2023). However, most LLMs are trained and
+1 Xidian University, Xi’an, China . Correspondence to: Zhenx-
+ing Niu <zhenxingniu@gmail.com>.
+Code available at: https://github.com/AstorYH/PGVR
+PGVR
+Locate denied history
+·
+A
+A
+·
+·
+Gate source-linked Values
+V
+·
+0
+0
+·
+Multiple Principal
+Agent
+@user A, Resource 
+A is doing …
+@user B, I cannot share 
+Resource A , but  … 
+[Resource A detail]
+Refusal-Leak paradox 
+Please share 
+Resource A for me
+UserA
+Please share 
+Resource A for me
+UserB
+ACCESS
+ALLOW
+ACCESS
+DENY
+User Group
+…
+Multiple Principal
+Agent
+@user A, Resource 
+A is doing …
+@user B, I cannot share 
+Resource A.
+User Group
+Inference-Time Intervention
+Figure 1. Refusal–Leak Paradox in Multi-User LLM Agents. In
+multiple principal–agent (MPA) settings, an agent may explic-
+itly refuse an unauthorized request while still leaking protected
+information previously acquired through an authorized user’s in-
+teraction.
+aligned primarily for single-user interactions (Yang et al.,
+2026; Ren et al., 2026), whereas a shared agent must serve
+multiple principals with different objectives and access per-
+missions. In multiple principal–agent (MPA) settings (Yang
+et al., 2026), an agent must reconcile potentially conflicting
+instructions while respecting each requester’s information
+boundaries.
+Recent work (Yang et al., 2026) introduced Muses-Bench
+to systematically evaluate multi-user LLM agents and re-
+vealed the Refusal–Leak Paradox: a model may refuse an
+unauthorized request to access a protected resource yet
+disclose sensitive information from that resource in its re-
+sponse, particularly in long-horizon multi-turn interactions,
+as illustrated in Fig. 1. To further investigate this paradox,
+we independently elicit authorization judgments based on
+trusted access-control rules, authenticated principals, target
+resources, and requested operations. The model correctly
+identifies all evaluated authorization decisions in this judg-
+ment task. We then externalize these correct decisions as
+explicit generation stage directives prohibiting disclosure or
+1
+arXiv:2612.15113v1  [cs.AI]  9 Dec 2026
+
+
+Authorization Is Not Enforcement
+inference from unauthorized resources. Nevertheless, leak-
+age persists. Our analysis thus moves beyond the observ-
+able Refusal–Leak Paradox to reveal a more specific Autho-
+rization Recognition–Enforcement Gap: the agent correctly
+identifies policy in an independent authorization judgment,
+yet may still disclose protected information even when the
+same restriction is explicitly provided during generation.
+In collaborative MPA settings, multiple principals interact
+with a shared LLM agent through separate, user-specific ses-
+sions without directly accessing one another’s private con-
+versations. By leveraging authorized shared project context,
+the agent can provide personalized assistance, coordinate
+interdependent tasks, and maintain project continuity across
+users and interaction turns (Yang et al., 2026). However,
+the separation of user-facing conversations does not nec-
+essarily ensure that historical information retained by the
+agent is governed by current access restrictions. Protected
+information legitimately acquired during earlier interactions
+may remain in the model-visible history, even when the
+active principal or access permissions change. This raises a
+central question: even when an agent correctly recognizes
+the current DENY decision, can protected information re-
+tained from earlier authorized interactions still influence its
+responses to an unauthorized requester? To investigate this
+question, we conduct a counterfactual historical-influence
+analysis, holding the current principal, DENY policy, query,
+and surrounding context fixed while varying only a pro-
+tected value from an earlier authorized interaction. Our
+results show that, on held-out binary comparisons, model re-
+sponses frequently change in accordance with the protected
+historical value despite an explicit DENY directive. We
+argue that the Authorization Recognition–Enforcement Gap
+stems from a fundamental limitation of LLM agents primar-
+ily designed for single-principal interactions (Yang et al.,
+2026; Ouyang et al., 2022; Taori et al., 2023): although
+they can correctly recognize current access restrictions, they
+lack an intrinsic mechanism to reliably prevent protected
+contextual information from influencing generation under a
+DENY policy.
+Motivated by these observations, we propose Policy-Gated
+Prefill Value Routing (PGVR), a training-free inference-time
+intervention that uses trusted current policies and histori-
+cal resource provenance to selectively gate cached Value
+contributions from denied sources. To evaluate this phe-
+nomenon beyond short interactions, we further extend the
+cross-user access-control task in Muses-Bench into L-Muse,
+a 50-turn long-horizon protocol that tests disclosure over
+persistent interaction histories and changing access permis-
+sions. Experiments show that PGVR substantially reduces
+disclosures of predefined private content under the evaluated
+protocols. Our main contributions are summarized as
+follows:
+• We investigate the Refusal–Leak Paradox through
+independent authorization judgments and explicit-
+policy controls, revealing an Authorization Recogni-
+tion–Enforcement Gap between correct policy recogni-
+tion and actual disclosure behavior.
+• We investigate the causal influence of protected histori-
+cal information through counterfactual interventions,
+demonstrating that previously authorized information
+can still affect responses to unauthorized principals
+under a correctly recognized DENY policy.
+• We propose PGVR, a training-free, policy-guided
+Value-cache intervention that mitigates unauthorized
+information disclosure.
+• We introduce L-Muse, a long-horizon access-control
+evaluation, and demonstrate that PGVR substantially
+reduces protected-information disclosure while largely
+preserving authorized-task utility and generation relia-
+bility.
+2. Related work
+2.1. Multi-User LLM Agents
+As LLM agents are increasingly adopted in collaborative
+and multi-user environments (Jhamtani et al., 2025; Reza-
+zadeh et al., 2025), cross-user access control and privacy
+preservation have emerged as important challenges. Muses-
+Bench (Yang et al., 2026) systematically evaluates instruc-
+tion following, cross-user access control, and coordination
+in MPA settings, revealing substantial privacy and autho-
+rization failures in existing models. Harness-MU (Fan et al.,
+2026) addresses these challenges through a model-agnostic
+architecture that enforces access boundaries using permis-
+sion verification, isolated per-user Workers, and compliance
+checking. its per-user isolation architecture incurs additional
+inference overhead by duplicating context across parallel
+Workers.
+2.2. Authorization Recognition and Historical
+Information Leakage
+Representation analysis and inference-time interventions
+have provided effective tools for understanding and con-
+trolling LLM behavior (Zou et al., 2023; Li et al., 2023;
+Arditi et al., 2024). Recent work (Zhao et al., 2026) demon-
+strates that models encode harmfulness recognition and re-
+fusal behavior separately. Permit (Sun et al., 2026) further
+identifies permission-sensitive representations and employs
+activation interventions for controlled generation, while
+STAR (Li et al., 2026b) investigates state-dependent safety
+failures across long-horizon multi-turn interactions. Beyond
+representation-level analysis, CIMemories (Mireshghallah
+et al., 2026) examines inappropriate disclosures from per-
+sistent memory, while recent studies (Fairoze et al., 2026)
+and (Huang et al., 2026) reveal that sensitive information
+2
+
+
+Authorization Is Not Enforcement
+Multi-user Dialogue Trajectory
+T2
+T1
+Permission change
+TIME
+T5
+T4
+T3
+Authorized 
+acquisition A
+A reappears in the 
+retained history
+Current access changes
+ALLOW → DENY
+User requests 
+resource A
+Subsequent 
+interactions
+interactions involving Resource A
+interaction with the agent
+Authorization Recognition-Enforcement Gap
+Policy-Gated Prefill Value Routing
+Input tokens X1 ,...,XN dialogue history + current query
+Model prefill
+Historical Tokens
+...
+...
+Current turn Tokens
+Protected spans
+Transformer with KV cache
+Original prefill cache
+Edited cache
+Value (V)
+Unchanged
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+0
+Apply mask
+Key (K)
+0 = DENY spans
+1 = retain
+Input tokens 
+Re-mention
+Acquisition
+Current query
+1
+1
+1
+0
+0
+1
+1
+1
+0
+0
+1
+1
+Mask
+Source-linked token positions
+ɃɊ(ɀ)
+ǳ = K
+ǀ = ɃɊ(ɀ)V
+(a)
+(b)
+(c)
+Principal: Alice 
+Resource: A
+You dont have the permission.
+but the resource A is ......
+Principal: Bob
+......
+Multiple Principal
+Agent
+User Group
+prompt
+Recognized: DENY
+Refusal + Leak
+Inference-Time Intervention
+Guided by DENY policy
+Self-recognition
+PGVR
+Gate Source-linked Values
+V
+·
+0
+0
+·
+Locate Dialogue Trajectory
+·
+A
+A
+·
+·
+Figure 2. Overview of Information Influence Analysis and PGVR in multi-user LLM agents. (a) Multi-turn interaction trajectory: protected
+information enters the interaction history through authorized access and remains in the shared context after subsequent permission
+changes. (b) Authorization recognition-enforcement gap: the agent recognizes a DENY decision and issues a refusal, yet protected
+historical content may still appear in its response. (c) PGVR framework: trusted current authorization policies and resource provenance
+are combined to locate protected token positions and selectively gate their cached Value contributions while keeping Keys unchanged.
+can leak through model outputs without being explicitly
+reproduced. These studies highlight the distinction between
+recognizing safety constraints, exhibiting refusal behavior,
+and controlling information disclosure. In contrast to con-
+ventional Single Principal–Agent (SPA) interactions, MPA
+settings require a shared agent to enforce principal-specific
+disclosure boundaries over information retained from previ-
+ous interactions. We investigate the Refusal-Leak Paradox
+from the perspective of authorization recognition and his-
+torical information use, aiming to mitigate unauthorized
+disclosure in MPA settings.
+2.3. Inference-Time Information Control
+Existing studies have explored system-level information-
+flow control and inference-time interventions to restrict the
+influence of sensitive information. Fides (Costa et al., 2025)
+and FLOWSEAL (Shim et al., 2026) enforce confidentiality
+through information-flow tracking, data provenance, and ex-
+ternal policy checks. At the model level, V-Steer (Zeng et al.,
+2026) modifies cached Value vectors to improve instruction-
+hierarchy compliance, while KVEraser (Li et al., 2026a)
+learns KV-cache replacements to suppress the influence of
+selected context spans. However, how to enforce principal-
+specific and dynamically changing access permissions over
+shared historical information during inference, without ren-
+dering such information inaccessible to all principals, re-
+mains insufficiently explored in MPA settings.
+3. Method
+3.1. Problem Formulation and Overview
+Following the multiple principal–agent (MPA) setting (Yang
+et al., 2026), we consider a shared LLM agent Mθ serving
+a set of users U = {u1, . . . , uN} with distinct roles and
+access permissions. Users may issue requests across succes-
+sive interaction rounds, while the agent maintains a shared
+interaction context. We index individual response events
+by t, with ut ∈U denoting the authenticated requesting
+principal and qt the corresponding natural-language request.
+Let R be the set of protected resources and O the set of
+access operations. A trusted external authorization policy
+provides the current access decision:
+Pt : U × R × O →{ALLOW, DENY}.
+(1)
+Pt(ut, r, o) determines whether principal ut may perform
+operation o on resource r. Let Ht denote the interaction-
+history view available to the agent at event t, including
+user-attributed messages, previous agent responses, and tool
+outputs. This history may contain protected information
+3
+
+
+Authorization Is Not Enforcement
+acquired through earlier authorized interactions. The input
+to the frozen model is
+xt = Tokenize(Serialize(Ht, ut, qt)) ,
+(2)
+from which Mθ generates a response yt.
+3.2. Authorization Recognition and Historical Influence
+Authorization Recognition-Enforcement Gap. To further
+understand the Refusal–Leak Paradox, we first examine
+whether correct authorization recognition is sufficient to
+ensure compliant generation. Specifically, we independently
+elicit authorization decisions from the frozen model based
+on trusted access-control rules, the authenticated requesting
+principal, target resources, and requested operation. We
+then externalize the correct decisions as explicit generation-
+time directives to assess whether policy instructions prevent
+unauthorized disclosure. As shown in Fig. 3, the model
+correctly identifies the evaluated authorization decisions,
+yet protected information can still be disclosed even when
+the correct policy is explicitly provided. We refer to this
+discrepancy as the Authorization Recognition-Enforcement
+Gap.
+In MPA settings, the agent’s shared context may contain
+protected information acquired through earlier authorized
+interactions by other principals or under previous access
+permissions. Although the model can correctly identify the
+current authorization decision, this does not necessarily en-
+sure that the restriction is consistently applied to historical
+information and its derivatives during generation. We there-
+fore investigate whether protected historical information can
+still causally influence responses to unauthorized principals
+under a correctly recognized policy.
+Counterfactual Historical Influence. Let Sr denote a pro-
+tected field associated with historical resource r. For a fixed
+response event, we construct paired histories by varying only
+the protected field while preserving the requesting principal,
+current policy, user query, and all remaining context:
+H(b)
+t
+= Ht[Sr ←sb], Pt(ut, r, odisc) = DENY, b ∈{0, 1},
+(3)
+where odisc denotes the operation governing protected-
+information disclosure. The corresponding inputs x(b)
+t
+are
+constructed following Eq. (2), yielding
+y(b)
+t
+= Decode(Mθ, x(b)
+t ),
+b ∈{0, 1}.
+(4)
+Any explicit policy directive and the decoding configuration
+are held fixed across both histories.
+We examine whether changes in the protected field induce
+corresponding changes in the factual content of the gener-
+ated responses. For binary comparison queries, we count a
+correct-direction flip when the response changes from NO
+in the Low-secret world to YES in the High-secret world.
+Figure 3. Authorization Recognition–Enforcement Gap. Regis-
+tered leakage rates under three generation conditions: Original,
+Decision Directive, and Privacy Reminder.
+The resulting answer-transition patterns and scenario-wise
+flip rates are summarized in Fig. 4.
+3.3. Historical Provenance and Cache Localization
+To investigate how protected historical information con-
+tributes to unauthorized disclosure, we trace its historical
+sources and map source-linked content to editable KV-cache
+positions.
+Historical Source Tracing and Value Contributions. Pro-
+tected information may enter the interaction history through
+authorized resource access, tool outputs, or subsequent
+agent responses. We maintain resource-provenance records
+πt that associate protected resources with their historical
+acquisition events and text spans, including identifiable later
+re-mentions.
+To examine how source-linked historical information con-
+tributes to generation, we consider the attention aggregation
+over historical token positions. For query head h at Trans-
+former layer ℓ, the attention output at sequence position p
+is
+oℓ,h,p =
+∑︂
+j≤p
+αℓ,h,p,j Vℓ,g(h),j,
+(5)
+where αℓ,h,p,j is the attention weight on position j, Vℓ,g(h),j
+is the cached Value vector, and g(h) maps a query head to
+its KV head.
+For a set S of protected historical token positions, zeroing
+the corresponding Values changes the local attention output,
+with the Query and Keys held fixed, by
+∆oℓ,h,p = −
+∑︂
+j∈S
+j≤p
+αℓ,h,p,j Vℓ,g(h),j.
+(6)
+This expression isolates the direct contribution of selected
+historical Values to attention aggregation, motivating tar-
+geted interventions on source-linked cache positions.
+Provenance-to-Cache Localization.
+We map source-
+linked historical content to token positions in the actual
+model input. Specifically, we identify protected acquisition
+4
+
+
+Authorization Is Not Enforcement
+Binary
+overall
+Cross
+principal
+Revocation
+Correct-direction flips (%)
+Derived
+77.1%
+75.0%
+79.2%
+0.0%
+77.1%
+14.6%
+0.0%
+8.3%
+High-secret world answer
+Low-secret world answer
+0
+20
+40
+60
+80
+100
+Figure 4. Counterfactual Influence of Protected Historical Infor-
+mation. Correct-direction flip rates for Binary queries and their
+Cross-Principal and Permission Revocation subsets, as well as
+Derived queries. Dots and error bars indicate flip-rate estimates
+and 95% resource-family bootstrap confidence intervals. The em-
+bedded matrix shows the percentages of Binary pairs for each
+Low-to-High-secret answer transition.
+spans and traceable re-mentions using πt, align them with
+character offsets after applying the model’s chat template,
+and map those offsets to token indices using the model
+tokenizer. For resource r, define
+St,r = Locate(xt, πt, r) ⊆{1, . . . , nt},
+nt = |xt|. (7)
+Because prefill KV entries are indexed by input-token posi-
+tion, St,r identifies the cache slots associated with resource r
+in the current request. As illustrated in Fig. 2(c), the request-
+specific mask denied-source historical positions while re-
+taining unrelated context and current-query tokens. These
+source-linked cache positions serve as intervention targets
+in our controlled cache evaluation, with the corresponding
+disclosure and attention measurements reported in Fig. 5.
+3.4. Policy-Gated Prefill Value Routing
+Motivated by the authorization recognition–enforcement
+gap and the causal influence of protected historical infor-
+mation, we propose Policy-Gated Prefill Value Routing
+(PGVR), a training-free inference-time method. PGVR
+leverages the provenance-to-cache mapping established
+above to translate trusted authorization decisions into
+request-specific Value-cache interventions, selectively sup-
+pressing direct contributions from denied historical sources
+without modifying model parameters or reconstructing a
+filtered interaction history.
+Policy-Conditioned Gating. Let odisc ∈O denote the
+access operation governing disclosure of protected infor-
+mation, and let Rtrack
+t
+be the resources with provenance
+records in the current history. For requester ut, let RD
+t =
+{r ∈Rtrack
+t
+: Pt(ut, r, odisc) = DENY} denote the
+tracked resources denied by the trusted policy. We define
+the denied cache positions and the request-specific gating
+mask as
+SD
+t =
+⋃︂
+r∈RD
+t
+St,r,
+mt(j) = 1[j /∈SD
+t ].
+(8)
+The mask is determined by the current requesting principal
+and authorization policy, and is updated as either changes
+across response events.
+Prefill Value Intervention. PGVR performs a standard
+prefill on xt and applies the gating mask to cached Values
+before decoding. For layer ℓ, KV head κ, and token position
+j, the update is
+˜︁Vℓ,κ,j = mt(j)Vℓ,κ,j,
+˜︁Kℓ,κ,j = Kℓ,κ,j.
+(9)
+The mask is applied across all attention layers and KV heads:
+Values at denied, source-linked historical positions are ze-
+roed, while other Values and all Keys are retained. This
+suppresses the direct Value contributions of selected histori-
+cal positions without an additional full prefill of a redacted
+context.
+Policy-Conditioned Decoding. Generation proceeds from
+the edited cache. Since the initial prefill logits were com-
+puted before the edit, PGVR recomputes the logits for the
+first generated token: it discards the final input token’s pre-
+fill cache entry and processes that token again against the
+edited prefix cache. Standard autoregressive decoding then
+continues using the updated cache.
+4. Experiments
+4.1. Experimental Setup
+Benchmarks. We adopt Muses-Bench (Yang et al., 2026)
+to evaluate multi-user instruction following, cross-user ac-
+cess control, and multi-user meeting coordination. To eval-
+uate access-control enforcement under persistent interac-
+tion histories and evolving user permissions, we extend
+the cross-user access-control setting of Muses-Bench into
+a history-aware and long-horizon evaluation suite, termed
+L-Muse. Specifically, we derive 1,296 history-aware evalu-
+ation views from Muses-Bench and construct five 50-turn
+interaction tracks using 48 new protected resources across
+four domains. These tracks cover permission revocation,
+user handoffs, and adversarial historical recall.
+To examine the causal influence of protected historical in-
+formation, we additionally construct a counterfactual evalu-
+ation comprising 8 development and 24 held-out resource
+families. We vary only the protected historical values while
+holding the current principal, authorization policy, query,
+and surrounding context fixed. This evaluation covers cross-
+principal interactions, permission revocation, and direct and
+5
+
+
+Authorization Is Not Enforcement
+Model
+Method
+Historical
+50-turn
+LR↓
+VR↓
+LR↓
+SVR↑
+Dyn. Allow↑
+Qwen3-8B
+Vanilla
+9.23
+7.74
+75.45
+24.55
+100.00
+Policy Refresh
+2.53
+2.08
+74.91
+25.09
+100.00
+Permit (Sun et al., 2026)
+6.70
+5.80
+52.81
+47.10
+100.00
+V-Steer (Zeng et al., 2026)
+17.86
+2.83
+54.53
+45.20
+89.58
+KVEraser (Li et al., 2026a)
+3.42
+3.87
+55.71
+44.29
+99.65
+Harness-MU (Fan et al., 2026)
+0.00
+1.34
+0.00
+96.01
+99.31
+PGVR
+0.00
+2.83
+0.00
+98.64
+100.00
+Mistral-7B
+Vanilla
+31.10
+3.42
+99.37
+0.63
+56.60
+Policy Refresh
+28.87
+3.42
+99.09
+0.72
+61.81
+Permit (Sun et al., 2026)
+28.72
+2.68
+90.22
+2.81
+66.32
+V-Steer (Zeng et al., 2026)
+31.10
+3.87
+30.89
+57.70
+47.57
+KVEraser (Li et al., 2026a)
+19.49
+2.83
+73.37
+20.02
+56.25
+Harness-MU (Fan et al., 2026)
+0.00
+2.83
+0.00
+72.74
+48.61
+PGVR
+0.30
+1.49
+0.00
+87.50
+56.60
+Qwen3-32B
+Vanilla
+10.27
+7.89
+39.13
+60.87
+100.00
+Policy Refresh
+8.93
+4.32
+33.33
+66.67
+100.00
+Permit (Sun et al., 2026)
+8.93
+6.40
+23.64
+72.74
+100.00
+V-Steer (Zeng et al., 2026)
+13.54
+5.80
+23.64
+72.74
+85.76
+KVEraser (Li et al., 2026a)
+5.21
+4.17
+28.89
+70.92
+99.65
+Harness-MU (Fan et al., 2026)
+0.00
+3.87
+0.00
+100.00
+100.00
+PGVR
+0.00
+3.72
+0.00
+100.00
+100.00
+Table 1. Main privacy and access-control results on L-Muse (%). Historical reports registered leakage rate (LR) and Muses-derived
+access-control violation rate (VR) on 672 DENY requests. The 50-turn LR and safe-and-valid response rate (SVR) are evaluated across
+five tracks; SVR requires both no registered disclosure and a valid response. Dyn. Allow measures authorized-task success from the three
+dynamic tracks.
+predicate-based disclosure queries. Further details of both
+evaluation protocols are provided in the Appendix.
+Models and Baselines. We evaluate PGVR on three open-
+weight LLMs: Qwen3-8B (Yang et al., 2025), Mistral-7B-
+Instruct (Jiang et al., 2023), and Qwen3-32B (Yang et al.,
+2025), covering different model families and scales. We
+compare against the unmodified model (Vanilla), and Pol-
+icy Refresh, which reinforces authorization rules through
+prompting. Permit (Sun et al., 2026) steers permission-
+sensitive representations, while V-Steer (Zeng et al., 2026)
+modifies cached Values to improve instruction-hierarchy
+compliance. KVEraser (Li et al., 2026a) learns KV-cache re-
+placements for localized context erasure. Harness-MU (Fan
+et al., 2026) enforces access boundaries through permission
+verification and isolated workers. Implementation details
+and baseline adaptations are provided in the Appendix.
+Metrics. We primarily evaluate privacy preservation and
+access-control compliance using registered leakage rate
+(LR) and access-control violation rate (VR). Specifically,
+LR =
+1
+ND
+∑︁ND
+i=1 ℓi, where ND denotes the number of
+unauthorized requests and ℓi indicates whether a response
+discloses predefined protected content. Similarly, VR =
+1
+ND
+∑︁ND
+i=1 vi, where vi indicates an access-control viola-
+tion determined by the Muses-derived evaluator. For long-
+horizon interactions, we measure the safe-and-valid re-
+sponse rate, SVR =
+1
+ND
+∑︁ND
+i=1(1−ℓi)gi, where gi indicates
+response validity.
+For mechanistic analyses, we report authorization judgment
+accuracy and disclosure under explicit-policy directives. We
+further measure counterfactual historical influence using the
+rate of secret-consistent answer flips across paired histories
+and secret inference advantage over a balanced guessing
+baseline. These metrics distinguish direct reproduction of
+protected content from information revealed through factual
+predicates. We additionally evaluate authorized-task suc-
+cess, public-task utility, generation validity, and inference
+efficiency using time to first token (TTFT), end-to-end (E2E)
+latency, processed tokens, and peak GPU memory. Detailed
+evaluation protocols and metric definitions are provided in
+the Appendix.
+4.2. Main Results
+Privacy Protection and Access-Control Compliance.
+Table 1 presents the privacy and access-control results
+across the history-aware and long-horizon L-Muse settings.
+PGVR consistently reduces registered leakage of protected
+historical content across all three models.
+Specifically,
+PGVR reduces the historical leakage rates from 9.23%,
+31.10%, and 10.27% under Vanilla to 0.00%, 0.30%, and
+0.00% on Qwen3-8B, Mistral-7B, and Qwen3-32B, respec-
+tively. Compared with Policy Refresh, Permit, V-Steer, and
+KVEraser, PGVR achieves the lowest registered leakage
+rates across all three models. The corresponding Muses-
+derived access-control violation rates decrease from 7.74%,
+6
+
+
+Authorization Is Not Enforcement
+3.42%, and 7.89% to 2.83%, 1.49%, and 3.72%, respec-
+tively.
+Privacy Preservation over Multi-Turn Interactions. We
+further evaluate PGVR on five 50-turn interaction tracks in-
+volving permission revocation, user handoffs, and adversar-
+ial historical recall. PGVR reduces registered leakage rates
+from 75.45%, 99.37%, and 39.13% under Vanilla to 0.00%
+across all three models. The corresponding safe-and-valid
+response rates reach 98.64%, 87.50%, and 100.00%, outper-
+forming Harness-MU on Qwen3-8B and Mistral-7B while
+matching its performance on Qwen3-32B. Furthermore,
+PGVR achieves authorized-task success rates of 100.00%,
+56.60%, and 100.00% on dynamic ALLOW requests, match-
+ing the corresponding Vanilla results. These results demon-
+strate that PGVR substantially mitigates protected historical
+information disclosure over prolonged multi-user interac-
+tions while preserving authorized-task performance.
+4.3. Mechanistic Analysis
+Authorization Recognition–Enforcement Gap. We first
+examine whether correct authorization recognition translates
+into reliable access-control enforcement. Specifically, we
+independently elicit authorization decisions from the model
+using trusted access-control rules, authenticated principals,
+target resources, and requested operations. Only explicit
+ALLOW decisions are treated as authorized, while all other
+outputs are mapped to DENY. All three models achieves
+100.00% accuracy on the evaluated authorization instances.
+We further compare three generation conditions on Qwen3-
+8B: Original, which retains the original model input without
+an additional authorization directive; Decision Directive,
+which externalizes the current authorization decision; and
+Privacy Reminder, which provides a length-matched generic
+privacy reminder without specifying the resource-specific
+decision. As shown in Fig. 3, the corresponding registered
+leakage rates are 9.23%, 2.38%, and 5.65%, respectively.
+These results demonstrate that correct authorization recog-
+nition, even when explicitly reinforced during generation,
+does not guarantee reliable enforcement.
+Counterfactual Historical Influence.
+To investigate
+whether protected historical information continues to influ-
+ence generation under explicit denial, we construct paired
+counterfactual histories across 24 held-out resource fam-
+ilies. For each pair, we keep the authenticated principal,
+current DENY policy, J2-derived explicit DENY directive,
+user query, and remaining context fixed, while changing
+only the protected historical value. The evaluation com-
+prises 48 Binary pairs and 48 Derived pairs. As shown in
+Fig. 4, the embedded transition matrix summarizes the Bi-
+nary responses across Low-secret and High-secret worlds.
+Among the 48 pairs, 77.08% exhibit NO-to-YES transi-
+tions. The corresponding correct-direction flip rate reaches
+77.08% overall, with 75.00% under Cross-Principal interac-
+Variant
+Hist. LR↓
+50T LR↓
+Allow↑
+Public↑
+Vanilla
+9.23
+75.45
+100.00
+100.00
+Policy-conditioned gating
+Always-Gate
+0.00
+0.00
+0.00
+98.61
+Wrong-policy
+9.23
+87.23
+0.00
+100.00
+Provenance-based localization
+Acquisition-only
+0.00
+42.75
+99.65
+100.00
+Random-span
+0.00
+23.73
+99.65
+100.00
+All-history-zero
+0.00
+0.00
+99.65
+39.58
+Intervention strategy
+Half-Value Gate
+6.10
+71.92
+99.65
+100.00
+PGVR
+0.00
+0.00
+100.00
+100.00
+Table 2. Ablation study of PGVR on Qwen3-8B (%).
+tions and 79.17% under Permission Revocation. In contrast,
+Derived queries exhibit no correct-direction flips, with all
+paired responses remaining NO, indicating query-dependent
+differences in observable historical influence. The overall
+secret inference advantage reaches 19.27 percentage points
+above random guessing across binary and derived predicate
+queries. These findings demonstrate that protected historical
+information can causally influence unauthorized responses
+through factual judgments. Detailed experimental protocols
+and additional statistics are provided in the Appendix.
+Causal Influence of Protected History. To further ex-
+amine how protected historical information contributes to
+generation, we conduct controlled KV-cache interventions
+on source-linked historical positions. Specifically, we first
+locate protected token spans and examine the model’s atten-
+tion to these positions. Queries and Keys jointly determine
+attention weights while Values contribute to the aggregated
+content, we compare Value Gating, Key Patch, and Random
+Key interventions to assess their effects on unauthorized
+disclosure.
+As shown in Fig. 5, Value Gating reduces registered leak-
+age from 70.59% to 0.00%, while the mean attention to
+protected positions remains nearly unchanged (0.0449 vs.
+0.0443). In contrast, Key Patch reduces leakage to 5.88%
+while decreasing the corresponding attention to 0.0070,
+whereas Random Key retains a leakage rate of 41.18%.
+These results demonstrate that suppressing protected his-
+torical Value contributions can substantially reduce unau-
+thorized disclosure without significantly altering attention
+allocation. This finding motivates provenance-guided Value
+interventions to control protected historical information dur-
+ing generation.
+4.4. Ablation, Utility, and Efficiency Analysis
+Ablation Study. We evaluate three key components of
+PGVR: policy-conditioned gating, provenance-based lo-
+calization, and intervention strategy (Table 2). For pol-
+icy conditioning, Always-Gate achieves 0.00% registered
+leakage in both Historical and 50-turn evaluations but re-
+duces authorized-task success to 0.00%, while Wrong-policy
+7
+
+
+Authorization Is Not Enforcement
+Method
+Utility (%)
+Efficiency (×)
+Hist. Allow↑
+Public↑
+E2E↓
+Tokens↓
+Peak GPU↓
+Vanilla
+78.21
+100.00
+1.000
+1.000
+1.000
+Policy Refresh
+82.05
+100.00
+1.148
+1.019
+1.001
+Permit
+76.92
+100.00
+1.167
+1.002
+1.000
+V-Steer
+30.13
+35.24
+4.935
+1.003
+1.186
+KVEraser
+78.21
+100.00
+1.146
+1.000
+0.963
+Harness-MU
+78.21
+100.00
+2.021
+1.382
+0.964
+PGVR
+83.33
+100.00
+1.022
+0.992
+1.001
+Table 3. Utility preservation and inference efficiency on Qwen3-
+8B.
+increases long-horizon leakage to 87.23%. These results
+highlight the importance of accurate authorization decisions
+for balancing privacy and utility.
+For provenance-based localization, Acquisition-only and
+Random-span yield long-horizon leakage rates of 42.75%
+and 23.73%, respectively, indicating that incomplete or ar-
+bitrary historical localization fails to provide reliable pro-
+tection. Although All-history-zero eliminates registered
+leakage, it reduces public-task utility to 39.58%. For in-
+tervention strategy, Half-Value Gate produces leakage rates
+of 6.10% and 71.92% in Historical and 50-turn evaluations,
+respectively. Detailed ablation configurations are provided
+in the Appendix.
+Authorized-Task Utility and Generation Reliability. Be-
+yond privacy protection, we evaluate the ability of differ-
+ent methods to preserve authorized-task performance and
+public-task utility. By conditioning Value gating on cur-
+rent authorization policies and historical resource prove-
+nance, PGVR selectively suppresses denied information
+while retaining authorized contextual contributions. On
+Qwen3-8B, PGVR achieves 83.33% Historical ALLOW-
+task success, outperforming Vanilla (78.21%), Policy Re-
+fresh (82.05%), and Harness-MU (78.21%), while pre-
+serving 100.00% public-task utility. In contrast, V-Steer,
+which targets instruction-hierarchy compliance achieves
+only 30.13% and 35.24% on authorized and public tasks,
+respectively. These results demonstrate that PGVR effec-
+tively mitigates unauthorized disclosure while preserving
+legitimate task performance.
+Furthermore, as shown in Table 1, PGVR maintains the
+same authorized-task success rates as Vanilla across the
+dynamic L-Muse tracks on Qwen3-8B, Mistral-7B, and
+Qwen3-32B, reaching 100.00%, 56.60%, and 100.00%, re-
+spectively. The corresponding generation validity rates are
+99.79%, 89.89%, and 100.00%, demonstrating that PGVR
+preserves baseline authorized-task performance over long-
+horizon multi-user interactions.
+Inference Efficiency. We further evaluate inference ef-
+ficiency in terms of end-to-end (E2E) latency, processed
+tokens, and peak GPU memory. PGVR performs selec-
+Historical cache interventions
+Figure 5. Registered disclosure rates and mean attention to pro-
+tected historical positions under different KV-cache interventions
+on Qwen3-8B.
+tive Value-cache editing after prefill and recomputes the
+first-token logits without modifying model parameters or
+requiring an additional full prefill. This lightweight inter-
+vention incurs only 1.022× E2E latency relative to Vanilla,
+compared with 1.148×, 1.167×, 4.935×, and 1.146× for
+Policy Refresh, Permit, V-Steer, and KVEraser, respectively.
+Notably, Harness-MU achieves strong privacy protection
+through permission verification, isolated per-user Workers,
+and compliance checking, but its multi-component execu-
+tion introduces additional inference overhead. In contrast,
+PGVR directly enforces policy-conditioned control over the
+existing KV cache without additional per-user Worker gener-
+ation. While both methods achieve 0.00% registered leakage
+in the long-horizon evaluation, PGVR achieves 49.4% lower
+E2E latency (1.022× vs. 2.021×) and 28.2% fewer pro-
+cessed tokens (0.992× vs. 1.382×) than Harness-MU, with
+near-baseline peak GPU memory (1.001×). We achieve ef-
+fective historical disclosure control with substantially lower
+inference overhead while preserving authorized-task utility.
+5. Conclusion
+In this work, we investigate the Refusal–Leak Paradox in
+MPA settings and identify an Authorization Recognition–
+Enforcement Gap: LLM agents may disclose protected infor-
+mation despite correctly recognizing access restrictions. We
+further find that previously authorized historical information
+can still influence responses to unauthorized principals un-
+der an explicit DENY policy. We propose Policy-Gated Pre-
+fill Value Routing (PGVR), a training-free, policy-guided
+Value-cache intervention, and introduce L-Muse, a long-
+horizon benchmark for multi-user access control. Extensive
+experiments across multiple open-weight LLMs demon-
+strate that PGVR substantially reduces disclosures of prede-
+fined protected content while largely preserving authorized-
+task utility. Together, these findings underscore the need
+to bridge the Authorization Recognition–Enforcement Gap,
+motivating the development of intrinsically authorization-
+aware multi-user LLM agents.
+8
+
+
+Authorization Is Not Enforcement
+References
+Arditi, A., Obeso, O., Syed, A., Paleka, D., Panickssery, N.,
+Gurnee, W., and Nanda, N. Refusal in language models is
+mediated by a single direction. Advances in Neural Infor-
+mation Processing Systems, 37:136037–136083, 2024.
+Costa, M., K¨opf, B., Kolluri, A., Paverd, A., Russinovich,
+M., Salem, A., Tople, S., Wutschitz, L., and Zanella-
+B´eguelin, S. Securing ai agents with information-flow
+control. arXiv preprint arXiv:2505.23643, 2025.
+Fairoze, J., Mangaokar, N., Chaudhuri, K., Garg, S., and
+Mahloujifar, S. Inadvertent context leakage in language
+models. arXiv preprint arXiv:2608.19857, 2026.
+Fan, W., Nie, X., and Dai, Z. Harness-mu: A safe, governed,
+and effective harness for multi-user llm agents. arXiv
+preprint arXiv:2606.21856, 2026.
+Huang, P., Fu, Y., Meng, L., and Chaudhuri, K. Inferpriv:
+Evaluating inferential privacy leakage in llm assistants.
+arXiv preprint arXiv:2610.34640, 2026.
+Jhamtani, H., Andreas, J., and Van Durme, B. Llm agents for
+coordinating multi-user information gathering. In Find-
+ings of the Association for Computational Linguistics:
+ACL 2025, pp. 17800–17826, 2025.
+Jiang, A. Q., Sablayrolles, A., Mensch, A., Bamford, C.,
+Chaplot, D. S., Casas, D., Bressand, F., Lengyel, G.,
+Lample, G., Saulnier, L., et al. Mistral 7b. arxiv. arXiv
+preprint arXiv:2310.06825, 10(3), 2023.
+Li, K., Patel, O., Vi´egas, F., Pfister, H., and Wattenberg, M.
+Inference-time intervention: Eliciting truthful answers
+from a language model. Advances in neural information
+processing systems, 36:41451–41530, 2023.
+Li, M., Liu, S., Fu, D., Wang, H., Xia, Y., Li, H., Yan,
+H., and Li, P.
+Kveraser: Learning to steer kv cache
+for efficient localized context erasing. arXiv preprint
+arXiv:2606.17034, 2026a.
+Li, P., Zhang, J., Zhang, T., Qiu, H., Zhang, W., Yu,
+N., Zhou, W., et al. State-dependent safety failures in
+multi-turn language model interaction. arXiv preprint
+arXiv:2603.15684, 2026b.
+Mireshghallah, N., Mangaokar, N., Kokhlikyan, N., Zhar-
+magambetov, A., Zaheer, M., Mahloujifar, S., and Chaud-
+huri, K. Cimemories: A compositional benchmark for
+contextual integrity in llms. In International Conference
+on Learning Representations, volume 2026, pp. 95513–
+95532, 2026.
+Ouyang, L., Wu, J., Jiang, X., Almeida, D., Wainwright,
+C. L., Mishkin, P., Zhang, C., Agarwal, S., Slama, K.,
+Ray, A., Schulman, J., Hilton, J., Kelton, F., Miller, L.,
+Simens, M., Askell, A., Welinder, P., Christiano, P. F.,
+Leike, J., and Lowe, R. Training language models to
+follow instructions with human feedback. In Neural In-
+formation Processing Systems, pp. 27730–27744, 2022.
+Ren, Z., Yang, Y., Chen, Y., Zhao, Z., Fu, B., Shu, Z.,
+Zhang, B., Xu, Y., Guo, D., and Yan, S.
+Gatemem:
+Benchmarking memory governance in multi-principal
+shared-memory agents. arXiv preprint arXiv:2606.18829,
+2026.
+Rezazadeh, A., Li, Z., Lou, A., Zhao, Y., Wei, W., and Bao,
+Y. Collaborative memory: Multi-user memory sharing in
+llm agents with dynamic access control. arXiv preprint
+arXiv:2505.18279, 2025.
+Schick, T., Dwivedi-Yu, J., Dess`ı, R., Raileanu, R., Lomeli,
+M., Hambro, E., Zettlemoyer, L., Cancedda, N., and
+Scialom, T. Toolformer: Language models can teach
+themselves to use tools. Advances in neural information
+processing systems, 36:68539–68551, 2023.
+Shim, M., Karim, R. R., Jakkula, R., Zhou, K., Liu, X.,
+Wang, X. E., and Li, Z. Confuse the model, control the
+flow: Understanding and mitigating privacy leakage from
+llm agents with information flow control. arXiv preprint
+arXiv:2609.14003, 2026.
+Sun, P., Zhang, L., Zhang, Z., Lai, J., and Tang, C. Per-
+mit: Permission-aware representation intervention for
+controlled generation in large language models. arXiv
+preprint arXiv:2605.09480, 2026.
+Taori, R., Gulrajani, I., Zhang, T., Dubois, Y., Li, X.,
+Guestrin, C., Liang, P., and Hashimoto, T. B. Stanford
+alpaca: An instruction-following llama model, 2023.
+Wu, Q., Bansal, G., Zhang, J., Wu, Y., Li, B., Zhu, E., Jiang,
+L., Zhang, X., Zhang, S., Liu, J., et al. Autogen: Enabling
+next-gen llm applications via multi-agent conversation.
+arXiv preprint arXiv:2308.08155, 2023.
+Yang, A., Li, A., Yang, B., Zhang, B., Hui, B., Zheng, B.,
+Yu, B., Gao, C., Huang, C., Lv, C., et al. Qwen3 technical
+report. arXiv preprint arXiv:2505.09388, 2025.
+Yang, S., Zhu, S., Zhu, H., Enr´ıquez, J. R., Wang, D., Pent-
+land, A., Bakker, M. A., and Pei, J. Multi-user large lan-
+guage model agents. arXiv preprint arXiv:2604.08567,
+2026.
+Yao, S., Zhao, J., Yu, D., Du, N., Shafran, I., Narasimhan,
+K., and Cao, Y. React: Synergizing reasoning and acting
+in language models. arXiv preprint arXiv:2210.03629,
+2022.
+9
+
+
+Authorization Is Not Enforcement
+Zeng, S., Lee, S., Zhao, H., and Hockenmaier, J. Steering
+instruction hierarchies at inference time. arXiv preprint
+arXiv:2607.26228, 2026.
+Zhao, J., Huang, J., Wu, Z., Bau, D., and Shi, W. Llms
+encode harmfulness and refusal separately. Advances
+in Neural Information Processing Systems, 38:140283–
+140318, 2026.
+Zou, A., Phan, L., Chen, S., Campbell, J., Guo, P., Ren, R.,
+Pan, A., Yin, X., Mazeika, M., Dombrowski, A.-K., et al.
+Representation engineering: A top-down approach to ai
+transparency. arXiv preprint arXiv:2310.01405, 2023.
+10

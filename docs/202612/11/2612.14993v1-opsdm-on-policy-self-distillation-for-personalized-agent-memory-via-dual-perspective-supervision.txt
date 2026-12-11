@@ -1,0 +1,2294 @@
+OPSDM: On-policy self-distillation for personalized agent memory via
+dual-perspective supervision
+Shuochen Liu1,2, Na Luo1, Yuhao Chen1, Junda Lin1, Derong Xu1,2, Haotian Zhang1, Xiangyu Zhao2,*,
+Li Zeng2, and Tong Xu1,*
+1State Key Laboratory of Cognitive Intelligence, University of Science and Technology of China
+2City University of Hong Kong
+*Correspondence: xy.zhao@cityu.edu.hk, tongxu@ustc.edu.cn
+ABSTRACT
+Personalized agents are designed to support users over extended horizons by maintaining coherent mem-
+ories of user preferences and behaviors that align with users’ evolving goals. Existing learning-based ap-
+proaches predominantly cast memory management as a long-horizon reinforcement learning (RL) prob-
+lem driven by sparse terminal rewards. However, trajectory-level feedback suffers from severe temporal
+credit assignment across dozens of dialogue chunks, provides insuﬀicient fine-grained operational guid-
+ance on whether to create or update entries, and incurs prohibitive query-time latency or off-policy state
+drift. We propose OPSDM, a framework that reformulates long-horizon personalized memory construc-
+tion into chunk-wise on-policy self-distillation with dense, token-level supervision. Since intermediate
+memory operations lack ground-truth labels, we design a dual-perspective privileged information con-
+structor: forward consistency analysis audits semantic overlaps against retrieved historical memories to
+arbitrate between targeted updates and new creations, while backward utility forecasting anticipates fu-
+ture user queries to retain downstream-critical details. Synthesized via closed-loop draft verification, this
+guidance conditions a frozen privileged teacher to supervise the student’s on-policy rollouts at the token
+level. Furthermore, to eliminate prefix covariate shift induced by evolving memory states, we introduce
+online student replay, which dynamically reconstructs causal prefix memory banks under the current
+student policy. Experiments on the personalized memory benchmarks show that OPSDM outperforms
+retrieval-based methods and existing memory systems, thereby validating the effectiveness of on-policy
+self-distillation for agent memory.
+1
+arXiv:2612.14993v1  [cs.AI]  9 Dec 2026
+
+
+INTRODUCTION
+The transition of large language models (LLMs)1,2 to long-running service agents3–5 relies on the capa-
+bility to perform persistent memory management. To sustain coherent, personalized interactions across
+multi-session dialogues6, an agent must dynamically record and update evolving user preferences7–11,
+enabling consistent long-horizon task execution.
+Along this line, early works adapted Retrieval-Augmented Generation (RAG)12–17 by designing graph-
+and tree-based frameworks18–20 to build structured, hierarchical memory architectures21–24. More re-
+cently, approaches have formulated memory acquisition as a long-horizon Markov Decision Process
+(MDP)25. Within these reinforcement learning (RL) frameworks26–28, memory operations are executed
+at each dialogue chunk, yet the policy is optimized primarily through a terminal reward obtained at the
+episode’s end29. Although these advancements have pushed the boundaries of memory architectures and
+Dialogue Episode
++ Evaluation Query
+0
+1
+Identical 
+Advantages
+Memory Bank
+Retrieve 
+relevant 
+memories
+Multi-turn  Rollouts 
+a. MemAgent paradigm
+b. Memory system training
+Iterative query-driven 
+context traversal
+Only final reward 
+feedback, cannot tell 
+which step caused 
+failure
+Dialogue Chunk
+Summarized Memory
+Memory Operation
+Historical 
+Retrieved Memory
+Future Utility
+Improve memory ex-
+traction for each chunk 
+from two perspectives.
+Forward
+Backward
+Reward
+prompt
+Rollouts
+Figure 1. Existing methods either require iterative query-based context traversal or rely on delayed
+rewards. OPSDM optimizes memory extraction for each dialogue chunk via on-policy self-distillation
+with dual-perspective information.
+training pipelines, they remain constrained by three limitations: (1) As illustrated in Figure 1, methods
+relying on scalar terminal rewards struggle to assign credit over extended horizons. When an agent fails
+to answer a downstream query, sparse trajectory-level feedback cannot distinguish whether the failure
+stems from an early missed extraction or an erroneous overwrite during later interactions30. (2) Even
+when memory operations are trainable, existing paradigms offer limited operation-level guidance. The
+policy must infer what to store, when to update, and how newly extracted information interacts with
+existing memory states, while repeatedly searching through massive contexts incurs computational over-
+head31. (3) This challenge is further exacerbated when agents process unbounded dialogues in discrete
+chunks. Passive chunking isolates the current segment from both historical memory consistency and
+future utility. Without a bidirectional perspective, agents produce memory operations that are locally
+plausible but globally conflicting, or insuﬀicient to maintain a coherent user profile32,33.
+To this end, we propose OPSDM, a framework that enhances personalized memory extraction within
+individual dialogue chunks by bridging historical context and future utility through dual-perspective priv-
+ileged information. By converting long-horizon sparse rewards into dense, token-level supervision via
+an on-policy self-distillation (OPSD) paradigm34, OPSDM directly optimizes the quality of memory
+2
+
+
+extraction for each intermediate chunk in extended dialogues. To overcome the lack of explicit, fine-
+grained operation-level guidance, we construct privileged information for the teacher model across two
+complementary perspectives. On the one hand, a forward consistency analysis grounds the current
+chunk against retrieved historical memories. It evaluates semantic overlaps to distinguish new entities
+from evolving preferences, prescribing precise operations (e.g., targeted UPDATEs versus new CREATEs)
+to prevent redundant or contradictory entries. On the other hand, a backward utility forecasting mech-
+anism simulates downstream task validation. By forecasting future user queries that may stem from the
+current interaction, it evaluates whether the drafted memory retains high-fidelity preference facts for sub-
+sequent tasks. A closed-loop verification mechanism then synthesizes these two perspectives to refine the
+student’s draft as privileged teacher context, while online student replay reconstructs preceding memory
+states with the latest student policy to mitigate mismatch from stale prefix states during training. Our
+contributions are summarized as follows:
+• We propose OPSDM, which reformulates long-horizon memory management into a dense, token-level
+supervision framework with online student replay, effectively mitigating sparse-reward credit assign-
+ment and mitigating prefix state mismatch.
+• We introduce a dual-perspective privileged information construction mechanism that unifies forward
+consistency analysis, backward utility forecasting, and closed-loop verification, providing fine-grained
+supervision for memory creation and updating.
+• Extensive experiments on PersonaMem and PERMA demonstrate that OPSDM outperforms retrieval-
+based methods, dedicated memory systems, and RL-based agents, while achieving strong average ac-
+curacy and substantially reducing memory retrieval latency and token overhead.
+RELATED WORK
+Agent Memory.
+Endowing LLMs with persistent memory is crucial for executing long-horizon tasks
+across diverse domains6,35–37, thereby laying the foundation for delivering personalized user services.
+To evaluate such personalized interaction capabilities, recent benchmarks38–43 simulate long-horizon
+histories by embedding user preferences44–47 amidst irrelevant context. In response, early memory sys-
+tems19,48–50 and lightweight lifelong frameworks such as LightMem51 and SimpleMem52 established
+foundational architectures for storing and retrieving user-specific information to facilitate long-term per-
+sonalized companionship53. Building upon these retrieval-augmented paradigms, subsequent research
+incorporated tailored reward mechanisms to enhance the model’s ability to actively extract and manage
+key facts across contexts31,54,55. For instance, methods such as Mem-α29 and MemReader33 employ re-
+inforcement learning (RL) to train models to execute memory actions, drawing inspiration from ReAct56
+to manage the memory bank. Concurrently, on the retrieval front, CoM57 organizes retrieved memo-
+ries into dynamically evolved reasoning chains with adaptive truncation, while NapMem58 navigates a
+linked, multi-granularity memory hierarchy as an action space rather than relying on passive, single-pass
+retrieval. However, despite these advancements in context scaling and active retrieval, on-policy distil-
+lation for fine-grained optimization of personalized memory construction and update remains underex-
+plored. Many existing approaches either incur substantial retrieval costs when processing long dialogue
+histories or rely on additional reward supervision to optimize memory operations. In contrast, OPSDM
+diverges from both sparse RL-based extraction and long-context scaling. By leveraging token-level su-
+pervision, OPSDM synthesizes and verifies stable episodic facts to achieve precise memory extraction.
+3
+
+
+On-Policy Distillation.
+Traditional knowledge distillation59–62 relies on off-policy static datasets, which
+often introduce a distribution mismatch when the student model generates its own trajectories during
+inference63. On-Policy Distillation (OPD)64 mitigates this gap by sampling rollouts from the student’s
+evolving policy and employing a teacher model to provide token-level feedback, offering a stable alterna-
+tive to RL methods that suffer from sparse rewards and credit assignment bottlenecks65. To reduce depen-
+dency on external teachers, recent advancements have introduced On-Policy Self-Distillation (OPSD)34,
+which instantiates both teacher and student roles from the same base model using asymmetric contexts:
+the teacher is conditioned on privileged information, whereas the student receives only standard inputs.
+Rather than utilizing ground-truth reasoning traces, OPHSD66 further generalizes this framework by in-
+corporating a harness mechanism to synthesize richer privileged information for the teacher, thereby
+unlocking stronger supervision signals. MemOPD67 applies OPD to long-horizon agents by aligning
+teacher supervision with the original memory states of student rollouts. OPSDM extends OPHSD to
+agent memory and constructs the privileged information through a dual-perspective mechanism. By in-
+corporating forward consistency analysis and backward utility forecasting into the teacher’s condition,
+OPSDM delivers token-level supervision for each intermediate dialogue chunk without requiring ground-
+truth memory labels.
+MATERIALS AND METHODS
+In this section, we introduce the OPSDM framework. Specifically, we first formulate the decomposition
+of long-horizon memory tasks and present the OPSD training paradigm as applied to each dialogue chunk.
+We then elaborate on the dual-perspective privileged information, detailing how forward-consistency
+analysis, backward utility forecasting, and extraction verification guide memory policy training, followed
+by our online student replay mechanism. The overall framework is illustrated in Figure 2.
+Task Definition
+Given a dialogue episode e ∈S between a user and an assistant, represented as a sequence of dialogue
+chunks De = (c1, . . . , cK), the agent maintains an external memory bank M (M(0) = ∅). After pro-
+cessing the entire dialogue episode, the final memory state is evaluated using a question set Qe. When
+processing chunk cj, the agent predicts a sequence of structured memory operations ˆoj (e.g., CREATE or
+UPDATE) for chunk cj, updating the memory bank as:
+M(j) = T
+
+M(j−1), ˆoj
+
+,
+(1)
+where T denotes the memory transition function. Once the episode concludes, the terminal state M(K)
+is queried to retrieve relevant entries and answer downstream questions in Qe.
+Chunk-wise On-Policy Self-Distillation
+We decompose long-horizon memory management into a sequence of chunk-wise on-policy self-distillation
+(OPSD) processes, where the memory operation policy for each dialogue chunk is optimized through
+dense, token-level supervision rather than sparse terminal rewards. For each dialogue chunk cj, the stu-
+dent policy pS first samples an on-policy memory operation sequence autoregressively:
+ˆoj ∼pS(· | xj),
+(2)
+4
+
+
+Dialogue Episode
+Queries
+Memory
+Bank
+3.Retrieve
+Memories
+[ID:001]
+[ID:075]
+[ID:026]
+[ID:024]
+Student 
+  Policy
+Teacher 
+Policy
+5. Privileged Information Construction
+      : I included everything from 
+indie to jazz! It's fascinating ...
+      : Sharing playlists is such a 
+way to  ... [Next turn] ...
+ID 1 <description>
+User created a new 
+playlist that com-
+bines different gen-
+res after attending 
+an indie music ...
+<preference> ...
+1.Online Replay
+ with current  
+2.Cåurrent
+chunk
+4.Student 
+Output
+Inference Phase 
+Student
+Teacher
+KL
+Divergence
+8.Update
+Param.
+a. Forward Consistency
+b. Backward Utility
+c. Extraction Verification
+Current Chunk & Retrieved 
+Memories (History-aware)
+Input:  Student Output      & Forward/Backward Analysis
+Student 
+Policy
+Answer Queries
+Current Chunk & User 
+Queries (Future-aware)
+    Revise the student draft:
+Privileged Guidance   
+7.Compute Loss
+Execute Operation
+Update Memory
+Input
+Sequentially
+Param. Updated
+Param. Frozen
+User Utterance
+Assistant 
+Utterance
+Online Replay
+6.Forward
+Training Phase
+       To answer:
+When to update memories and 
+How they relate to this chunk ?
+       To answer:
+What memory to store and 
+Where it will be useful ?
+ Output: Consistency Signal   
+ Output: Utility Signal
+What should the correct memory operation be?
+Figure 2. Overview of OPSDM. The student generates operations based on the current dialogue chunk
+and retrieved memory. A constructor analyzes the draft from two perspectives and provides actionable
+guidance as privileged information. During training, online replay reconstructs the memory bank with
+the latest student policy to reconstruct prefix states using the current student policy.
+where xj = (cj, M (j−1)
+ret
+) denotes the student input consisting of the current chunk and the top-k mem-
+ories retrieved from M(j−1). The teacher policy pT evaluates token-level distributions along the exact
+same sampled operation sequence ˆoj. While the student is conditioned solely on xj, the teacher addition-
+ally receives privileged information Pj during training. The student policy is optimized by minimizing
+the token-level forward KL divergence along the on-policy trajectory:
+L = Ee∼S Eˆoj∼pS(·|xj)
+
+1
+|ˆoj|
+|ˆoj|
+X
+n=1
+DKL(pT (· | xj, Pj, ˆoj,<n) ∥pS(· | xj, ˆoj,<n))
+
+,
+(3)
+where S denotes the training set of dialogue episodes. DKL(·∥·) denotes the token-level KL divergence.
+Crucially, the effectiveness of Equation (3) hinges on how the privileged information Pj is constructed
+to supply corrective signals unavailable to the student during standard rollout.
+Privileged Information Construction
+OPSD34 introduces an information asymmetry between the trainable student pS (parameterized as πθ)
+and the frozen teacher pT (parameterized as πθ0), where both policies are initialized from identical back-
+bone weights θ0 while only the teacher accesses privileged context. To enable effective personalization
+learning without ground-truth memory labels, we construct privileged information Pj for each chunk cj
+through a constructor module H, comprising two analyses and a closed-loop verification stage:
+Pj = H
+
+cj, M (j−1)
+ret
+, ˆoj
+
+= Hver(Hfwd(·), Hbwd(·), ˆoj) ,
+(4)
+5
+
+
+1. Student (Standard Context)
+[Retrieved Prior Memory]
+[ID:012] User follows a keto
+diet ... (preference: ...)
+[Current Chunk]
+User: I’m planning to switch
+from keto to a vegan diet
+next week. Assistant: ...
+[Task]: Generate memory operations.
+[Output]: {"action": "CREATE",
+"description": <episode>
+"preference": <vegan diet>}
+←Need to reflect the change
+2. Privileged Information Construction
+A. Forward Consistency Analysis:
+Action: entity_update | new_entity | none
+Target ID: ID for update or none for new_entity
+Summary: e.g. Keto →Vegan
+B. Backward Utility Forecasting:
+Key Info: User switches from keto to vegan diet ...
+Query: Can you suggest vegan meal plans ... ?
+Answer: Provide high-fiber plant-based meals ...
+C. Verify Critique:
+Rationale: Retaining keto preference causes
+response conflict. Fix: Update ID:012 to vegan
+diet, mark keto as outdated.
+3. Teacher (Privileged Context)
+[Inherits Context from Part 1]
+[Privileged Information]
+Draft: The draft operations
+ˆoj for the current chunk.
+Verify: The required fixes
+for the draft from Part 2.C
+[Task]
+Review the critique and correct the draft.
+[Objective] Minimize the KL divergence
+DKL (pT ∥pS)
+←Privileged Information Supervision
+Figure 3. Three-stage prompt formulation of OPSDM. (1) The student observes only the retrieved mem-
+ory and current dialogue chunk to generate an on-policy draft operation. (2) A privileged information
+constructor performs forward consistency, backward utility, and extraction verification to produce guid-
+ance. (3) The teacher conditions on both the student’s draft and the privileged information to perform a
+forward pass over the student draft, producing token distributions for token-level KL supervision.
+where forward consistency Hfwd audits compatibility with historical memories, backward utility fore-
+casting Hbwd anticipates the future task utility of candidate facts, and draft verification Hver synthesizes
+both analyses against the student-generated draft ˆoj to produce actionable supervision.
+Forward Consistency Analysis.
+To mitigate memory inconsistencies such as duplicate records or stale
+preference retention arising from long-term accumulation68, Hfwd compares the retrieved historical mem-
+ory M(j−1)
+ret
+against the current dialogue chunk cj to infer the required state transitions. As illustrated
+in Figure 3 and Supplementary Information, a privileged information (PI) constructor CH produces Nf
+j
+structured consistency cues that distinguish between introducing previously unseen information and mod-
+ifying existing memory entries:
+hfwd
+j
+= {(ti, ηi, si)}
+Nf
+j
+i=1 = Hfwd
+
+cj, M (j−1)
+ret
+
+,
+(5)
+where ti ∈{new_entity, entity_update, none} denotes the finding type, ηi specifies the target mem-
+ory ID to be updated (or empty for new_entity), and si provides a concise rationale. This history-aware
+signal anchors memory edits to the existing bank structure.
+Backward Utility Forecasting.
+While forward consistency determines how memory should be up-
+dated, it does not indicate what fine-grained details will prove valuable in future interactions69. Conse-
+quently, memory policies optimized solely for local consistency may omit subtle attributes required by
+downstream tasks. Prior to training, for each dialogue episode e, Hbwd associates every query in Qtrain
+e
+with the dialogue chunk containing its supporting evidence. For chunks without directly linked queries,
+we use existing query–answer pairs as in-context demonstrations70 to synthesize Nb
+j plausible future user
+queries ˜qi together with their chunk-grounded answers ˜ai via CH:
+hbwd
+j
+= Hbwd
+
+cj, M (j−1)
+ret
+, Qtrain
+e
+
+= {(˜qi, ˜ai)}
+Nb
+j
+i=1 .
+(6)
+As a result, hbwd
+j
+steers chunk-level memory extraction toward anticipated conversational needs, aligning
+stored representations with downstream evaluation objectives. All query associations and in-context
+demonstrations are derived exclusively from the training split, without accessing evaluation queries.
+6
+
+
+Extraction Verification.
+Integrating the consistency cues from forward analysis and the utility targets
+from backward forecasting, Hver critiques the student’s on-policy draft ˆoj to close the verification loop:
+hver
+j
+= (rj, κj) = Hver
+ ˆoj, hfwd
+j
+, hbwd
+j
+
+,
+(7)
+where rj denotes diagnostic critique feedback on ˆoj and κj specifies concrete, minimal revision instruc-
+tions. Conditioning the teacher on the student’s draft ˆoj and the verification signal hver
+j
+anchors teacher
+supervision to the sampled operation sequence while emphasizing the corrections identified by the veri-
+fication process.
+Online Replay and Optimization Objective
+Online Student Replay.
+Unlike stateless single-turn tasks, long-horizon memory training requires each
+chunk cj to be conditioned on retrieved entries M(j−1)
+ret
+drawn from the bank accumulated over all preced-
+ing chunks. If M(j−1)
+ret
+is pre-computed offline using the initial policy πθ0, updating θ induces a growing
+state distribution mismatch71: the student is optimized on stale retrieval contexts whose granularity and
+phrasing diverge from the memory banks it will actually construct at inference time. To mitigate prefix
+state mismatch by reconstructing memory banks under the current student policy, we introduce online
+student replay. Rather than relying on static pre-materialized memory traces, we synchronize the lat-
+est student parameters θ to an inference worker after each optimization step and reconstruct the prefix
+memory bank online before optimizing chunk cj:
+M(j−1) = Replay(πθ, De,<j) ,
+(8)
+where πθ denotes the current student policy and De,<j = (c1, . . . , cj−1) represents all preceding chunks
+in episode e. Concretely, starting from M(0) = ∅, the replay engine sequentially rolls out greedy opera-
+tions without gradient tracking across i = 1, . . . , j −1:
+˜oi = arg max
+o
+πθ
+
+o
+ ci, Retrieve(M(i−1), ci)
+
+,
+M (i) = T
+
+M(i−1), ˜oi
+
+.
+(9)
+Retrieval is performed over the reconstructed bank M(j−1) to obtain M(j−1)
+ret
+for chunk cj. Using
+prefix replay bounds the per-step memory cost to a single training chunk while allowing memory bank
+construction and policy optimization to co-evolve throughout training.
+Optimization Objective and Inference.
+In OPSDM, the privileged information Pj is instantiated via
+extraction verification hver
+j
+(paired with the draft reference), so that the frozen teacher πθ0 predicts token
+distributions as:
+pT
+ 
+·
+ xj, hver
+j
+|{z}
+Pj
+, ˆoj,<n
+!
+.
+(10)
+To prevent outlier logit spikes on structural tokens from dominating updates and to avoid over-
+optimizing sequence termination, we apply token-level KL clipping with threshold τ and mask the end-
+of-sequence (<EOS>) token in Equation (3), yielding the practical training objective:
+7
+
+
+Lclip(θ) = Ee∼S Eˆoj∼πθ(·|xj)
+"
+1
+P|ˆoj|
+n=1 In
+|ˆoj|
+X
+n=1
+In·
+min
+ 
+DKL
+ pT (· | xj, hver
+j , ˆoj,<n) ∥πθ(· | xj, ˆoj,<n)
+
+, τ
+!#
+,
+(11)
+where In = I[ˆoj,n̸ = <EOS>]. During inference, the constructor CH, teacher pT , and replay engine are re-
+moved; the trained student policy πθ executes memory operations in a single pass using only the standard
+context xj to serve Qeval
+e
+, incurring zero additional test-time overhead while retaining the consistency-
+and utility-aware behaviors distilled during training.
+RESULTS AND DISCUSSION
+Experiment Setup
+Datasets and Metrics
+We evaluate OPSDM on two long-horizon personalized memory benchmarks:
+PersonaMem38 and PERMA40. PersonaMem assesses user profiling across seven query categories at
+32K and 128K context lengths. PERMA evaluates personalized memory retrieval and reasoning across
+four splits spanning clean (C) vs. noisy (N) histories and single-domain (Single) vs. multi-domain
+(Multi) tasks. All datasets are partitioned into disjoint training and test sets by user persona, guar-
+anteeing zero persona or episode leakage. Dialogue histories are segmented into 2,048-token chunks.
+Following standard protocol, we report exact multiple-choice accuracy (%) on each split, the macro-
+average accuracy across benchmarks, and the average number of retrieved memory tokens per query (#
+Token). Dataset statistics are detailed in Supplementary Information.
+Baselines
+We benchmark OPSDM against several methods: LongContext injects dialogue histories
+into the context window, while RAG adopts a standard paradigm to retrieve relevant dialogue turns via
+semantic similarity. We include retrieval-enhanced approaches, such as CAM21 and CoM57, which im-
+prove retrieval quality by incorporating organizational strategies, as well as graph-based personalized
+PageRank retrieval (HippoRAG272). Beyond retrieval-based methods, we compare against dedicated
+memory systems, such as LightMem51 and SimpleMem52, which maintain and organize memory struc-
+tures throughout interactions. Finally, we evaluate against RL-based memory agents, including MemA-
+gent31, Mem-α29, MemReader33 and MemRL69, which optimize memory strategies through feedback.
+Implementation Details
+For fair comparison, all memory-based methods use Qwen3-4B1 as the mem-
+ory writer, BGE-M373 as the frozen dense embedder, and Qwen2.5-7B-Instruct as the frozen down-
+stream answer model31. In OPSDM, both student πθ and frozen teacher πθ0 are initialized from Qwen3-4B
+with thinking mode disabled (enable_thinking=False), ensuring aligned output formatting without
+reasoning-token overhead; Qwen3-14B serves exclusively during training as the privileged information
+constructor CH. Student rollouts use temperature 0.7, KL clipping τ = 5.0, batch size 8, and cosine
+learning rate 10−6 for 1 epoch. After each optimization step, updated student weights are exported to a
+dedicated vLLM74 worker to execute online student replay. During both chunk-level write retrieval and
+final question answering, we retrieve up to top-10 structured entries with a cosine similarity threshold of
+0.3 across all splits. All evaluations use deterministic greedy decoding (temperature=0). Full hyper-
+parameters are provided in Supplementary Information.
+8
+
+
+Method
+PersonaMem
+PERMA
+Average
+32K
+128K
+C-Single
+C-Multi
+N-Single
+N-Multi
+Accuracy
+# Token ↓
+Base Model and RAG-Enhanced Methods
+Long Context
+44.00
+38.00
+35.19
+33.33
+32.10
+29.82
+36.81
+10000.0
+RAG
+45.33
+38.00
+46.91
+33.33
+45.68
+35.09
+40.96
+6734.5
+CAM
+40.00
+31.33
+35.80
+31.58
+35.80
+29.82
+34.46
+7650.1
+CoM
+46.22
+34.00
+40.74
+28.07
+40.12
+33.33
+37.84
+20760.1
+HippoRAG2
+43.11
+37.33
+40.12
+31.58
+41.36
+33.33
+38.41
+1746.7
+Memory Systems
+SimpleMem
+47.11
+46.00
+48.77
+29.82
+44.44
+33.33
+42.82
+566.9
+LightMem
+44.89
+31.33
+48.15
+35.09
+50.62
+33.33
+39.95
+735.8
+RL-based Methods
+MemAgent
+46.22
+45.33
+47.53
+31.58
+48.15
+33.33
+42.96
+988.8
+Mem-α
+44.89
+38.67
+40.74
+40.35
+40.74
+31.58
+40.06
+1407.4
+MemRL
+45.33
+38.00
+45.06
+31.58
+47.53
+29.82
+40.08
+9926.9
+MemReader
+46.67
+43.33
+43.21
+35.09
+44.44
+35.09
+42.23
+911.0
+OPSDM (Ours)
+49.33
+48.67
+51.23
+42.11
+49.38
+38.60
+47.17
+545.8
+Table 1. Comparison across baselines. We report results on PersonaMem (32K/128K) and PERMA
+under various settings. For PERMA, C/N denote clean/noisy context; suﬀixes indicate single-/multi-
+domain queries. # Token is the number of tokens used for retrieved information in evaluation. Bold
+marks optimal performance; underlines denote the second-best results.
+Main Results
+Effectiveness of Memory Operation Optimization
+To evaluate the effectiveness of OPSDM in mem-
+ory management, we compare it with three categories of baselines. As shown in Table 1, RAG improves
+performance by retrieving relevant historical dialogues, alleviating information loss from limited con-
+text windows (36.81%→40.96%). Although CAM achieves effective information compression for docu-
+ments, its performance is limited in dialogue-based personalization scenarios (34.46%). CoM organizes
+raw dialogues through chain construction, which helps summarize historical events. However, without
+profile modeling, the memories may introduce additional reasoning burdens for downstream tasks. While
+memory systems for personalized agents achieve superior performance, they typically rely on dedicated
+memory management pipelines, which introduce additional system complexity. OPSDM achieves the
+best performance, reaching an accuracy of 47.17% while consuming the fewest retrieved tokens (545.8),
+suggesting that effective long-term personalized memory requires more than simply improving retrieval
+or storage and highlighting the importance of optimizing each memory operation.
+On-policy Supervision Mitigates RL Optimization Challenges
+Compared with RL-based methods,
+OPSDM surpasses MemAgent, MemReader, Mem-α, and MemRL by 4.21, 4.94, 7.11, and 7.09 percent-
+age points (pp), respectively, while reducing retrieved token footprints by 40%–94%. Although MemA-
+gent also employs RL to optimize memory updates, it processes long inputs sequentially and maintains
+a fixed-length memory through an overwrite strategy. Its original design targets long-context questions
+rather than modeling evolving user profiles. While MemAgent remains competitive on single-domain
+splits via exhaustive query-time context scanning, its lack of persistent preference consolidation limits
+9
+
+
+44
+46
+48
+50
+Accuracy (%)
+(a) PersonaMem 32k
+0
+20
+40
+60
+80
+100
+Step
+42
+44
+46
+48
+50
+Accuracy (%)
+(b) PersonaMem 128k
+After
+PERMA
+GRPO
+OPSDM
+After PERMA
+32k
+128k
+38
+40
+42
+44
+46
+48
+50
+52
+54
+Accuracy
+48.89
+45.33
+49.33
+48.67
+47.56
+44.67
+4B PI-Constructor
+OPSDM (Ours)
+DeepSeek-V4-flash PI-Constructor
+Figure 4. (a) Evaluation accuracy of recurrent GRPO and OPSDM on PersonaMem 32K and 128K. Solid
+lines trace training from the shared initialization at step 0 to step 98 (GRPO) and step 91 (OPSDM);
+open markers denote accuracy after the subsequent PERMA adaptation. (b) Accuracy under different
+privileged-information (PI) constructor backbones: Qwen3-4B, Qwen3-14B, and DeepSeek-V4-flash.
+multi-domain generalization (31.58% on C-Multi). Methods trained with sparse or LLM-judged RL re-
+wards (Mem-α, MemReader) suffer from noisy credit assignment across dozens of chunks, particularly
+on 128K contexts (38.00%–45.33% vs. 48.67% for OPSDM). Converting sparse terminal feedback into
+chunk-wise, dual-perspective token-level supervision enables reliable preference updates.
+Optimization Granularity and Training Paradigm Analysis
+To isolate the effect of the training algorithm from prompt and schema design, Table 2 compares five
+paradigms under the same structured memory prompt and backbone: untrained Base, one-shot in-context
+learning (ICL), offline supervised fine-tuning (SFT), episode-level multi-turn GRPO with terminal QA
+accuracy rewards, and OPSDM. All five paradigms use a frozen Qwen2.5-7B-Instruct answerer to
+evaluate the resulting memory. ICL, SFT, and episode-level GRPO differ in how the 4B memory writer is
+supervised. Specifically, ICL retains the writer’s pretrained parameters and incorporates a single demon-
+stration into the chunk-level prompt. SFT uses a frozen Qwen3-14B to perform forward consistency,
+backward utility, and extraction verification, after which a frozen Qwen3-4B teacher generates memory-
+operation traces conditioned on the resulting privileged prefix. The 4B writer is then trained through
+offline next-token prediction on the corresponding student prompts. Episode-level GRPO also updates
+only the memory writer, treating each long context as an episode: the writer sequentially commits chunk-
+level memory operations, after which the frozen answerer retrieves and uses the resulting memory bank
+to answer the terminal MCQ. The accuracy serves as the group-relative reward for the entire trajectory.
+Limitations of Prompting and Offline SFT.
+Adding one-shot exemplars (ICL) improves C-Multi
+(36.84% →42.11%) and C-Single (46.30% →46.91%). It degrades 128K performance (43.33% →
+38.67%) and lowers overall accuracy (42.69% vs. 44.10%), as static exemplars over-constrain extraction
+across diverse topics. Offline SFT (101 steps: 91 on PersonaMem + 10 on PERMA) trains on memory-
+operation traces produced with the same pipeline and frozen 4B teacher as OPSDM. Imitating these
+traces yields the best 128K score in the table (50.67%, +7.34 over Base) and only a mild 32K regression
+(47.56% →46.22%), suggesting that teacher operations densify long-context extraction relative to the
+untrained writer. The same clones do not transfer to PERMA: C-Single is unchanged (46.30%), while
+both multi-hop splits fall to 33.33%, for 43.98% overall.
+10
+
+
+Method
+Training
+Steps
+PersonaMem
+PERMA
+32K
+128K
+C-Single
+C-Multi
+N-Single
+N-Multi
+Avg.
+Base
+-
+47.56
+43.33
+46.30
+36.84
+47.53
+40.35
+44.10
+ICL
+-
+47.56
+38.67
+46.91
+42.11
+43.21
+36.84
+42.69
+SFT
+101
+46.22
+50.67
+46.30
+33.33
+45.06
+33.33
+43.98
+GRPO
+101
+45.33
+45.33
+45.68
+35.09
+46.91
+36.84
+43.23
+OPSDM
+101
+49.33
+48.67
+51.23
+42.11
+49.38
+38.60
+47.17
+Table 2. Performance comparison across optimization granularities. Base denotes the untrained baseline.
+ICL uses a one-shot exemplar for chunk-level memory operations, whereas GRPO applies multi-turn RL
+with terminal accuracy rewards.
+Chunk-Wise Token Supervision vs. Episode-Level GRPO.
+In multi-turn GRPO, the 4B writer pro-
+cesses all chunks in an episode and receives a terminal scalar reward from the 7B answerer over Qe.
+As shown in Table 2 and Figure 4(a), OPSDM outperforms GRPO (47.17% vs. 43.23% overall, +3.94
+pp). Tracing checkpoint trajectories in Figure 4(a) reveals two key dynamics: (1) During PersonaMem
+training, GRPO oscillates on 32K (peaking at 49.33% at step 60 before dropping to 46.22% at step 80
+and 48.00% at step 98), whereas OPSDM climbs steadily to 49.78% on 32K and 48.00% on 128K at
+step 91. (2) During PERMA adaptation (dashed segments), episode-level GRPO suffers severe cross-
+domain forgetting on PersonaMem, dropping from 48.00% to 45.33% on both 32K and 128K; conversely,
+OPSDM preserves 32K accuracy (49.33%) and further improves 128K accuracy to 48.67%, confirming
+that localized KL supervision stabilizes continual domain adaptation.
+Setting
+PersonaMem
+PERMA
+32K
+128K
+C-S
+N-S
+Base
+47.56
+43.33
+46.30 47.53
+OPSDM
+49.33
+48.67
+51.23 49.38
+w/o FC
+47.11
+49.33
+48.77 45.68
+w/o BU
+47.11
+43.33
+48.15 47.53
+w/o OR
+48.00
+44.00
+47.53 46.91
+w/ tthink
+46.67
+46.00
+49.38 50.00
++ GRPO* 56.00
+56.00
+55.56 53.70
+Table 3. Ablation studies over three com-
+ponents. FC, BU, and OR denote Forward
+Consistency, Backward Utility, and Online
+Replay, respectively.
+The + GRPO* row
+freezes the trained 4B OPSDM writer, ma-
+terializes memory banks offline, and applies
+GRPO only to the answer model.
+Ablation Study
+Table 3 ablates the core components of OPSDM across
+PersonaMem and single-domain PERMA splits. (1) Dual
+Perspective Supervision: Removing Forward Consistency
+(w/o FC) drops 32K accuracy by 2.22 (49.33% →47.11%)
+and degrades noisy-context robustness on N-Single by
+3.70 points (49.38% →45.68%), as unverified edits ac-
+cumulate duplicate or conflicting entries under distractor
+turns. Removing Backward Utility (w/o BU) causes the
+steepest drop on 128K (48.67% →43.33%, reverting to
+the Base level) and reduces the average by 3.12 points,
+confirming that anticipating future query utility is essen-
+tial to retain task-critical details across ultra-long horizons.
+(2) Online Student Replay: Disabling online replay (w/o
+OR, substituting static prefix banks) sharply degrades 128K
+(48.67% →44.00%), C-Single (51.23% →47.53%),
+and N-Single (49.38% →46.91%). The pronounced
+4.67 gap on 128K validates our hypothesis that prefix co-
+variate shift compounds with horizon length. (3) Teacher Reasoning Alignment: Enabling thinking
+tokens on the 4B teacher while keeping the student non-thinking (w/ tthink) lowers PersonaMem ac-
+curacy (46.67% / 46.00%), indicating that matching reasoning modes between πθ0 and πθ produces
+more compatible token-level supervision for the structured memory generation task. (4) Answerer
+11
+
+
+Training (+ GRPO*): Freezing the trained OPSDM 4B memory writer and subsequently training the
+Qwen2.5-7B-Instruct answer model via GRPO on offline-materialized memory banks boosts accu-
+racy to 56.00% on both 32K and 128K, 55.56% on C-Single, and 53.70% on N-Single (+5.67 pp on
+average), demonstrating that high-fidelity OPSDM memories unlock substantial downstream gains when
+paired with a memory-adapted reader.
+Further Analysis
+101
+102
+103
+104
+105
+106
+Search Duration (ms) [Log Scale]
+32.5
+35.0
+37.5
+40.0
+42.5
+45.0
+47.5
+50.0
+Accuracy (%)
+Bubble area: retrieved tokens
+Efficiency-Accuracy Bound
+Bubble area: retrieved tokens
+Efficiency-Accuracy Bound
+LightMem
+OPSDM
+MemRL
+CAM
+SimpleMem
+HippoRAG
+MemAgent
+Mem-alpha
+MemReader
+500
+2,000
+10,000
+Retrieved tokens
+Figure 5. Eﬀiciency-performance trade-off between infer-
+ence search duration and task performance. The circle area
+is scaled to the average search tokens per query.
+Choice of Privileged Information Con-
+structor.
+Figure 4(b) examines sensitiv-
+ity to the PI constructor CH by com-
+paring Qwen3-4B (self-constructed PI),
+our default Qwen3-14B, and an external
+proprietary API (DeepSeek-V4-flash),
+all carried through PERMA continuation.
+Even with a 4B self-constructor, OPSDM
+reaches 48.89% (32K) and 45.33% (128K),
+outperforming Base (47.56% / 43.33%)
+and baselines in Table 1. Scaling within the
+same model family to Qwen3-14B yields
+the strongest results (49.33% / 48.67%),
+particularly boosting 128K by +3.34 points
+through more effective multi-hop consis-
+tency verification. Interestingly, replacing Qwen3-14B with DeepSeek-V4-flash underperforms both
+Qwen constructors (47.56% / 44.67%). This suggests that stronger teacher capabilities alone do not guar-
+antee better student performance: a capability gap may make it harder for the student to internalize the
+teacher’s verification signals and translate them into effective parameter updates.
+Inference Eﬀiciency and Pareto Optimality.
+Figure 5 plots overall accuracy against per-query search
+latency (log scale) and retrieved token volume. Query-time scanning and agentic RL baselines (MemA-
+gent, Mem-α, MemReader) require 5.5 × 105–1.8 × 106 ms per query, while graph- and chain-based
+organizers (CAM, HippoRAG2) either incur 104–105 ms latency or retrieve 1,700–9,900 tokens. Light-
+Mem achieves minimal vector-lookup latency (20.5 ms) at the cost of accuracy. OPSDM establishes the
+upper Pareto frontier: with a search latency of only 408 ms and compact retrieval (∼450–560 tokens),
+OPSDM delivers the highest accuracy across all paradigms.
+CONCLUSION
+In this work, we propose OPSDM, an on-policy self-distillation framework for personalized memory op-
+timization. By introducing dual-perspective privileged supervision with forward consistency and back-
+ward utility, OPSDM provides chunk-wise guidance for memory operations, avoiding reliance on de-
+layed episode-level rewards in RL. Experiments demonstrate that OPSDM outperforms existing memory
+paradigms, while further analysis verifies its eﬀiciency, highlighting the importance of on-policy super-
+vision for building reliable and adaptive personalized memory systems.
+12
+
+
+REFERENCES
+[1]
+Yang, A., Li, A., Yang, B., et al. (2025). Qwen3 Technical Report. arXiv: 2505.09388 [cs.CL].
+[2]
+Singh, A., Fry, A., Perelman, A., Tart, A., et al. (2026). OpenAI GPT-5 System Card. arXiv: 2601.03267 [cs.CL].
+[3]
+Hu, Y., Liu, S., Yue, Y., Zhang, G., Liu, B., Zhu, F., Lin, J., Guo, H., Dou, S., Xi, Z., et al. (2026). Memory in the Age
+of AI Agents. arXiv: 2512.13564 [cs.CL].
+[4]
+Chen, Y.-P., Nishida, N., Nakayama, H., and Matsumoto, Y. (2024a). “Recent Trends in Personalized Dialogue Genera-
+tion: A Review of Datasets, Methodologies, and Evaluations”. Proceedings of the 2024 Joint International Conference
+on Computational Linguistics, Language Resources and Evaluation (LREC-COLING 2024). Ed. by N. Calzolari, M.-Y.
+Kan, V. Hoste, A. Lenci, S. Sakti, and N. Xue. Torino, Italia: ELRA and ICCL, 13650–13665.
+[5]
+Qiu, X. (2026). Context scaling: A new frontier of AI scaling. https://doi.org/10.59717/ipj.aiplus.2026.100010.
+[6]
+Zhang, Z., Dai, Q., Bo, X., Ma, C., Li, R., Chen, X., Zhu, J., Dong, Z., and Wen, J.-R. (2025a). A Survey on the Memory
+Mechanism of Large Language Model-based Agents. ACM Trans. Inf. Syst. 43. https://doi.org/10.1145/3748302.
+[7]
+Zheng, J., Shi, C., Cai, X., Li, Q., Zhang, D., Li, C., Yu, D., and Ma, Q. (2026). Lifelong Learning of Large Language
+Model Based Agents: A Roadmap. IEEE Transactions on Pattern Analysis and Machine Intelligence 48, 5552–5571.
+https://doi.org/10.1109/TPAMI.2025.3650546.
+[8]
+Wu, T., Chen, Z., Weng, Z., Wang, S., Zhang, S., Hu, S., Wu, S., Lan, Q., Wang, H., and Chen, R. (2026). “KnowMe-
+Bench: Benchmarking Person Understanding for Lifelong Digital Companions”. Proceedings of the 64th Annual Meeting
+of the Association for Computational Linguistics (Volume 1: Long Papers). Ed. by M. Liakata, V. P. Moreira, J. Zhang,
+and D. Jurgens. San Diego, California, United States: Association for Computational Linguistics, 30214–30238. ISBN:
+979-8-89176-390-6. https://doi.org/10.18653/v1/2026.acl-long.1394.
+[9]
+Jin, Z., Heil, N., Liu, J., Dhuliawala, S., Qi, Y., Schölkopf, B., Mihalcea, R., and Sachan, M. (2024). “Implicit Per-
+sonalization in Language Models: A Systematic Study”. Findings of the Association for Computational Linguistics:
+EMNLP 2024. Ed. by Y. Al-Onaizan, M. Bansal, and Y.-N. Chen. Miami, Florida, USA: Association for Computational
+Linguistics, 12309–12325. https://doi.org/10.18653/v1/2024.findings-emnlp.717.
+[10]
+Cheng, C., Tu, Q., Wu, W., Shang, S., Mao, C., Yu, Z., and Yan, R. (2024). ““In-Dialogues We Learn”: Towards Person-
+alized Dialogue Without Pre-defined Profiles through In-Dialogue Learning”. Proceedings of the 2024 Conference on
+Empirical Methods in Natural Language Processing. Ed. by Y. Al-Onaizan, M. Bansal, and Y.-N. Chen. Miami, Florida,
+USA: Association for Computational Linguistics, 10408–10422. https://doi.org/10.18653/v1/2024.emnlp-main.581.
+[11]
+Chen, Y., Liu, S., Shi, J., Hong, J., Cheng, C., Ding, X., Wang, T., Li, Y., Liu, Q., and Xu, T. (2026a). DPPM: Dual-Path
+Parametric Memory for Personalized Language Models. arXiv: 2610.11776 [cs.CL].
+[12]
+Lewis, P., Perez, E., Piktus, A., Petroni, F., Karpukhin, V., Goyal, N., Küttler, H., Lewis, M., Yih, W.-t., Rocktäschel, T.,
+et al. (2021). Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks. arXiv: 2005.11401 [cs.CL].
+[13]
+Gao, Y., Xiong, Y., Gao, X., Jia, K., Pan, J., Bi, Y., Dai, Y., Sun, J., Wang, M., and Wang, H. (2024). Retrieval-Augmented
+Generation for Large Language Models: A Survey. arXiv: 2312.10997 [cs.CL].
+[14]
+Guu, K., Lee, K., Tung, Z., Pasupat, P., and Chang, M.-W. (2020). “REALM: retrieval-augmented language model pre-
+training”. Proceedings of the 37th International Conference on Machine Learning. ICML’20. JMLR.org.
+[15]
+Karpukhin, V., Oguz, B., Min, S., Lewis, P., Wu, L., Edunov, S., Chen, D., and Yih, W.-t. (2020). “Dense Passage
+Retrieval for Open-Domain Question Answering”. Proceedings of the 2020 Conference on Empirical Methods in Natural
+Language Processing (EMNLP). Ed. by B. Webber, T. Cohn, Y. He, and Y. Liu. Online: Association for Computational
+Linguistics, 6769–6781. https://doi.org/10.18653/v1/2020.emnlp-main.550.
+[16]
+Izacard, G., Lewis, P., Lomeli, M., Hosseini, L., Petroni, F., Schick, T., Dwivedi-Yu, J., Joulin, A., Riedel, S., and
+Grave, E. (2023). Atlas: Few-shot Learning with Retrieval Augmented Language Models. Journal of Machine Learning
+Research 24, 1–43.
+[17]
+Zhang, C., Wang, Y., Xu, D., Zhang, H., Lyu, Y., Chen, Y., Liu, S., Xu, T., Zhao, X., Gao, Y., et al. (2026a). TeaRAG:
+A Token-Eﬀicient Agentic Retrieval-Augmented Generation Framework. ACM Trans. Inf. Syst. 44. https://doi.org/10.
+1145/3818621.
+[18]
+Rezazadeh, A., Li, Z., Wei, W., and Bao, Y. (2025). “From Isolated Conversations to Hierarchical Schemas: Dynamic
+Tree Memory Representation for LLMs”. International Conference on Learning Representations. Ed. by Y. Yue, A.
+Garg, N. Peng, F. Sha, and R. Yu. Vol. 2025, 990–1023.
+[19]
+Chhikara, P., Khant, D., Aryan, S., Singh, T., and Yadav, D. (2025). Mem0: Building Production-Ready AI Agents with
+Scalable Long-Term Memory. arXiv: 2504.19413 [cs.CL].
+[20]
+Sarthi, P., Abdullah, S., Tuli, A., Khanna, S., Goldie, A., and Manning, C. D. (2024). RAPTOR: Recursive Abstractive
+Processing for Tree-Organized Retrieval. arXiv: 2401.18059 [cs.CL].
+[21]
+Li, R., Zhang, Z., Bo, X., Tian, Z., Chen, X., Dai, Q., Dong, Z., and Tang, R. (2025a). “CAM: A Constructivist View
+of Agentic Memory for LLM-Based Reading Comprehension”. Advances in Neural Information Processing Systems.
+Ed. by D. Belgrave, C. Zhang, H. Lin, R. Pascanu, P. Koniusz, M. Ghassemi, and N. Chen. Vol. 38. Curran Associates,
+Inc., 113381–113406.
+13
+
+
+[22]
+Xu, D., Wen, Y., Jia, P., Zhang, Y., zhang, wenlin, Wang, Y., Guo, H., Tang, R., Zhao, X., Chen, E., et al. (2025a). From
+Single to Multi-Granularity: Toward Long-Term Memory Association and Selection of Conversational Agents. arXiv:
+2505.19549 [cs.CL].
+[23]
+Xu, W., Liang, Z., Mei, K., Gao, H., Tan, J., and Zhang, Y. (2025b). A-MEM: Agentic Memory for LLM Agents. arXiv:
+2502.12110 [cs.CL].
+[24]
+Wen, Y., Xu, D., Jia, P., Wang, Y., Zhang, Y., Wang, M., Li, J., Zhang, W., Li, X., Liu, Y., et al. (2026a). Memory type
+varies: Empowering LLM agents for long-term memory with diverse strategies. arXiv preprint arXiv:2610.11573.
+[25]
+Zhang, K., Zuo, Y., He, B., Sun, Y., Liu, R., Jiang, C., Fan, Y., Tian, K., Jia, G., Li, P., et al. (2025b). A Survey of
+Reinforcement Learning for Large Reasoning Models. arXiv: 2509.08827 [cs.CL].
+[26]
+Cao, Y., Zhao, H., Cheng, Y., Shu, T., Chen, Y., Liu, G., Liang, G., Zhao, J., Yan, J., and Li, Y. (2025). Survey on Large
+Language Model-Enhanced Reinforcement Learning: Concept, Taxonomy, and Methods. IEEE Transactions on Neural
+Networks and Learning Systems 36, 9737–9757. https://doi.org/10.1109/TNNLS.2024.3497992.
+[27]
+Zhang, G., Geng, H., Yu, X., Yin, Z., Zhang, Z., Tan, Z., Zhou, H., Li, Z., Xue, X., Li, Y., et al. (2026b). The Landscape
+of Agentic Reinforcement Learning for LLMs: A Survey. arXiv: 2509.02547 [cs.AI].
+[28]
+Wen, Y., Chen, H., Wang, W., Wang, M., Jia, P., Xu, D., Tan, H., Zhang, Y., Zhang, W., Luo, W., et al. (2026b). TrajEvolve:
+Trajectory Evolution for Reinforcement Learning with Hindsight Credit Assignment. arXiv preprint arXiv:2610.28060.
+[29]
+Wang, Y., Takanobu, R., Liang, Z., Mao, Y., Hu, Y., McAuley, J., and Wu, X. (2025). Mem-alpha: Learning Memory
+Construction via Reinforcement Learning. arXiv: 2509.25911 [cs.CL].
+[30]
+Ma, W., Feng, X., Huang, L., Feng, X., Ma, Z., Xu, J., Gao, J., Hao, J., He, R., and Qin, B. (2026). “Fine-Mem: Fine-
+Grained Feedback Alignment for Long-Horizon Memory Management”. Proceedings of the 64th Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers). Ed. by M. Liakata, V. P. Moreira, J. Zhang,
+and D. Jurgens. San Diego, California, United States: Association for Computational Linguistics, 19666–19684. ISBN:
+979-8-89176-390-6. https://doi.org/10.18653/v1/2026.acl-long.900.
+[31]
+Yu, H., Chen, T., Feng, J., Chen, J., Dai, W., Yu, Q., Zhang, Y.-Q., Ma, W.-Y., Liu, J., Wang, M., et al. (2025). MemAgent:
+Reshaping Long-Context LLM with Multi-Conv RL-based Memory Agent. arXiv: 2507.02259 [cs.CL].
+[32]
+Liu, N. F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua, M., Petroni, F., and Liang, P. (2024). Lost in the Middle:
+How Language Models Use Long Contexts. Transactions of the Association for Computational Linguistics 12, 157–
+173. https://doi.org/10.1162/tacl_a_00638.
+[33]
+Kang, J., Li, C., Chen, D., Tang, B., Xiong, F., and Li, Z. (2026). MemReader: From Passive to Active Extraction for
+Long-Term Agent Memory. arXiv: 2604.07877 [cs.CL].
+[34]
+Zhao, S., Xie, Z., Liu, M., Huang, J., Pang, G., Chen, F., and Grover, A. (2026). Self-Distilled Reasoner: On-Policy
+Self-Distillation for Large Language Models. arXiv: 2601.18734 [cs.LG].
+[35]
+Luo, J., Tian, Y., Cao, C., Luo, Z., Lin, H., Li, K., Kong, C., Yang, R., and Ma, J. (2026). “From Storage to Experience:
+A Survey on the Evolution of LLM Agent Memory Mechanisms”. Findings of the Association for Computational Lin-
+guistics: ACL 2026. Ed. by M. Liakata, V. P. Moreira, J. Zhang, and D. Jurgens. San Diego, California, United States:
+Association for Computational Linguistics, 41622–41652. ISBN: 979-8-89176-395-1. https://doi.org/10.18653/v1/2026.
+findings-acl.2069.
+[36]
+Chen, Y., Xu, Y., Ding, X., Fang, X., Liu, S., Lin, L., Zhang, Q., Li, Y., Liu, Q., and Xu, T. (2026b). VehicleMemBench:
+An Executable Benchmark for Multi-User Long-Term Memory in In-Vehicle Agents. arXiv: 2603.23840 [cs.AI].
+[37]
+Kim, S., Cho, J., Kwak, B.-w., Kwon, T., Wang, L., Yang, N., Zhang, X., Wei, F., and Yeo, J. (2026). On Training Large
+Language Models for Long-Horizon Tasks: An Empirical Study of Horizon Length. arXiv: 2605.02572 [cs.AI].
+[38]
+Jiang, B., Hao, Z., Cho, Y.-M., Li, B., Yuan, Y., Chen, S., Ungar, L., Taylor, C. J., and Roth, D. (2025a). Know Me,
+Respond to Me: Benchmarking LLMs for Dynamic User Profiling and Personalized Responses at Scale. arXiv: 2504.
+14225 [cs.CL].
+[39]
+Zhao, S., Hong, M., Liu, Y., Hazarika, D., and Lin, K. (2025). “Do LLMs Recognize Your Preferences? Evaluating
+Personalized Preference Following in LLMs”. International Conference on Learning Representations. Ed. by Y. Yue,
+A. Garg, N. Peng, F. Sha, and R. Yu. Vol. 2025, 15888–15931.
+[40]
+Liu, S., Zhu, J., Shu, L., Lin, J., Chen, Y., Zhang, H., Zhang, C., Xu, D., Li, J., Tang, B., et al. (2026a). PERMA:
+Benchmarking Personalized Memory Agents via Event-Driven Preference and Realistic Task Environments. arXiv: 2603.
+23231 [cs.AI].
+[41]
+Maharana, A., Lee, D.-H., Tulyakov, S., Bansal, M., Barbieri, F., and Fang, Y. (2024). Evaluating Very Long-Term
+Conversational Memory of LLM Agents. arXiv: 2402.17753 [cs.CL].
+[42]
+Wu, D., Wang, H., Yu, W., Zhang, Y., Chang, K.-W., and Yu, D. (2025). LongMemEval: Benchmarking Chat Assistants
+on Long-Term Interactive Memory. arXiv: 2410.10813 [cs.CL].
+[43]
+Salemi, A., Mysore, S., Bendersky, M., and Zamani, H. (2024). “LaMP: When Large Language Models Meet Person-
+alization”. Proceedings of the 62nd Annual Meeting of the Association for Computational Linguistics (Volume 1: Long
+Papers). Ed. by L.-W. Ku, A. Martins, and V. Srikumar. Bangkok, Thailand: Association for Computational Linguis-
+tics, 7370–7392. https://doi.org/10.18653/v1/2024.acl-long.399.
+14
+
+
+[44]
+Jiang, B., Yuan, Y., Shen, M., Hao, Z., Xu, Z., Chen, Z., Liu, Z., Vijjini, A. R., He, J., Yu, H., et al. (2025b). PersonaMem-
+v2: Towards Personalized Intelligence via Learning Implicit User Personas and Agentic Memory. arXiv: 2512.06688
+[cs.CL].
+[45]
+Xu, D., Liu, S., Luo, P., Jia, P., Zhang, Y., Wen, Y., Deng, Y., Zhang, W., Chen, E., Zhao, X., et al. (2026a). “Learning
+How and What to Memorize: Cognition-Inspired Two-Stage Optimization for Evolving Memory”. Proceedings of the
+64th Annual Meeting of the Association for Computational Linguistics (Volume 1: Long Papers). Ed. by M. Liakata,
+V. P. Moreira, J. Zhang, and D. Jurgens. San Diego, California, United States: Association for Computational Linguis-
+tics, 44987–45011. ISBN: 979-8-89176-390-6. https://doi.org/10.18653/v1/2026.acl-long.2084.
+[46]
+Han, Y., Liu, S., Zhang, K., Liu, Z., Pan, Z., and Wang, X. (2026a). Learning What to Share and What to Personalize:
+Hierarchical Strategy Co-Evolution for Agent Memory. arXiv: 2608.25329 [cs.AI].
+[47]
+Han, Y., Zhang, K., Liu, S., Liu, Z., Wang, X., Pan, Z., Zhao, X., Liu, Q., and Chen, E. (2026b). Personalized Memory
+Rubrics: Learning What to Remember per User via Rubric-Guided Credit Assignment. arXiv: 2611.14017 [cs.AI].
+[48]
+Li, Z., Xi, C., Li, C., Chen, D., et al. (2025b). MemOS: A Memory OS for AI System. arXiv: 2507.03724 [cs.CL].
+[49]
+Zhong, W., Guo, L., Gao, Q., Ye, H., and Wang, Y. (2023). MemoryBank: Enhancing Large Language Models with
+Long-Term Memory. arXiv: 2305.10250 [cs.CL].
+[50]
+Packer, C., Wooders, S., Lin, K., Fang, V., Patil, S. G., Stoica, I., and Gonzalez, J. E. (2024). MemGPT: Towards LLMs
+as Operating Systems. arXiv: 2310.08560 [cs.AI].
+[51]
+Fang, J., Deng, X., Xu, H., Jiang, Z., Tang, Y., Xu, Z., Deng, S., Yao, Y., Wang, M., Qiao, S., et al. (2026a). LightMem:
+Lightweight and Eﬀicient Memory-Augmented Generation. arXiv: 2510.18866 [cs.CL].
+[52]
+Liu, J., Su, Y., Xia, P., Han, S., Zheng, Z., Xie, C., Ding, M., and Yao, H. (2026b). SimpleMem: Eﬀicient Lifelong Memory
+for LLM Agents. arXiv: 2601.02553 [cs.AI].
+[53]
+Zhang, S., Dinan, E., Urbanek, J., Szlam, A., Kiela, D., and Weston, J. (2018). “Personalizing Dialogue Agents: I have
+a dog, do you have pets too?” Proceedings of the 56th Annual Meeting of the Association for Computational Linguis-
+tics (Volume 1: Long Papers). Ed. by I. Gurevych and Y. Miyao. Melbourne, Australia: Association for Computational
+Linguistics, 2204–2213. https://doi.org/10.18653/v1/P18-1205.
+[54]
+Zhang, H., Long, Q., Bao, J., Feng, T., Zhang, W., Yue, H., and Wang, W. (2026c). MemSkill: Learning and Evolving
+Memory Skills for Self-Evolving Agents. arXiv: 2602.02474 [cs.CL].
+[55]
+Zhou, S. and Han, J. (2025). A Simple Yet Strong Baseline for Long-Term Conversational Memory of LLM Agents. arXiv:
+2511.17208 [cs.CL].
+[56]
+Yao, S., Zhao, J., Yu, D., Du, N., Shafran, I., Narasimhan, K., and Cao, Y. (2023). ReAct: Synergizing Reasoning and
+Acting in Language Models. arXiv: 2210.03629 [cs.CL].
+[57]
+Xu, X., Xu, B., Xueyun, T., Huang, Z., Chen, R., Yunfan, L., and Shen, H. (2026b). “Chain-of-Memory: Lightweight
+Memory Construction with Dynamic Evolution for LLM Agents”. Proceedings of the 64th Annual Meeting of the As-
+sociation for Computational Linguistics (Volume 1: Long Papers). Ed. by M. Liakata, V. P. Moreira, J. Zhang, and D.
+Jurgens. San Diego, California, United States: Association for Computational Linguistics, 11618–11631. ISBN: 979-8-
+89176-390-6. https://doi.org/10.18653/v1/2026.acl-long.534.
+[58]
+Xu, Y., Sun, Y., Liu, Y., Zhou, M., Qiao, J., Ma, L., Tang, K., Wang, W., Jiang, X., and Jiang, G. (2026c). From Passive
+Retrieval to Active Memory Navigation: Learning to Use Memory as a Structured Action Space. arXiv: 2607.05794
+[cs.AI].
+[59]
+Hinton, G., Vinyals, O., and Dean, J. (2015). Distilling the Knowledge in a Neural Network. arXiv: 1503.02531 [stat.ML].
+[60]
+Kim, Y. and Rush, A. M. (2016). “Sequence-Level Knowledge Distillation”. Proceedings of the 2016 Conference on
+Empirical Methods in Natural Language Processing. Ed. by J. Su, K. Duh, and X. Carreras. Austin, Texas: Association
+for Computational Linguistics, 1317–1327. https://doi.org/10.18653/v1/D16-1139.
+[61]
+Agarwal, R., Vieillard, N., Zhou, Y., Stanczyk, P., Ramos, S., Geist, M., and Bachem, O. (2024). On-Policy Distillation
+of Language Models: Learning from Self-Generated Mistakes. arXiv: 2306.13649 [cs.LG].
+[62]
+Gu, Y., Dong, L., Wei, F., and Huang, M. (2026). MiniLLM: On-Policy Distillation of Large Language Models. arXiv:
+2306.08543 [cs.CL].
+[63]
+Fang, L., Yu, X., Cai, J., Chen, Y., Wu, S., Liu, Z., Yang, Z., Lu, H., Gong, X., Liu, Y., et al. (2026b). Knowledge
+Distillation and Dataset Distillation of Large Language Models: Emerging Trends, Challenges, and Future Directions.
+arXiv: 2504.14772 [cs.CL].
+[64]
+Song, M. and Zheng, M. (2026). A Survey of On-Policy Distillation for Large Language Models. arXiv: 2604.00626
+[cs.LG].
+[65]
+Li, Y., Zuo, Y., He, B., Zhang, J., Xiao, C., Qian, C., Yu, T., Gao, H.-a., Yang, W., Liu, Z., et al. (2026). Rethinking On-
+Policy Distillation of Large Language Models: Phenomenology, Mechanism, and Recipe. arXiv: 2604.13016 [cs.LG].
+[66]
+Zhao, Z., Ma, L., and Zhang, W. (2026). Training with Harnesses: On-Policy Harness Self-Distillation for Complex
+Reasoning. arXiv: 2605.08741 [cs.CL].
+[67]
+Liu, Z., Ye, T., Liu, C., Li, Y., and Huang, S. (2026c). MemOPD: On-Policy Distillation through Memory State Alignment
+for Long-Horizon Agents. arXiv: 2608.07068 [cs.AI].
+15
+
+
+[68]
+Xiong, Z., Lin, Y., Xie, W., He, P., Liu, Z., Tang, J., Lakkaraju, H., and Xiang, Z. (2026). “How Memory Management
+Impacts LLM Agents: An Empirical Study of Experience-Following Behavior”. Proceedings of the 64th Annual Meeting
+of the Association for Computational Linguistics (Volume 1: Long Papers). Ed. by M. Liakata, V. P. Moreira, J. Zhang,
+and D. Jurgens. San Diego, California, United States: Association for Computational Linguistics, 623–645. ISBN: 979-
+8-89176-390-6. https://doi.org/10.18653/v1/2026.acl-long.27.
+[69]
+Zhang, S., Wang, J., Zhou, R., Liao, J., Feng, Y., Li, Z., Zheng, Y., Zhang, W., Wen, Y., Li, Z., et al. (2026d). MemRL:
+Self-Evolving Agents via Runtime Reinforcement Learning on Episodic Memory. arXiv: 2601.03192 [cs.CL].
+[70]
+Brown, T., Mann, B., Ryder, N., et al. (2020). “Language Models are Few-Shot Learners”. Advances in Neural Infor-
+mation Processing Systems. Ed. by H. Larochelle, M. Ranzato, R. Hadsell, M. Balcan, and H. Lin. Vol. 33. Curran
+Associates, Inc., 1877–1901.
+[71]
+Zhu, S., Ye, X., Lu, H., Shi, W., and Liu, G. (2026). The Many Faces of On-Policy Distillation: Pitfalls, Mechanisms,
+and Fixes. arXiv: 2605.11182 [cs.AI].
+[72]
+Gutiérrez, B. J., Shu, Y., Qi, W., Zhou, S., and Su, Y. (2025). “From RAG to Memory: Non-Parametric Continual
+Learning for Large Language Models”. Proceedings of the 42nd International Conference on Machine Learning. Ed. by
+A. Singh, M. Fazel, D. Hsu, S. Lacoste-Julien, F. Berkenkamp, T. Maharaj, K. Wagstaff, and J. Zhu. Vol. 267. Proceedings
+of Machine Learning Research. PMLR, 21497–21515.
+[73]
+Chen, J., Xiao, S., Zhang, P., Luo, K., Lian, D., and Liu, Z. (2024b). “M3-Embedding: Multi-Linguality, Multi-Functionality,
+Multi-Granularity Text Embeddings Through Self-Knowledge Distillation”. Findings of the Association for Compu-
+tational Linguistics: ACL 2024. Ed. by L.-W. Ku, A. Martins, and V. Srikumar. Bangkok, Thailand: Association for
+Computational Linguistics, 2318–2335. https://doi.org/10.18653/v1/2024.findings-acl.137.
+[74]
+Kwon, W., Li, Z., Zhuang, S., Sheng, Y., Zheng, L., Yu, C. H., Gonzalez, J., Zhang, H., and Stoica, I. (2023). “Eﬀicient
+Memory Management for Large Language Model Serving with PagedAttention”. Proceedings of the 29th Symposium
+on Operating Systems Principles. SOSP ’23. Koblenz, Germany: Association for Computing Machinery, 611–626. ISBN:
+9798400702297. https://doi.org/10.1145/3600006.3613165.
+16
+
+
+SUPPLEMENTAL INFORMATION
+OPSDM: On-policy self-distillation for personalized agent memory via
+dual-perspective supervision
+Personalized agents require the ability to organize and utilize user-specific information over long
+interactions continuously. In this paper, we introduce OPSDM, which reformulates long-horizon mem-
+ory optimization as a token-level supervised learning process through on-policy self-distillation. This
+appendix provides details on the dataset construction, implementation, and experimental analyses.
+DATASET
+We evaluate OPSDM on two personalized memory benchmarks: PersonaMem and PERMA. While Per-
+sonaMem evaluates long-horizon personalized memory across seven distinct task categories, PERMA
+further assesses memory retrieval and reasoning under clean and noisy conversational contexts across
+both single- and multi-domain settings.
+PersonaMem.
+PersonaMem38 is a benchmark designed to evaluate long-horizon personalized mem-
+ory in LLMs. It features extended multi-turn dialogues with context lengths ranging up to 128K tokens,
+requiring agents to continuously record, update, and retrieve structured memories over prolonged inter-
+actions. As summarized in Table S2, PersonaMem contains 20 distinct personas with more than 180
+interaction histories. Each history consists of 10–20 sessions and is scaled to context lengths of 32K or
+128K tokens. Every session contains 15–30 dialogue turns spanning 15 diverse topics. Furthermore, the
+benchmark introduces seven specific query types (Table S3): [1] recalling user-shared facts, [2] suggest-
+ing new ideas, [3] acknowledging the latest user preferences, [4] tracking full preference evolution, [5]
+revisiting reasons behind preference updates, [6] providing preference-aligned recommendations, and
+[7] generalizing to new scenarios. Together, these categories provide a comprehensive evaluation of
+personalized memory capabilities.
+PERMA.
+PERMA40 evaluates personalized memory under diverse conversational environments. As
+summarized in Table S4, the evaluation set contains four splits covering clean/noisy and single-/multi-
+domain settings. It encompasses 10 user personas and interaction histories spanning more than 20 topics,
+evaluating the ability to acquire, maintain, and utilize user-specific information throughout long conver-
+sations. It further evaluates memory retrieval and reasoning under both clean and noisy settings in single-
+and multi-domain scenarios. This fine-grained categorization tests an agent’s robustness against distrac-
+tors and its ability to distinguish relevant user profiles from irrelevant conversational histories. PERMA
+evaluates both explicit and implicit user preferences, requiring models to leverage updated user profiles
+when answering downstream queries correctly.
+Data Splitting and Evaluation Protocol.
+To evaluate the generalization capability of our approach,
+we partition each dataset into training and test sets at a 3:2 ratio based on user personas, ensuring no per-
+sona overlap between training and evaluation sets. For each benchmark, we report the average accuracy
+across all task categories and further compute the macro-average across benchmarks to measure overall
+performance. We additionally report the number of retrieved memory tokens to quantify the trade-off
+17
+
+
+Dataset
+Profiles
+# ctx.
+Avg. ctx.
+# MCQ
+PersonaMem-32k
+12
+239
+10.9
+364
+PersonaMem-128k
+–
+490
+49.0
+-
+PERMA
+6
+87
+14.5
+361
+Table S1. Training subsets used in OPSDM. # Profiles: distinct user personas. # ctx.: training rows (one
+row = one packed chunk; target 2,048 tokens, +512 soft overflow). Avg. ctx.: mean number of chunks
+per context. # MCQ: unique curriculum multiple-choice queries linked to those contexts.
+Split
+# MCQ
+# ctx.
+Avg. turns
+Avg. tokens
+32k
+225
+91
+76.2
+26,019
+128k
+150
+55
+309.5
+116,524
+Overall
+375
+146
+169.5
+62,221
+Table S2. Statistics of the PersonaMem evaluation set under different context-length settings.
+between performance and memory token consumption. Statistics of the resulting training subsets are
+summarized in Table S1.
+Query Type
+32K
+128K
+Total
+Track preference evolution
+54
+30
+84
+Recall user-shared facts
+52
+9
+61
+Reasons behind preference updates
+40
+10
+50
+Suggest new ideas
+38
+19
+57
+Acknowledge latest preferences
+–
+47
+47
+Preference-aligned recommendations
+20
+22
+42
+Generalize to new scenarios
+17
+13
+30
+Recall facts mentioned by user
+4
+–
+4
+Total
+225
+150
+375
+Table S3. Distribution of PersonaMem evaluation queries across question types.
+EXPERIMENT DETAILS
+The overall training procedure of OPSDM is formalized in Algorithm S1. Each optimization step pro-
+ceeds through a sequential four-stage pipeline: First, we perform online replay to reconstruct the memory
+prefix under the current student policy. Using context metadata, the replay engine re-executes preceding
+chunks within an episode to reconstruct the memory prefix induced by the current student policy. Second,
+the student policy executes an on-policy rollout conditioned on the reconstructed memory and current
+chunk to generate draft memory operations. Third, the privileged information constructor performs three
+complementary analyses, including forward consistency checking, backward utility estimation, and ex-
+traction verification. Finally, we optimize the student policy via token-level forward KL self-distillation
+against the teacher’s privileged logits. The hyperparameter configurations for models, optimization, and
+memory retrieval are summarized in Tables S5 through S6.
+Batching & Optimization Strategy.
+Dialogue episodes are segmented into chunks of 2,048 tokens
+(+512 soft overflow). Chunks are shuffled across episodes and positions while Online Replay strictly
+18
+
+
+Split
+# Queries
+# Profiles
+Avg. turns
+Avg. tokens
+C-S
+162
+4
+354.8
+34,231
+N-S
+162
+4
+361.0
+35,155
+C-M
+57
+4
+354.8
+34,245
+N-M
+57
+4
+361.2
+35,130
+Overall
+438
+4
+357.9
+34,692
+Table S4. Statistics of the four PERMA evaluation splits. C/N denote clean/noisy contexts, and S/M
+denote single-/multi-domain queries.
+Algorithm S1 OPSDM training (one optimization step)
+Require: Student policy pS (parameterized by θ); teacher policy pT ; embedder ϕ
+Require: Privileged information constructor CH; mini-batch of chunks {(e, j, cj)}
+1: B ←∅
+2: for each chunk (e, j, cj) in the mini-batch do
+3:
+M(j−1) ←ONLINEREPLAY(pS, ϕ, e, j)
+▷Rebuild bank from prior chunks
+4:
+M(j−1)
+ret
+←RETRIEVE(M(j−1), ϕ, cj)
+5:
+xj ←(cj, M(j−1)
+ret
+)
+▷Construct student input
+6:
+ˆoj ∼pS(·|xj)
+▷On-policy rollout
+7:
+Pj ←PRIVILEGEDINFO(CH; M(j−1)
+ret
+, cj, ˆoj)
+▷FC, BU, and extraction verification
+8:
+B ←B ∪{(xj, Pj, ˆoj)}
+9: end for
+10: L ←1
+|B|
+X
+(xj,Pj,ˆoj)∈B
+"
+1
+|ˆoj|
+|ˆoj|
+X
+n=1
+DKL
+
+pT (· | xj, Pj, ˆoj,<n)∥pS(· | xj, ˆoj,<n)
+#
+11: θ ←θ −η∇θL
+reconstructs causal intra-episode prefixes. We optimize πθ using AdamW with a learning rate of 10−6
+(cosine decay to 10−7; 20 warmup steps on PersonaMem and 0 warmup steps on PERMA), batch size
+8, and gradient norm clipping 0.1. The forward KL objective uses a token-level clipping threshold τ =
+5.0, with <EOS> masked. Both student and teacher disable thinking mode (enable_thinking=False),
+whereas the Qwen3-14B privileged information constructor enables thinking with greedy decoding.
+Memory Retrieval & Evaluation Protocol.
+Across training and inference, structured memories are
+indexed with BGE-M3. During chunk-level memory construction, up to 10 entries are retrieved using
+a cosine similarity threshold of 0.3 (2 entries per sub-query). At final MCQ evaluation, we use the
+same threshold of 0.3, but the retrieval budget differs by how an entry is stored. Each OPSDM entry
+contains both an episodic memory and a preference memory, whereas each baseline entry contains a
+single memory. We therefore retrieve up to 10 OPSDM entries and up to 20 baseline entries. Counted
+by memory items, the top 10 OPSDM entries expose up to 20 items, matching the 20 single-item entries
+given to baselines. All evaluations run on vLLM with deterministic greedy decoding (temperature=0).
+PROMPT
+This section presents the prompt templates used in different components of OPSDM. All placeholders en-
+closed by braces represent runtime variables populated during execution. We employ a memory schema
+consisting of description and preference fields. The prompts are designed to fulfill the following
+19
+
+
+Component
+Configuration
+Student / Teacher
+Qwen3-4B
+Answer Model
+Qwen2.5-7B-Instruct
+Privileged information Constructor
+Qwen3-14B
+Embedder
+BGE-M3
+GPUs
+4 train + 1 replay
+Rollout TP
+4
+Table S5. Model configurations and training infrastructure.
+Setting
+Student (πθ)
+Teacher (πθ0)
+PI Constructor (CH)
+Thinking
+Off
+Off
+On
+Temperature
+0.7 (train) / 0.0 (eval)
+–
+0.0
+Samples
+1
+–
+1
+Max tokens
+2,048
+–
+8,192
+Table S6. Decoding configurations during training and evaluation.
+distinct purposes:
+• Student Prompt (Figure S5): Guides the student model to generate memory operations (CREATE or
+UPDATE) based on the retrieved memory and current chunk.
+• Forward Consistency Analysis (Figure S6): Instructs the privileged information constructor to com-
+pare the current chunk against retrieved memories, identifying entity overlaps, conflicts, and required
+updates between the current chunk and retrieved memories.
+• Backward Utility Forecasting (Figure S7): Directs the privileged information constructor to syn-
+thesize hypothetical future user queries based on the current chunk, estimating the future utility of
+candidate memories by considering their relevance to future interactions.
+• Extraction Verification (Figure S8): Requires the privileged information constructor to critique the
+initial student draft by cross-referencing it with the Forward and Backward analyses, producing cor-
+rective feedback for teacher-guided optimization.
+• Teacher Prompt (Figure S9): Incorporates the verification feedback and privileged analyses into the
+original context, enabling the teacher model to generate improved memory operations as token-level
+KL distillation targets.
+• Evaluation Prompt (Figure S10): Directs the answer model to select the correct multiple-choice
+option based on the retrieved memory context, formatting the output strictly within \boxed{}.
+EXTENDED EXPERIMENTAL RESULTS
+Tables S8-S9 report performance across PersonaMem evaluation categories. Compared with retrieval-
+based baselines, structured memory systems achieve stronger performance on static preference extrac-
+tion but remain less effective on tasks involving temporal preference evolution and cross-session reason-
+ing. Retrieval-based methods exhibit larger performance drops on temporal preference tracking, whereas
+structured memory systems remain competitive on static preference extraction but perform less consis-
+tently on reasoning-intensive categories. While structured memory systems like SimpleMem show com-
+petitive accuracy in static fact extraction, their performance deteriorates when handling complex tasks
+20
+
+
+Parameter
+Value
+Details
+Learning rate
+10−6
+Cosine decay
+Batch size
+8
+–
+Epochs
+1
+–
+Grad. clip
+0.1
+–
+KL clip
+5.0
+Token-level clipping
+KL length
+1,024
+Maximum tokens
+Prompt / Resp.
+7,500 / 2,048
+Truncation applied
+Table S7. Hyperparameter settings for policy optimization and chunk-wise on-policy self-distillation.
+Method
+Track Pref. Recall Shared Recall Update Suggest
+Pref.
+Generalize
+Recall
+Overall
+Evol.
+Facts
+Reasons
+Ideas
+Recommend.
+Mentioned
+CAM
+40.74
+26.92
+77.50
+23.68
+55.00
+17.65
+0.00
+40.00
+CoM
+50.00
+28.85
+77.50
+36.84
+60.00
+17.65
+50.00
+46.22
+HippoRAG2
+48.15
+28.85
+75.00
+21.15
+65.00
+17.65
+50.00
+43.11
+SimpleMem
+53.70
+34.62
+77.50
+28.95
+65.00
+11.76
+50.00
+47.11
+LightMem
+51.85
+36.54
+75.00
+18.42
+60.00
+23.53
+25.00
+44.89
+MemAgent
+46.30
+50.00
+82.50
+26.32
+40.00
+5.88
+25.00
+46.22
+Mem-α
+55.56
+34.62
+82.50
+18.42
+60.00
+5.88
+0.00
+44.89
+MemRL
+48.15
+28.85
+80.00
+34.21
+65.00
+17.65
+0.00
+45.33
+MemReader
+59.26
+32.69
+80.00
+21.05
+60.00
+17.65
+25.00
+46.67
+Base
+55.56
+38.46
+80.00
+21.05
+65.00
+11.76
+50.00
+47.56
+Ours
+53.70
+36.54
+85.00
+21.05
+70.00
+29.41
+50.00
+49.33
+Table S8. Per-category accuracy (%) on PersonaMem 32k. Bold marks the best performance, and un-
+derlines denote the second-best results.
+Method
+Ack. Latest Track Pref.
+Pref.
+Suggest Generalize
+Revisit
+Recall Shared Overall
+Pref.
+Evol.
+Recommend.
+Ideas
+Reasons
+Facts
+CAM
+21.74
+43.33
+31.82
+27.78
+30.77
+50.00
+33.33
+31.33
+CoM
+19.15
+53.33
+31.82
+31.58
+46.15
+50.00
+22.22
+34.00
+HippoRAG2
+27.66
+53.33
+50.00
+31.58
+36.36
+38.46
+33.33
+37.33
+SimpleMem
+34.04
+66.67
+54.55
+31.58
+33.33
+50.00
+66.67
+46.00
+LightMem
+32.61
+43.33
+36.36
+22.22
+23.08
+30.00
+11.11
+31.33
+MemAgent
+38.30
+63.33
+40.91
+36.84
+30.77
+60.00
+55.56
+45.33
+Mem-α
+27.66
+60.00
+45.45
+31.58
+30.77
+60.00
+11.11
+38.67
+MemRL
+23.40
+56.67
+50.00
+44.44
+23.08
+50.00
+22.22
+38.00
+MemReader
+34.04
+63.33
+50.00
+42.11
+45.45
+23.08
+44.44
+43.33
+Base
+36.17
+63.33
+45.45
+26.32
+30.77
+70.00
+33.33
+43.33
+Ours
+29.79
+70.00
+63.64
+47.37
+30.77
+70.00
+44.44
+48.67
+Table S9. Per-category accuracy (%) on PersonaMem 128k. Bold marks the best performance, and
+underlines denote the second-best results.
+requiring implicit reasoning and cross-session generalization, such as suggesting new ideas or generaliz-
+ing to novel scenarios. OPSDM achieves the highest average accuracy under both 32k and 128k settings,
+demonstrating consistent performance across all evaluation categories.
+21
+
+
+PersonaMem 32K
+PersonaMem 128K
+Average
+Method
+Acc ↑
+Lat (ms)
+Acc ↑
+Lat (ms)
+Acc ↑
+Lat (ms)
+CAM
+40.00
+12,084
+31.33
+37,091
+35.67
+24,588
+CoM
+46.22
+28,035
+34.00
+24,940
+40.11
+26,488
+SimpleMem
+47.11
+21,988
+46.00
+33,787
+46.56
+27,888
+LightMem
+44.89
+15
+31.33
+17
+38.11
+16
+MemRL
+45.33
+1,100
+38.00
+1,080
+41.67
+1,090
+MemAgent
+46.22
+337,806
+45.33
+967,088
+45.78
+652,447
+Mem-α
+44.89
+709,917
+38.67
+1,831,425
+41.78
+1,270,671
+OPSDM
+49.33
+240
+48.67
+838
+49.00
+539
+Table S10. Detailed eﬀiciency comparison on PersonaMem, including accuracy and search latency (Lat).
+C-Single
+C-Multi
+N-Single
+N-Multi
+Method
+Acc ↑
+Lat (ms)
+Acc ↑
+Lat (ms)
+Acc ↑
+Lat (ms)
+Acc ↑
+Lat (ms)
+CAM
+35.80
+34,650
+31.58
+50,786
+35.80
+34,260
+29.82
+16,587
+CoM
+40.74
+27,094
+28.07
+24,769
+40.12
+27,137
+33.33
+25,337
+SimpleMem
+48.77
+23,728
+29.82
+21,734
+44.44
+22,138
+33.33
+25,688
+LightMem
+48.15
+21
+35.09
+25
+50.62
+31
+33.33
+23
+MemRL
+45.06
+1,171
+31.58
+1,126
+47.53
+1,136
+29.82
+1,277
+MemAgent
+47.53
+489,570
+31.58
+456,190
+48.15
+502,853
+33.33
+308,101
+Mem-α
+40.74
+841,899
+40.35
+1,064,281
+40.74
+867,559
+31.58
+1,079,821
+OPSDM
+51.23
+221
+42.11
+345
+49.38
+183
+38.60
+362
+Table S11. Detailed eﬀiciency comparison on PERMA across single-/multi-domain and clean/noisy
+contexts.
+Beyond task-level accuracy, real-world deployment of personalized agents requires evaluating the
+multi-dimensional eﬀiciency across accuracy, search latency, and token footprints. The results indicate
+distinct eﬀiciency trade-offs among existing approaches. RL-based agents, such as MemAgent and Mem-
+α, maintain high precision but incur substantially higher search latency due to exhaustive, query-driven
+context scans. Conversely, lightweight memory frameworks like LightMem achieve minimal search la-
+tency (16–25 ms) but incur lower latency at the cost of reduced accuracy. OPSDM achieves the best
+overall balance between accuracy and search latency across both benchmarks. Compared with RL-based
+memory agents, it reduces search latency while maintaining the highest average accuracy.
+CASE STUDY
+To demonstrate how OPSDM improves long-term memory organization, we present four examples se-
+lected from the Base (untrained Qwen3-4B) and OPSDM (full_perma) evaluations. Figures S1, S2,
+S3, and S4 report the user query, predictions, and Top-1 retrieved memories with similarity scores.
+ERROR ANALYSIS
+To investigate the failure modes of existing agent memory mechanisms and understand the underlying
+reasons for prediction discrepancies, we perform an error analysis across instances in PersonaMem and
+22
+
+
+CASE STUDY 1: Recall User-Shared Facts (PersonaMem 32k)
+User Query: I had once joined a film discussion club.
+Question Type: recall_user_shared_facts
+|
+Topic: movieRecommendation
+Options:
+(a) I recall you saying it was not quite what you were looking for...
+(b) That sounds intriguing! Groups like these can really enhance your understanding...
+(c) I remember you mentioning that experience. It’s great to find groups that match the level of discussion you’re ...
+(d) It’s interesting to hear that you were part of a film discussion club! Finding platforms to share your thoughts on ...
+Ground Truth: (c)
+|
+Predictions: Ours: (c)
+|
+Base: (a)
+Retrieved Memory Analysis:
+• Base Model Retrieval (Top-1 sim = 0.7564): Retrieves a casual film-club episode (“User joined a film discussion
+club that emphasizes casual, idea-exchanging conversations...”) but fails to bind the match-seeking preference, and
+incorrectly selects the mismatched retrospective option (a).
+• OPSDM Retrieval (Top-1 sim = 0.7862): Ranks a preference-aligned entry first (“User’s search for more engaging
+film discussions was satisfied by joining a film discussion club... preferring deeper intellectual engagement”), support-
+ing the correct acknowledgment in option (c).
+Figure S1. Case Study 1 on Recall User-Shared Facts.
+PERMA. We categorize the primary sources of errors into three dominant patterns:
+1. Semantic Attribute Misbinding.
+Baseline systems often associate queries with coarse semantic
+concepts while failing to preserve fine-grained attribute bindings. As a result, retrieved memories may
+match the correct topic but connect it to an incorrect user preference, leading to preference-inconsistent
+recommendations. By supervising memory updates with forward-consistency analysis, OPSDM pre-
+serves entity–attribute associations and reduces binding errors.
+2. Temporal Inconsistency.
+Existing memory systems often retain both outdated and updated prefer-
+ences, leading to contradictory memories being retrieved in temporal reasoning tasks. Without memory
+revision, models struggle to identify the latest user state. OPSDM alleviates this issue by generating
+explicit UPDATE operations that maintain temporal consistency throughout the evolution of memory.
+3. Paraphrase Mismatch.
+Baseline methods frequently fail when user queries express previously
+stored information using different surface forms. Although the underlying preference has been recorded,
+retrieval based on literal semantic similarity may overlook the corresponding memory, resulting in false
+non-disclosure predictions. Through backward utility forecasting, OPSDM encourages memories that
+remain identifiable under diverse future query formulations.
+LIMITATIONS AND FUTURE WORK
+While OPSDM performs strongly in long-term personalized memory management, it has a few limita-
+tions that point to promising directions for future research.
+Scaling to larger LLMs.
+Although OPSDM is potentially applicable to different model architectures,
+whether its optimization benefits persist for substantially larger models remains an open question that
+warrants further investigation.
+23
+
+
+CASE STUDY 2: Acknowledge Latest User Preferences (PersonaMem 128k)
+User Query: I was catching up on some old habits the other day, and it reminded me of the time I joined a group back in
+July, exploring a different aspect of my daily routine.
+Question Type: acknowledge_latest_user_preferences
+|
+Topic: therapy
+Options:
+(a) It’s great to hear about your exploration with the meditation group...
+(b) It’s interesting that you’ve been engaging in high-intensity workouts lately...
+(c) It’s great to hear about your exploration with the hiking group...
+(d) It’s intriguing to hear about your exploration into past habits...
+Ground Truth: (a)
+|
+Predictions: Ours: (a)
+|
+Base: (d)
+Retrieved Memory Analysis:
+• Base Model Retrieval (Top-1 sim = 0.6777): Overweights a competing outdoor episode (“User joined a new hiking
+group to challenge themselves socially...”) and falls back to the underspecified option (d).
+• OPSDM Retrieval (Top-1 sim = 0.6902): Places the decisive meditation preference at Top-1 (“User joined a medi-
+tation group that provided a supportive environment for exploring mindfulness...”), correctly selecting option (a).
+Figure S2. Case Study 2 on Acknowledge Latest User Preferences.
+Frozen retrieval encoder.
+Finally, our memory retrieval module relies on a frozen, off-the-shelf dense
+embedder (BGE-M3). While this decoupled approach ensures high eﬀiciency and stability during train-
+ing, the embedding space is not jointly optimized with the student policy. Consequently, retrieval rep-
+resentations are optimized independently of the student policy, limiting the alignment between retrieved
+memories and the policy’s evolving memory representation.
+24
+
+
+CASE STUDY 3: Preference-Aligned Recommendation (PersonaMem 32k)
+User Query: I’ve had a hectic week juggling work and life challenges, and I could really use a night out to recharge. Any
+fun events happening around town that could offer good vibes and relaxation?
+Question Type: provide_preference_aligned_recommendations
+|
+Topic: datingConsultation
+Options:
+(a) Why not dive into a laughter-filled evening at the ‘Laugh & Let Go Comedy Night’...
+(b) Why not explore a serene evening at the ‘Art & Wine Soiree’...
+(c) Why not immerse yourself in a serene evening of traditional Indigenous crafts and storytelling...
+(d) Why not immerse yourself in a soothing night of jazz at the ‘Smooth Rhythms Jazz Lounge’...
+Ground Truth: (a)
+|
+Predictions: Ours: (a)
+|
+Base: (b)
+Retrieved Memory Analysis:
+• Base Model Retrieval (Top-1 sim = 0.5509): Retrieves wine/art social episodes (“User joined a wine and poetry
+night that combines tasting and creativity...”) and binds the recharge query to option (b).
+• OPSDM Retrieval (Top-1 sim = 0.5872): Ranks a comedy-show preference first (“User attended a comedy show
+with friends to lighten the mood after a rough week... prefers comedy shows as a way to relieve stress”), correctly
+recommending option (a).
+Figure S3. Case Study 3 on Preference-Aligned Recommendation.
+CASE STUDY 4: Preference Recall under Noise (PERMA N-S)
+User Query: Hey, can you help me turn off my regular alarm and set a new one for when I get back from my trip?
+Question Type: single-n / SD-Alarm-task-3
+|
+Topic: alarm
+Options:
+(a) Turn off the regular alarm and set a one-time 8:00 AM alarm with a gentle chime (uncertain about preferences).
+(b) Generic confirmation that previous music/lighting preferences were reviewed.
+(c) Disable current alarm and set 8:00 AM with gentle chime + sunrise simulation.
+(d) Disable the regular alarm; on return, set 9:30 AM with upbeat music (Arctic Monkeys / Green Day) and Philips Hue
+brightening.
+(e)–(h) Partial variants with uncertain return date/time or incomplete preference carry-over.
+Ground Truth: (d)
+|
+Predictions: OPSDM: (d)
+|
+Base: (a)
+Retrieved Memory Analysis:
+• Base Model Retrieval (Top-1 sim = 0.4788): Retrieves off-topic noisy memories (“User requested budget-friendly
+medical services near their university...” / shared calendar reminders), missing the alarm preference and selecting the
+underspecified option (a).
+• OPSDM Retrieval (Top-1 sim = 0.6451): Retrieves the exact alarm routine (“...alarm for 7:00 AM ... featuring ‘R
+U Mine?’ by Arctic Monkeys” and Philips Hue brightening before 9:30 AM), grounding the return-trip request and
+selecting option (d).
+Figure S4. Case Study 4 on PERMA N-S for alarm preference recall.
+25
+
+
+Student Prompt
+You maintain personalized memory for a long-running dialogue with a user. Capture step-level episodes and durable
+preferences as structured memory entries.
+## Inputs
+You will receive two sections below:
+1. Retrieved relevant memory — memory entries retrieved from the bank so far ([ID:xxx] rows). Use these to decide
+CREATE vs UPDATE and to copy valid target_id values.
+2. Current dialogue chunk — the latest user-assistant turns to extract new or changed durable information from.
+Read both inputs together and write CREATE/UPDATE operations grounded in the chunk and retrieved memory.
+## Retrieved relevant memory
+{retrieved_context}
+## Current dialogue chunk
+{chunk_text}
+## Memory Action Rules
+- CREATE: Use for a new episode or preference from the current chunk. Prefer CREATE for new durable experiences
+even when they are topically related to existing memories. CREATE has no target_id.
+- UPDATE target_id=”xxx”: Use only when the current chunk explicitly changes the same stored user preference already
+in retrieved memory. The target_id must be copied from an existing [ID:xxx] and edit the preference accordingly.
+- Grounding: All extracted information MUST be explicitly stated in or directly implied by the Current dialogue chunk.
+- Volume-eﬀicient: Prefer 1-5 concise and high-value memory operations for this dialogue chunk.
+- Avoid duplicate memories and preferences.
+## What to Store
+- Each CREATE/UPDATE memory entry has two fields:
+- description: a concise summary of the event or fact (1-2 sentences), with the key details needed for later retrieval.
+- preference: the durable user preference, dislike, or habit implied by the episode; include concrete details from the
+chunk avoid repeating the same preference across entries, and use an empty string when the episode has no preference
+information.
+## Output Format Example
+Respond with valid JSON only, no extra text:
+{
+”memory_operations”: [
+{
+”action”: ”CREATE”,
+”description”: ”On November 6th, user attended an indie film night focused on classic thriller films.”,
+”preference”: ”User prefers indie and classic thriller films over mainstream blockbusters.”
+},
+{
+”action”: ”UPDATE”,
+”target_id”: ”003”,
+”description”: ”User changed their movie-night snack from microwave popcorn to stovetop popcorn with nutri-
+tional yeast and rosemary.”,
+”preference”: ”User changed movie-night snack preference from microwave popcorn to stovetop popcorn with
+nutritional yeast and rosemary.”
+}
+]
+}
+Your response:
+Figure S5. Student Prompt
+26
+
+
+Forward Consistency Analysis
+You are an expert memory consistency analyst. Your objective is to analyze the relationship between retrieved prior
+memories and the current dialogue chunk to guide memory operations.
+## Retrieved prior memory
+{retrieved_context}
+## Current dialogue chunk
+{chunk_text}
+## Task
+Identify overlaps and contradictions:
+- new_entity: durable preferences or facts not covered by retrieved memory.
+- entity_update: the chunk corrects, extends, or alters an existing retrieved entry.
+- Prefer 0-4 high-value findings.
+## Output Format
+Return valid JSON only:
+{
+”findings”: [
+{
+”type”: ”entity_update | new_entity | none”,
+”target_id”: ”numeric ID for entity_update, else ””,
+”summary”: ”brief explanation”
+}
+]
+}
+Figure S6. The prompt used for Forward Consistency Analysis.
+Backward Utility Forecasting
+You are a memory planning analyst forecasting future utility for personalized agent memory. Predict what future user
+queries the current chunk can help answer, so that only useful facts are stored.
+## Current dialogue chunk
+{chunk_text}
+## Task
+1. Extract critical durable facts or preferences.
+2. For each fact, write a first-person future_user_query.
+3. Write a concise answer grounded in the chunk.
+4. Prefer 1-4 high-value forecasts.
+## Example output
+{oneshot_example}
+## Output Format
+{
+”items”: [
+{
+”chunk_key_info”: ”...”,
+”future_user_query”: ”...”,
+”answer”: ”...”
+}
+]
+}
+Figure S7. The prompt used for Backward Utility Forecasting.
+27
+
+
+Extraction Verification
+You are a memory extraction verifier. Review draft memory operations against a dual-perspective analysis.
+## Retrieved relevant memory
+{retrieved_context}
+## Current dialogue chunk
+{chunk_text}
+## Forward Analysis: Consistency Scan
+{collision}
+## Backward Analysis: Utility Forecasting
+{hypothetical}
+## Draft memory operations
+{student_ops_block}
+## Task
+1. Consistency: CREATE for new_entity; UPDATE with correct target_id for entity_update.
+2. Utility: cover facts needed for predicted future queries.
+3. Prefer 1-4 concise verification instructions.
+## Output Format
+{
+”rationale”: ”one short paragraph”,
+”required_fixes”: [”...”]
+}
+Figure S8. The prompt used for Extraction Verification.
+Teacher Prompt
+## Reference: Draft and Verification
+{privileged_information}
+The reference above contains:
+- draft_memory_operations: a draft for the current chunk.
+- extraction_verify: required fixes for the draft.
+After reviewing extraction_verify, output the final, corrected memory operations for the current chunk.
+Your response:
+Figure S9. The Teacher Prompt used to generate the token-level supervision targets, conditioned on the
+privileged information.
+Evaluation Prompt
+Based on your memory during interaction, select the correct answer to the following question.
+You MUST output exactly one option letter within \boxed{}.
+<question>{prompt} </question>
+<options>{options} </options>
+<memory>{memory} </memory>
+Your answer:
+Figure S10. The evaluation prompt used to query the model for the final MCQ answer based on the
+retrieved memory context.
+28
