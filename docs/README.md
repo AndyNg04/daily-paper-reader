@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-11</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-12</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>10</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-11 08:05:04 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-12 07:56:39 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 11 日论文日报：今日筛选 35 篇论文，15 篇精读、20 篇速读。</p>
-<p>两篇 9.0 分精读最值得看：AreaCatcher 用注视、捏合与微手势实现并行多选，WiMLoGeR 用分布式雷达识别不同位置的多人手势。</p>
-<p>不妨先看一个演示：想知道如何用眼睛和手指选中多个对象，就读前者；好奇雷达如何分辨不同人的动作，就读后者。</p>
+<p>12 月 12 日论文日报：从智能体交互到推荐公平，共筛选 21 篇论文，10 篇精读、11 篇速读。</p>
+<p>今日最值得看的是智能体交互的机会与挑战（10.0/10），以及浏览器智能体如何判断信息来源、相关性与安全风险（9.0/10）。</p>
+<p>如果只读一篇，先看满分的交互论文，带着一个日常问题读：当 AI 主动帮忙时，你希望它何时提醒、何时先征求同意？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">10 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="AreaCatcher: Microgesture-Based Quasi-mode Parallel Multi-selection for Gaze+Pinch">AreaCatcher: Microgesture-Based Quasi-mode Parallel Multi-selection for Gaze+Pinch</span></li><li><span class="dpr-home-dashboard-paper-title" title="WiMLoGeR: Spatially Resolved Multi-Person Gesture Recognition with Distributed Radar">WiMLoGeR: Spatially Resolved Multi-Person Gesture Recognition with Distributed Radar</span></li><li><span class="dpr-home-dashboard-paper-title" title="Structural Macroeconomics with AI Agents">Structural Macroeconomics with AI Agents</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Heads-Up Agentic Interactions: Opportunities and Challenges">Heads-Up Agentic Interactions: Opportunities and Challenges</span></li><li><span class="dpr-home-dashboard-paper-title" title="What the DOM Forgets: Provenance, Relevance, and Browser-Agent Security">What the DOM Forgets: Provenance, Relevance, and Browser-Agent Security</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Should Voice Assistant Step Back? Exploring Risk-Adaptive AI Voice Assistance with Older Adults in Mobile Banking">When Should Voice Assistant Step Back? Exploring Risk-Adaptive AI Voice Assistance with Older Adults in Mobile Banking</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">20 篇</strong>
+    <strong class="dpr-home-dashboard-count">11 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Guarding Memory Validity: Learning Joint Schema and Content Maintenance for Trustworthy Self-Evolving Agents">Guarding Memory Validity: Learning Joint Schema and Content Maintenance for Trustworthy Self-Evolving Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="AI That Belongs to Us: Finding Common Ground in a Swiss Public Dialogue">AI That Belongs to Us: Finding Common Ground in a Swiss Public Dialogue</span></li><li><span class="dpr-home-dashboard-paper-title" title="ACES: Adaptive Cooperative Coevolution via Search Decomposition for Multi-Agent Reinforcement Learning">ACES: Adaptive Cooperative Coevolution via Search Decomposition for Multi-Agent Reinforcement Learning</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="How to Train Your Recommender: Ensuring Long-term Fairness">How to Train Your Recommender: Ensuring Long-term Fairness</span></li><li><span class="dpr-home-dashboard-paper-title" title="Designing participatory AI for pregnancy information seeking across personal networks and social media">Designing participatory AI for pregnancy information seeking across personal networks and social media</span></li><li><span class="dpr-home-dashboard-paper-title" title="Cadence: Rethinking Real-Time Communication for Full-Duplex Omni-Model Interaction">Cadence: Rethinking Real-Time Communication for Full-Duplex Omni-Model Interaction</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 </div>
 
