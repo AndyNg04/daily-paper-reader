@@ -1,0 +1,1374 @@
+DeciderGraph: Efficient Execution of Multi-step Agentic Tasks with
+Decision Models and Procedural Graphs
+Hannah Sansford, Peter A. Devine, Nick Ryan, Ben Sirb, Alex Chiocchi
+Interval
+{hannah, peter.devine, nick.ryan, ben, alex}@ai-interval.com
+Abstract
+Many enterprise workflows apply the same pro-
+cedure at scale, and at each juncture within
+a procedure, decisions are made about which
+path to follow. Large language model (LLM)
+agents generate text at every step, which can be
+costly, and recent methods that provide proce-
+dural guidance to the model increase cost fur-
+ther. Moreover, this guidance-based approach
+does not ensure that procedural steps are en-
+forced. We introduce DeciderGraph, a frame-
+work which executes a given procedural graph
+with a small decision model. The graph de-
+termines which actions are permitted, and the
+model acts as a classifier, choosing from the
+options specified for each question. Across two
+benchmarks, generative LLM baselines incur
+9–170 times the inference cost per correct an-
+swer of DeciderGraph with the 9B-parameter
+Elephant-1. Additionally, we demonstrate that,
+depending on the workflow, LoRA adaptation
+of the decision model or selective escalation to
+a reasoning model can increase accuracy fur-
+ther, while keeping cost down.
+1
+Introduction
+On long multi-step tasks, LLM agents can deviate
+from their goals, repeat unproductive actions, or
+act before they have gathered the information a
+step requires (Kwa et al., 2026; Zhou et al., 2024;
+Zhu et al., 2025; Arike et al., 2025). Repeatable
+enterprise workflows offer an opportunity to re-
+duce the errors because many cases share the same
+procedural requirements. For example, a customer-
+service agent may need to verify that an order is
+eligible for a refund before granting it, while a
+manufacturing defect investigation may require re-
+viewing specific records before submitting a diag-
+nosis. Although individual cases require different
+judgments, they often share procedures for gath-
+ering information, checking prerequisites, and se-
+lecting permitted actions. Reusing this procedu-
+ral structure across many cases motivates systems
+Task state
+Decision node
+choice / yes-no / score
+Condition 1:
+true
+Condition 2:
+true
+Condition 3:
+false
+A
+B
+C
+permitted
+blocked
+1
+Node decisions
+Typed results update
+the task state.
+2
+Edge conditions
+Code rules or
+yes/no decisions.
+3
+Routing choice
+Choose only among
+permitted successors.
+Selected transition
+Execute successor; update state; repeat.
+One permitted successor: no routing-model call.
+Figure 1: DeciderGraph uses decision models at three
+points: decision nodes, edge-condition evaluation, and
+routing among permitted successors.
+that combine case-specific decision-making with
+consistent execution, a clear record of the actions
+and decisions taken, and low per-case inference
+cost. Researchers at Google introduced procedu-
+ral graphs to represent task procedures and their
+dependencies explicitly, improving performance
+across several agentic benchmarks (Lu et al., 2026).
+Their framework generates textual guidance from
+the graph at each decision step, which the agent
+then uses to select its next action. However, their
+efficiency analysis reports higher token usage than
+the no-graph baseline, even when they reduce the
+number of solver steps. Moreover, the guidance
+is advisory and does not enforce adherence to the
+graph’s transitions. These observations motivate
+an approach that constrains execution to the graph
+while reducing the cost of action selection.
+Decision models, also termed System One mod-
+els, offer a natural interface for this form of exe-
+1
+arXiv:2612.12067v1  [cs.AI]  7 Dec 2026
+
+
+cution. Given an input state and a question, they
+return probabilities over a specified answer space,
+such as a set of options or a yes/no outcome, with-
+out autoregressive text generation. TypeSafe AI
+introduced Jev as a System One model designed
+for fast, calibrated decisions (Almeida, 2026) and
+many others have since trained models with the
+same objective (Cloudflare, 2026; Microsoft, 2026;
+Perplexity, 2026). These probabilistic outputs can
+be used to control execution without requiring an
+LLM to generate and then interpret textual guid-
+ance.
+We introduce DeciderGraph (Figure 1), a frame-
+work which replaces per-step textual guidance with
+an executor that restricts execution to transitions
+permitted by the procedural graph. Decision mod-
+els serve three roles: (1) nodes may perform typed
+decisions whose results update the task state, (2)
+edge conditions are evaluated by code where a rule
+is available, or by typed yes/no decisions otherwise,
+and (3) when multiple outgoing transitions are per-
+mitted, a typed choice selects among them. When
+only one transition is permitted, the executor fol-
+lows it without a routing-model call. DeciderGraph
+also supports selective escalation to a generative
+reasoning model, which can take over when a re-
+quest falls outside the scope of the procedure graph.
+We evaluate DeciderGraph on simulated manu-
+facturing defect tracing and retail customer service.
+On defect tracing, DeciderGraph with Elephant-1
+and LoRA adapter improves accuracy 16-21 per-
+centage points over the best generative model base-
+line and reduces model-call time from 31.3 to 2.8
+seconds per case, leading to a huge 97% reduction
+in cost per correct answer. On customer service,
+Elephant-1 with selective escalation matches the
+best baseline pass@1 score, while reducing the
+time per task from 165.1 to 8.6 seconds per case.
+In cost terms, the cheapest DeciderGraph arm is
+90% cheaper per correct answer than the cheapest
+baseline.
+2
+Related Work
+Structured workflows and procedural memory.
+Prior work has used explicit workflows both to or-
+ganise how agents carry out multi-step tasks and to
+capture procedures learned from experience. State-
+Flow (Wu et al., 2024) represents a task as a state
+machine. Each state defines operations that can
+invoke models or external tools, while heuristic
+rules or LLM decisions govern transitions between
+states.
+Agent Workflow Memory (Wang et al.,
+2024) learns reusable procedures from agent trajec-
+tories and supplies them to the agent on subsequent
+tasks. These workflows can be learned offline from
+training examples or accumulated online during
+interaction. DeciderGraph takes an expert-written
+procedure as its starting point, making workflow
+learning complementary to our approach. Like
+StateFlow, we separate the operations performed at
+a node from the rules governing transitions. When
+either requires model judgment, we express that
+judgment as a typed question that a small decision
+model can answer without generating text.
+Procedural graphs.
+Lu et al. (2026) represent
+procedural knowledge as a directed graph whose
+edges encode transition conditions, guidance, and
+potential pitfalls. Their framework can refine ei-
+ther an expert-written graph or a minimal starting
+structure. A refiner uses execution trajectories and
+their scores to propose edits, retaining changes that
+preserve or improve validation performance and
+recording rejected proposals to discourage repeated
+edits. Their experiments show that this process can
+repair a flawed expert graph and learn an effective
+procedure from a minimal one. At execution time,
+the framework matches the agent’s most recent
+action to a node and retrieves its outgoing neigh-
+bourhood up to two hops away, using the full graph
+if no match is found. A guidance model reads this
+graph context alongside the task and the three most
+recent action–observation steps, then suggests what
+the solver should do next and which errors to avoid.
+The solver remains free to act outside the suggested
+transitions. During graph execution, DeciderGraph
+permits only the transitions allowed by the graph
+and uses a typed decision to select among them
+when several are available.
+Selective computation and model cascades.
+Model cascades aim to reduce inference cost by
+invoking more capable models only when an initial
+answer is judged insufficiently reliable. Frugal-
+GPT (Chen et al., 2023) learns which models to
+consult, in what order, and when to accept their
+answers while staying within a cost budget. A sep-
+arate trained model estimates the reliability of each
+answer to determine whether another model should
+be consulted. Yue et al. (2024) investigate cascades
+for reasoning tasks, where a cheaper model first
+attempts a question and consistency across sam-
+pled answers determines whether to escalate to a
+stronger model. Dekoninck et al. (2025) unify rout-
+2
+
+
+ing and cascading in a framework that weighs esti-
+mated answer quality against the cost of consulting
+another model. The cascades above use estimated
+answer quality to decide whether to consult another
+model. DeciderGraph uses a decision model to as-
+sess the request with respect to the scope of the
+procedure graph to decide when a reasoning model
+should take over the workflow (Section 3.5).
+3
+DeciderGraph
+We target repeatable enterprise workflows, where
+domain expertise and representative development
+cases can be used to construct and refine a proce-
+dural graph before deployment. Reusing this graph
+across many cases can amortize its up-front devel-
+opment cost. We therefore assume that a procedu-
+ral graph can be provided and focus on efficient
+execution.
+DeciderGraph takes a procedural graph and an
+initial task state as input. Execution alternates be-
+tween performing node operations, evaluating tran-
+sition conditions, and selecting among permitted
+successors. Figure 1 illustrates these components.
+3.1
+Graph representation and execution state
+We represent a procedure as a directed graph
+G = (V, E), with designated start and terminal
+nodes. Nodes represent tool operations, typed de-
+cisions, user-facing responses, or branching points
+that connect different procedural paths. Edges spec-
+ify possible transitions and may carry conditions
+that determine when those transitions are permitted.
+The graph remains fixed during an execution.
+The executor keeps track of the current node
+and maintains a task state st containing the avail-
+able observations, earlier decisions, and a record
+of actions already taken. When the executor calls
+the decision model, it sends the questions together
+with a structured representation of the task state at
+that step. The executor updates the state with tool
+results and node outputs before the next decision.
+3.2
+Typed node execution
+A decision node poses one or more questions, each
+with a specified output type: a yes/no answer, a
+choice from a list of options, or a score on a pre-
+defined scale. The executor stores the model’s an-
+swers and their associated probabilities in the task
+state. Subsequent steps can use these values to eval-
+uate transition conditions, select the next operation,
+or populate tool arguments.
+Response node
+“Shall I cancel order #W1234567?”
+Decision node
+Classify the customer’s reply.
+approve
+“Yes, please.”
+reject
+“No, keep it.”
+Tool node
+Cancel the pending order
+Response node
+“Your order is cancelled.”
+Response node
+“Your order is still open.”
+Figure 2: Illustration of the different node types at play
+in a customer-service cancellation request. Bold edge
+labels show the decision node’s options and which edges
+each option enables. Dialogue is illustrative of what
+would lead to either decision.
+Tool nodes perform operations and store their
+results, while response nodes send messages to the
+user. Figure 2 illustrates how these nodes work
+together. When a customer is asked to confirm the
+cancellation of a pending order, a decision node
+classifies their reply. If the customer approves, the
+executor calls the cancellation tool and a response
+node reports the result. If the customer declines, the
+executor proceeds directly to a response confirming
+that the order remains open.
+3.3
+Edge-condition evaluation
+Before selecting a successor, the executor evaluates
+the relevant outgoing edge conditions. If a code
+rule has been defined for a condition, the executor
+uses that rule to determine whether the edge is
+enabled. Otherwise, the condition can be evaluated
+through a typed yes/no query to the decision model.
+Let pe(st) denote the predicted probability that the
+condition on edge e holds in state st. The edge is
+enabled when
+pe(st) ≥τe,
+(1)
+where τe is a configurable threshold, with a de-
+fault value of 0.5. Unconditional edges are enabled
+without a model query.
+3.4
+Constrained routing and execution
+The executor constructs a permitted set At of the
+next executable steps reachable through enabled
+edges. If |At| = 1, it selects the sole permitted suc-
+cessor without a routing-model call. If |At| > 1, it
+3
+
+
+submits a typed choice request whose options are
+exactly At. The request includes the current task
+state, descriptions of the candidate nodes, and rele-
+vant edge annotations containing procedural guid-
+ance or cautions. These annotations provide rout-
+ing context without a separate guidance-generation
+call at each step. The executor performs the se-
+lected operation and updates the task state with
+its result. This process repeats until the task is
+complete, no next step is permitted, or the execu-
+tion budget is exhausted. In the latter two cases,
+a task-specific policy determines how to proceed.
+For example, a customer-service application could
+transfer the case to a human, ending the automated
+interaction.
+For each routing step, the executor records the
+evaluated conditions, permitted candidates, se-
+lected action, and any model probabilities. These
+records allow the execution path and individual
+routing decisions to be reviewed.
+3.5
+Selective reasoning-model escalation
+Procedure graphs are best suited to workflows
+whose steps and decision points can be specified in
+advance. In a more open-ended interaction, the ap-
+propriate course of action may depend on requests
+that a user introduces along the way. Even when
+the graph supports each requested action individ-
+ually, it may lack a path that carries them out in
+the order or under the conditions the user requires.
+For these more unpredictable workflows, Decider-
+Graph provides the option to enable selective es-
+calation, allowing the executor to leave the graph
+and transfer control to a reasoning model. With
+escalation enabled, at every user request, the deci-
+sion model is asked an additional yes/no question
+judging whether the request is routine work and
+falls within the scope of the graph. The executor
+escalates if the score for “yes” falls below a cho-
+sen threshold. On escalation, the reasoning model
+receives the interaction history and continues as a
+free agent.
+4
+Experimental setup
+We evaluate DeciderGraph on two tasks: defect
+tracing in a simulated manufacturing plant, and
+customer service in τ 2-bench retail (Barres et al.,
+2025).
+For each task we write one procedural
+graph and DeciderGraph executes it with Elephant-
+1 or Mammoth-1 (Base Labs, 2026) as the de-
+cision model. We compare against agents built
+on DeepSeek-V4-Flash-0731 (DeepSeek-AI, 2026)
+(referred to as DS4 Flash throughout), which use
+the same tools and, where the method allows, the
+same graph.
+4.1
+Benchmarks
+Defect tracing.
+The benchmark simulates a plas-
+tic injection-moulding plant. Each world is gen-
+erated independently from its own random seed:
+a plant configuration (machines, moulds, dryers,
+gauges and how they are connected) and one year
+of production with its own faults. Defects arise
+from randomly generated latent processes such as
+mould wear, resin moisture, supplier lots, machine
+drift and operator deviations. The gold root cause
+of a defect is the process whose removal would
+make it disappear, computed from the latent state
+rather than from the records. The investigator can
+read up to 16 kinds of record (process data, material
+and equipment records, maintenance and inspec-
+tion logs, among others), each once, and is told
+to stop when the evidence is sufficient. It then
+answers two questions:
+• the root cause (one of ten cause families or no
+assignable cause),
+• the responsible entity, chosen from every en-
+tity in the case’s records or none: 8–21 candi-
+dates per case, 11.7 on average.
+Cases are split by world: five worlds are used
+for training (1,120 cases), three for validation (411
+cases) and two for testing (461 cases). The test
+worlds are therefore new plants of the same kind:
+they have the same kinds of equipment, records
+and causes as the training worlds, but their own
+configurations and faults.
+Customer service.
+We use the retail domain of
+τ 2-bench (v1.0.0) with its standard split of 74 train-
+ing and 40 test tasks. A simulated user (an LLM
+given the task’s scenario) brings a request, and the
+agent must resolve it with the domain’s 16 tools
+within the retail policy, for example canceling or
+modifying orders, returns and exchanges. The task
+reward is 1 if the final database state and the re-
+quired statements match the task’s annotation, and
+0 otherwise. Every system runs each test task 4
+times (160 conversations) with the default limit
+of 200 steps. For every system, DS4 Flash plays
+the simulated user and judges the natural-language
+assertions.
+4
+
+
+4.2
+DeciderGraph configuration
+Decision
+models.
+We
+use
+Elephant-1,
+a
+9B-parameter decision model fine-tuned from
+Qwen3.5-9B, and its larger sibling Mammoth-1,
+a
+27B-parameter
+decision
+model
+fine-tuned
+from Qwen3.5-27B (Base Labs, 2026).
+For
+each question, candidate answers are assigned
+token labels, and their probabilities are obtained
+by applying a softmax over the corresponding
+language-model-head logits at the answer position.
+This produces a distribution over the candidate
+answers without autoregressive text generation.
+The state snapshot is encoded once and its cached
+representation is reused across questions within
+the same request.
+Defect-tracing graph.
+We constructed the graph
+from a hand-written investigation procedure and a
+checklist for handling manufacturing defects. In
+development cases, agents often submitted a diag-
+nosis before checking related production runs. We
+therefore revised the graph so that agents review
+those records before they can choose to submit.
+The graph has 20 nodes and 60 edges: one tool
+node per read tool, a review node, a submit node,
+and the start and terminal nodes. Every edge condi-
+tion has a code rule, so the model never evaluates
+a condition. The execution budget of 18 steps is
+enough to read every record once; when it runs out,
+the task policy submits. At the end, one request
+asks the root-cause and entity questions together.
+This graph has no escalation to a reasoning model.
+Customer-service graph.
+We constructed the
+graph by translating the published τ 2-bench retail
+policy (Barres et al., 2025) into tool operations
+and conditions governing when each operation is
+permitted. We then refined the graph by hand, re-
+viewing failed conversations on the training split to
+identify where revisions were needed. The graph
+has 42 nodes and 105 edges: 14 tool nodes and 15
+response nodes; 5 decision nodes (read the mes-
+sage, plan the orders, plan the action, classify the
+product, classify the question); 5 branching nodes,
+and the start and terminal nodes. All 45 distinct
+edge conditions have code rules. Escalation to a
+reasoning model (Section 3.5) is optional, and uses
+DS4 Flash. At each user request, we ask the deci-
+sion model whether the request is routine and, since
+the training set is too small to reliably fit the escala-
+tion threshold, we choose to set it to a conservative
+value of 0.55.
+Serving.
+Each decision model runs on one
+NVIDIA RTX PRO 6000 Blackwell GPU (96 GB).
+For defect tracing, both run in BF16 in their refer-
+ence PyTorch runtime. A τ 2-bench task makes
+many more decision calls than a defect-tracing
+case (about 14 against 4), so for τ 2-bench both run
+in vLLM with NVFP4 weights in their MLP lay-
+ers, calibrated on τ 2-bench training requests. Ap-
+pendix A describes the quantization and its effect
+on answer probabilities, latency and task success.
+LoRA adaptation.
+We also evaluate Decider-
+Graph with task-specific LoRA adaptation (Hu
+et al., 2021) of Elephant-1 and Mammoth-1 for
+defect tracing. The adapter is trained on the final
+root-cause and entity questions and is used only
+for that question. Appendix B.1 details the training
+data, optimization settings, and checkpoint selec-
+tion. For customer service, the training set is not
+large enough for LoRA training.
+4.3
+Baselines
+All baselines use DeepSeek-V4-Flash-0731, a
+mixture-of-experts model with 284B total parame-
+ters and 13B active per token (DeepSeek-AI, 2026).
+We enable thinking by default and set the tempera-
+ture to zero. Each baseline uses the same tools and
+step budget as DeciderGraph.
+Free agent.
+DS4 Flash calls the benchmark’s
+tools directly, one tool per step, with no graph.
+For customer service this is τ 2-bench’s own tool-
+calling agent. For defect tracing, the agent is re-
+quired to submit its answer at its last step. Calls are
+limited to 8,192 output tokens, a limit that is never
+reached.
+Graph agent.
+DS4 Flash replaces the decision
+model to make the decisions in the graph used by
+DeciderGraph, with everything else unchanged. It
+answers each typed question by choosing one of the
+candidate answers after reasoning. The graph agent
+returns a single answer rather than probabilities
+and there is no option to escalate. Each call may
+produce up to 8,192 tokens, and if no answer can
+be parsed the call is retried once with thinking off.
+Procedural Graphs (PG).
+We compare with the
+Procedural Graph approach in Lu et al. (2026),
+using an independent open-source reimplementa-
+tion1. At each step, DS4 Flash generates textual
+1proceduralgraph
+v0.3.2,
+https://github.com/
+vikm2o/proceduralgraph
+5
+
+
+guidance from the neighborhood of the procedure
+graph around the agent’s last action. This guid-
+ance is passed to a ReAct solver (Yao et al., 2022),
+which then takes one action, so each step makes
+two DS4 Flash calls. The guidance and solver calls
+may each produce up to 8,192 tokens, and the re-
+finer (below) is capped at 16,384 tokens. A call
+that returns an empty answer with thinking on is
+retried once with thinking off. We evaluate two
+versions of PG:
+1. PG, initial. PG is given our procedure graph,
+converted to its format.
+2. PG, evolved. Starting from our graph, PG per-
+forms five rounds of refinement using train-
+ing trajectories.
+Proposed updates are re-
+tained when they match or improve the current
+graph’s validation score. Appendix B.2 gives
+further details of the evolution.
+4.4
+Metrics and measurement
+Accuracy.
+For defect tracing we report cause and
+entity accuracy over the 461 test cases. The cause
+answer is right if it is any of the case’s acceptable
+causes, and the entity answer is right if it names
+an acceptable entity, or none on a case with no
+assignable cause. Errors are ± one binomial stan-
+dard error over cases. For τ 2-bench, we compute
+each task’s success rate over four trials and report
+pass@1 as the mean of these rates across the 40 test
+tasks, with error bars showing ±1 standard error of
+this mean.
+Time and model calls.
+We measure cost in sep-
+arate runs, handling one case at a time, using 30
+and 20 fixed test cases for defect tracing and τ 2-
+bench, respectively. We report cumulative model-
+call latency per case, including all calls made by the
+agent, but excluding calls made by the user simula-
+tor and evaluation judge. We also report the one-off
+wall-clock time of adaptation: LoRA training and
+checkpoint selection on one RTX PRO 6000, and
+PG’s graph evolution on DS4 Flash.
+Cost of correct answer (CoCA).
+We estimate
+monetary inference cost by multiplying each
+model’s cumulative call latency by the hourly rental
+price of its serving configuration, then summing
+across models. CoCA is the mean inference cost
+per case divided by the mean number of correct
+answers per case. For defect tracing, cause and
+entity answers are scored separately, so each case
+contributes zero, one, or two correct answers. For
+Model
+GPUs × VRAM
+G4 instance
+$/hour
+Elephant-1
+1 × 96 GB
+g4-standard-48
+4.500
+Mammoth-1
+1 × 96 GB
+g4-standard-48
+4.500
+DS4 Flash
+2 × 96 GB
+g4-standard-96
+9.000
+Table 1: Reference rental prices used to estimate CoCA.
+GPU allocations specify the number of NVIDIA RTX
+PRO 6000 Blackwell GPUs and VRAM per GPU. Prices
+are shown rounded; calculations use the unrounded
+rates.
+customer service, each successful conversation con-
+tributes one correct outcome. Costs include unsuc-
+cessful attempts, guidance calls, and reasoning-
+model escalation.
+We use Google Cloud G4 on-demand prices for
+Iowa, accessed on 30 November 2026, including
+the associated CPU and memory allocation (Ta-
+ble 1).2 Elephant-1 and Mammoth-1 each use one
+full RTX PRO 6000 Blackwell GPU; DS4 Flash
+uses two. Although Elephant-1 fits within a 48 GB
+GPU allocation, we use one full GPU for both de-
+cision models to compare their latency under the
+same GPU allocation. Elephant-1’s lower memory
+requirements may nevertheless offer greater deploy-
+ment flexibility for businesses operating their own
+hardware, including deployment on GPUs with less
+memory or sharing a GPU with other workloads.
+Escalation calls are charged at the DS4 Flash
+rate, separately from Elephant-1 calls. We charge
+only model-call intervals, excluding idle hosting
+time, user-simulator and evaluation-judge calls,
+and one-off adaptation. CoCA therefore approxi-
+mates inference cost rather than total deployment
+expenditure.
+5
+Results
+Tables 2 and 3 report task performance, cumulative
+model-call time, number of model calls, and cost
+per correct answer for defect tracing and customer
+service, respectively. Accompanying these tables,
+Figures 3 and 4 plot task performance against
+model-call time.
+5.1
+Defect-tracing
+Same graph, different model.
+The graph agent
+and DeciderGraph run the same graph and differ
+only in the model that answers the typed ques-
+tions. Replacing DS4 Flash with Elephant-1 raises
+cause accuracy 5 points and entity accuracy 7.8
+2https://cloud.google.com/products/compute/
+pricing/accelerator-optimized
+6
+
+
+Cause
+Entity
+Time per
+Model calls
+CoCA ×103 ↓
+acc. (%)
+acc. (%)
+case (s)
+per case
+($/correct)
+DeciderGraph
+Elephant-1
+54.0 ±2.3
+52.9 ±2.3
+2.8
+4.0
+3.27
++ LoRA
+70.5 ±2.1
+65.9 ±2.2
+2.57
+Mammoth-1
+55.7 ±2.3
+45.6 ±2.3
+5.6
+2.9
+6.91
++ LoRA
+73.1 ±2.1
+69.6 ±2.1
+4.91
+DS4-Flash
+Free agent
+44.0 ±2.3
+38.8 ±2.3
+48.6
+11.9
+146.74
+Graph agent
+49.0 ±2.3
+45.1 ±2.3
+31.3
+4.3
+83.15
+PG, initial
+43.8 ±2.3
+43.0 ±2.3
+193.1
+21.1
+556.15
+PG, evolved
+47.5 ±2.3
+49.9 ±2.3
+164.2
+20.2
+421.45
+Table 2: Defect tracing on the 461 test cases. Accuracy is ± one standard error over cases; time and model calls are
+means over the 30 timing cases; CoCA is multiplied by 103. LoRA changes only the final question, so it shares its
+base model’s time and calls.
+3
+10
+30
+100
+300
+Time per case (s, log scale)
+30
+40
+50
+60
+70
+Elephant-1
++ LoRA
+Mammoth-1
++ LoRA
+Free
+agent
+Graph
+agent
+PG, initial
+PG, evolved
+(a) Cause accuracy (%)
+3
+10
+30
+100
+300
+Time per case (s, log scale)
+30
+40
+50
+60
+70
+Elephant-1
++ LoRA
+Mammoth-1
++ LoRA
+Free
+agent
+Graph
+agent
+PG, initial
+PG, evolved
+(b) Entity accuracy (%)
+DeciderGraph, Elephant-1 (9B)
+DeciderGraph, Mammoth-1 (27B)
+LLM baselines (DS4 Flash)
+Figure 3: Defect tracing on the 461 test cases: (a) cause accuracy and (b) entity accuracy, against mean time per case
+on a logarithmic axis. Error bars are ± one binomial standard error over cases,
+p
+p(1 −p)/n. PG is Procedural
+Graphs (Lu et al., 2026) on our graph; Evolved PG is after five rounds of its graph evolution. Times are from the
+same 30 cases, run live one at a time.
+points, while time per case falls from 31.3 s to 2.8 s.
+Without adaptation, Elephant-1 is above every DS4
+Flash baseline on both questions, and the larger
+Mammoth-1 is marginally above Elephant-1 on
+cause and below it on entity. The two decision
+models fail differently: Elephant-1 often abstains,
+answering none on cases that have a cause, whereas
+Mammoth-1 rarely answers none, even when it is
+right. Since 38% of test cases have no assignable
+cause, and their correct entity is none, this costs
+Mammoth-1 entity accuracy. Mammoth-1 makes
+fewer calls (2.9 per case against 4.0), but each takes
+nearly three times as long, so a case takes twice as
+long overall.
+Baselines.
+The graph helps DS4 Flash; the graph
+agent is more accurate than the free agent (+5
+points on cause, +6.3 points on entity) and faster,
+because code rules decide most transitions (it
+makes 4.3 calls per case against 11.9). PG on our
+graph is no more accurate than the free agent on
+cause and is the slowest system, at 193.1 s and
+21.1 calls per case. Five rounds of PG evolution
+(10.0 h) raises its accuracy +3.7 points on cause
+and +6.9 points on entity, which still leaves it be-
+low unadapted Elephant-1.
+LoRA adaptation.
+Adapting the decision model
+gives the largest gains in Table 2. With LoRA,
+Elephant-1 improves +16.5 and +13.0 points
+on cause and entity accuracy, respectively, and
+Mammoth-1 improves +17.4 and +24.0, making it
+the most accurate system overall. The adapter an-
+swers only the final question, so time and calls per
+7
+
+
+pass@1 (%)
+Time per
+Model calls
+CoCA ×103 ↓
+task (s)
+per task
+($/correct)
+DeciderGraph
+Elephant-1
+79.4 ±5.0
+3.0
+14.3
+4.80
++ Escalation
+86.9 ±4.2
+8.6 (7.7)
+9.2 (4.4)
+23.35
+Mammoth-1
+78.1 ±5.6
+10.4
+13.7
+16.63
++ Escalation
+86.3 ±3.8
+11.0 (6.2)
+9.9 (3.5)
+24.93
+DS4-Flash
+Free agent
+86.3 ±3.7
+15.8
+10.6
+45.83
+Graph agent, our graph
+78.8 ±5.3
+36.1
+14.4
+114.73
+PG, initial
+85.6 ±4.4
+173.9
+23.5
+507.71
+PG, evolved
+87.5 ±3.9
+165.1
+23.0
+471.57
+Table 3: Customer service (τ 2-bench retail, test split). pass@1 is the mean reward over 4 trials per task, ± standard
+error over the 40 tasks, with bolded values within 1 point of the best score. Time and model calls are per task over
+20 test tasks, counting the agent’s own calls only; DS4 Flash escalation calls and escalation time are shown in
+brackets. CoCA uses the prices in Table 1.
+3
+10
+30
+100
+300
+Time per task (s, log scale)
+70
+75
+80
+85
+90
+pass@1 (%)
+Elephant-1
++ Escalation
+Free agent
+Graph agent
+PG, initial
+PG, evolved
+DeciderGraph, Elephant-1 (9B)
+LLM baselines (DS4 Flash)
+Figure 4: Customer service (τ 2-bench retail, test split):
+pass@1 against time per task (log scale). Bars show
+± standard error over the 40 test tasks. Mammoth-1 is
+omitted for clarity; see Table 3.
+case are unchanged. Training Elephant-1’s adapter
+and selecting its checkpoint took 7.2 h, less than
+PG’s evolution (10.0h), and for Mammoth-1 it took
+23.0 h.
+Cost.
+DeciderGraph with Elephant-1 takes 2.8 s
+per case, 10-70× less than the DS4 Flash baselines.
+Elephant-1 with LoRA has the lowest cost per cor-
+rect answer, $2.57 per thousand: 32× lower than
+the cheapest baseline (the graph agent, $83.15) and
+216× lower than the most expensive (PG, initial,
+$556.15). Mammoth-1 with LoRA buys its extra
+2.6–3.7 points at about 2× the cost per correct an-
+swer and 3× the training cost.
+5.2
+Customer service
+Same graph, different model.
+When execution
+is confined to the same retail procedure graph,
+Elephant-1, Mammoth-1 and the DS4 Flash graph
+agent achieve similar pass@1 scores:
+79.4%,
+78.1% and 78.8%, respectively (Table 3). The
+choice of model has a much larger effect on cost.
+Elephant-1 takes 3.0 s per task, compared with
+36.1 s for DS4 Flash. Their estimated costs per
+thousand successful conversations are $4.80 and
+$114.73, respectively.
+Baselines.
+The free agent and PG score similarly
+on this benchmark, with the evolved PG achieving
+the highest pass@1 at 87.5%. The five rounds of
+evolution took 5.3 h, accepting a single update, on a
+tie, and raising the pass@1 score by 1.9 points over
+the initial graph. The major difference between
+the graph agent and PG (initial) is that PG is not
+constrained to the graph, and only uses it as guid-
+ance. Thus, the gap between the two, and the fact
+that Elephant-1, Mammoth-1 and DS4 Flash score
+approximately the same, suggests that our graph
+may be the limiting factor. This is not unexpected
+in customer service, where users can make requests
+and replies that a fixed graph with pre-written re-
+sponses does not anticipate. Such is the reason that
+we allowed for selective escalation to a reasoning
+model on this type of workflow. For deployment, if
+one does not wish to enable escalation, our results
+suggest building the graph from comprehensive de-
+velopment cases that cover both common requests
+and less frequent variations. Importantly, Decider-
+Graph without escalation remains far cheaper than
+all baselines. The free agent takes 5.3× longer
+8
+
+
+per task than DeciderGraph with Elephant-1 and
+costs 9.5× as much per success. PG is the slowest
+system (165–174 s and 23 calls per task) and costs
+about 100× as much per success.
+Selective escalation.
+With escalation enabled,
+Elephant-1 passes 86.9% of conversations, which
+is within 1 point of the best score (87.5% on PG,
+evolved). At the pre-chosen escalation threshold of
+0.55, Elephant-1 escalated 78% of conversations
+and Mammoth-1 escalated 54%, leading to an aver-
+age of 4.4 and 3.5 DS4 Flash calls per conversation,
+respectively. Despite this high proportion of con-
+versations that end in escalation, DeciderGraph
+still handles the conversation until the point of es-
+calation, meaning far fewer DS4 Flash calls are
+required than the free agent, on average. This re-
+duces the time per task by almost half, from 15.8 s
+with the free agent to 8.6 s with Elephant-1 and
+escalation. Likewise, it reduces estimated cost per
+successful conversation by 49%, compared with
+the free agent, while achieving a marginally higher
+pass@1.
+5.3
+Discussion
+Across both benchmarks, DeciderGraph with
+Elephant-1 reduced cumulative model-call time
+over all DS4 Flash baselines by more than 90%,
+and achieves the lowest CoCA by a considerable
+margin. In defect tracing, even unadapted Elephant-
+1 outperformed every DS4 Flash baseline on both
+diagnostic questions. Applying LoRA only to the
+final diagnosis improved accuracy further, show-
+ing that the model could make better use of the
+evidence already collected. On customer service,
+Elephant-1, Mammoth-1 and DS4 Flash achieved
+similar success rates when constrained to the same
+graph, suggesting that in some workflows the pro-
+cedure itself can limit performance. Allowing for
+selective escalation can mitigate that limitation, al-
+lowing us to retain the cost and time savings of De-
+ciderGraph where possible, without sacrificing on
+task success rate. These findings have implications
+for the practical implementation of DeciderGraph
+on new workflows. On inspection of DeciderGraph
+failures, if the graph often offers an appropriate
+action and the model chooses poorly, the decision
+provides a candidate for LoRA adaptation. If the
+required action or sequence is often absent, esca-
+lation provides a way to handle less predictable
+requests.
+6
+Limitations
+Cost of developing the graph.
+DeciderGraph
+assumes that a domain expert can specify the pro-
+cedure before deployment. We developed both
+graphs using their respective training splits, but did
+not measure the time spent writing, testing, and re-
+vising them. CoCA therefore captures only part of
+the cost of adopting the approach. For a repeatable
+workflow, whether the per-case inference savings
+recover the initial investment depends on how often
+the procedure runs and how much maintenance it
+requires as policies or tools change.
+Scope of the evaluation.
+We evaluated one graph
+in each of two domains. In defect tracing, the simu-
+lator supplies the root-cause and entity labels used
+for LoRA adaptation. Applying the same method
+to production data would require reliable diagnoses
+from past investigations or expert review. The retail
+evaluation covers 40 test tasks, with standard errors
+of roughly 4–6 percentage points, which limits the
+conclusions we can draw from small differences
+in task success. Both decision models belong to
+the same family, and all baselines use DS4 Flash.
+Finally, CoCA uses model-call times measured one
+case at a time; batching requests under concurrent
+load could change the relative costs.
+7
+Future Work
+In our experiments, applying the graph evolution
+procedure of Lu et al. (2026) to our expert-written
+graphs improved both root-cause and entity accu-
+racy on defect tracing and yielded a smaller gain in
+retail task success. This motivates a graph evolver
+designed specifically for DeciderGraph in future
+work. DeciderGraph is particularly well suited to
+this approach because its execution records show
+which conditions were evaluated, which actions
+were available, and which action was taken, help-
+ing to locate the step at which a procedure failed.
+Escalations provide a further source of evidence
+for graph edits: if the reasoning model repeatedly
+resolves similar requests by taking the same se-
+quence of actions, that sequence is a candidate
+for inclusion in the graph. DeciderGraph’s low
+inference cost per case makes it practical to test
+proposed edits across many held-out development
+cases, checking whether each revision resolves the
+targeted failures while preserving performance on
+cases the graph already handles.
+9
+
+
+8
+Conclusion
+We introduced DeciderGraph, a framework for exe-
+cuting multi-step agentic tasks using a procedural
+graph with a decision model. On manufacturing
+defect tracing, the 9B-parameter Elephant-1 out-
+performed every generative baseline on both diag-
+nostic questions. Adapting it on the final diagno-
+sis questions improved accuracy further without
+adding inference time. On retail customer service,
+DeciderGraph with Elephant-1 gave the lowest es-
+timated cost per successful conversation. Enabling
+selective escalation increased pass@1 by 7.5 points,
+making it level with the best generative-model base-
+line, at 49% lower estimated cost per success.
+These results suggest that, for repeatable work-
+flows, a small decision model can execute the pro-
+cedure at a fraction of the cost of a generative LLM.
+We identify two key aspects that impact accuracy:
+how well the decision model is adapted to the task,
+and how completely the graph covers the cases it
+will meet. LoRA adaptation targets the first, and
+selective escalation to a reasoning model targets
+the second.
+Contributions
+Hannah Sansford was the lead researcher on this
+project, having co-created the concept, designed
+and run the experiments and evaluations, and writ-
+ten this paper. Peter A. Devine, Nick Ryan and Ben
+Sirb consulted on this work, gave input to research
+direction, and reviewed drafts of this paper before
+release. Alex Chiocchi supervised this work, co-
+created the concept, consulted on its direction, and
+also reviewed this paper before release.
+References
+Diogo Almeida. 2026. Introducing System One models
+& Jev. TypeSafe AI Blog. Published September 15,
+2026.
+Rauno Arike, Elizabeth Donoway, Henning Bartsch,
+and Marius Hobbhahn. 2025. Evaluating goal drift
+in language model agents. In Proceedings of the
+AAAI/ACM Conference on AI, Ethics, and Society,
+volume 8, pages 192–203.
+Victor Barres, Honghua Dong, Soham Ray, Xujie Si,
+and Karthik Narasimhan. 2025. τ 2-Bench: Evaluat-
+ing Conversational Agents in a Dual-Control Envi-
+ronment. arXiv preprint arXiv:2506.07982.
+Baseten
+Base
+Labs.
+2026.
+mammoth-1
+and
+elephant-1:
+Frontier decision models.
+Base
+Labs. Https://labs.baseten.co/articles/mammoth-1-
+and-elephant-1-frontier-decision-models.
+Lingjiao Chen, Matei Zaharia, and James Zou. 2023.
+Frugalgpt: How to use large language models while
+reducing cost and improving performance. arXiv
+preprint arXiv:2305.05176.
+Cloudflare. 2026. Introducing Clef: Cloudflare’s first
+open-source decision models, now on Workers AI.
+DeepSeek-AI. 2026. Deepseek-v4: Towards highly
+efficient million-token context intelligence.
+Jasper Dekoninck, Maximilian Baader, and Martin
+Vechev. 2025.
+A unified approach to routing
+and cascading for llms, 2025.
+URL https://arxiv.
+org/abs/2410.10347.
+Edward J Hu, Yelong Shen, Phillip Wallis, Zeyuan
+Allen-Zhu, Yuanzhi Li, Shean Wang, Lu Wang,
+and Weizhu Chen. 2021.
+Lora: Low-rank adap-
+tation of large language models.
+arXiv preprint
+arXiv:2106.09685.
+Thomas Kwa, Ben West, Joel Becker, Amy Deng,
+Katharyn Garcia, Max Hasin, Sami Jawhar, Megan
+Kinniment, Nate Rush, Sydney Von Arx, et al. 2026.
+Measuring ai ability to complete long software tasks.
+Advances in Neural Information Processing Systems,
+38:92213–92266.
+Yuxing Lu, Yicheng Chen, Shanchan Wu, and Sercan Ö
+Arık. 2026. Procedural graphs: Self-evolving ex-
+ecution structures for llm agents.
+arXiv preprint
+arXiv:2609.09153.
+Microsoft. 2026. Microsoft-Decision-1. Model card,
+version 1.
+Perplexity. 2026. pplx-decider-v1-27b. Model card.
+Zora Zhiruo Wang, Jiayuan Mao, Daniel Fried, and
+Graham Neubig. 2024. Agent workflow memory.
+arXiv preprint arXiv:2409.07429.
+Yiran Wu, Tianwei Yue, Shaokun Zhang, Chi Wang,
+and Qingyun Wu. 2024. Stateflow: Enhancing llm
+task-solving through state-driven workflows. arXiv
+preprint arXiv:2403.11322.
+Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak
+Shafran, Karthik Narasimhan, and Yuan Cao. 2022.
+React: Synergizing reasoning and acting in language
+models. arXiv preprint arXiv:2210.03629.
+Murong Yue, Jie Zhao, Min Zhang, Liang Du, and Ziyu
+Yao. 2024. Large language model cascades with
+mixture of thought representations for cost-efficient
+reasoning. In International Conference on Learning
+Representations, volume 2024, pages 21691–21728.
+Shuyan Zhou, Frank F Xu, Hao Zhu, Xuhui Zhou,
+Robert Lo, Abishek Sridhar, Xianyi Cheng, Tianyue
+Ou, Yonatan Bisk, Daniel Fried, et al. 2024. We-
+barena: A realistic web environment for building
+autonomous agents.
+In International Conference
+10
+
+
+on Learning Representations, volume 2024, pages
+15585–15606.
+Yuqi Zhu, Shuofei Qiao, Yixin Ou, Shumin Deng,
+Shiwei Lyu, Yue Shen, Lei Liang, Jinjie Gu, Hua-
+jun Chen, and Ningyu Zhang. 2025.
+Knowa-
+gent: Knowledge-augmented planning for llm-based
+agents. In Findings of the Association for Computa-
+tional Linguistics: NAACL 2025, pages 3709–3732.
+A
+Serving the Decision Models in NVFP4
+In the τ 2-bench experiments, Elephant-1 (with and
+without LoRA) and Mammoth-1 are served with
+4-bit NVFP4 weights and activations in their MLP
+layers; in the defect-tracing experiments, both are
+served in BF16. This appendix describes the quan-
+tization and measures how it changes Elephant-
+1’s answer probabilities, latency and task success
+against the BF16 model. Mammoth-1 is quantized
+with the same recipe.
+Quantization.
+We apply post-training quantiza-
+tion with NVIDIA Model Optimizer (v0.47.1).
+Only the MLP projections are quantized:
+the
+gate, up and down projections of all 32 layers of
+Elephant-1 (96 linear layers), with NVFP4 weights
+and activations (W4A4) and static per-block weight
+scales. Attention, the recurrent (Gated DeltaNet)
+projections and the readout head are left unquan-
+tized.
+Quantization scales are set by a local-
+Hessian scale search, which uses activation statis-
+tics to approximate each layer’s output error. The
+activations come from 1,536 calibration requests:
+recorded Elephant-1 inputs (a conversation and
+order state together with the typed questions to
+answer) taken from τ 2-bench train-split conversa-
+tions. They are stratified by question family, in-
+put length and whether several orders are in play,
+and are replayed through Elephant-1’s own deci-
+sion path, including its block-bidirectional atten-
+tion mask and option readout.
+The calibration
+requests carry no labels and no weights are fine-
+tuned. Building the checkpoint takes 45 minutes
+on one GPU. We chose this recipe from six candi-
+dates (max, MSE and local-Hessian scale estima-
+tion, each with 256 or 1,536 calibration requests).
+It had the lowest mean probability shift on 400
+held-out train-split requests, among the candidates
+whose top-answer agreement and mean total varia-
+tion were no worse than those of our first NVFP4
+checkpoint.
+Serving.
+The BF16 model runs in Elephant-1’s
+reference PyTorch runtime. The NVFP4 check-
+point runs in vLLM, extended with Elephant-1’s
+block attention mask and option-probability inter-
+face; on the Blackwell GPU, its quantized MLP lay-
+ers run natively in FP4. Its weights take 10.3 GiB
+of GPU memory, against 16.7 GiB in BF16.
+Effect on answer probabilities.
+Table 4 com-
+pares each model’s answer probabilities under
+NVFP4 with those of its BF16 reference runtime,
+on train-split requests held out from calibration.
+For each question, the shift is the largest abso-
+lute change in any option’s probability. Changing
+the runtime alone (vLLM in BF16) barely moves
+Elephant-1’s probabilities. Under NVFP4, both
+models keep the top answer on about 99% of ques-
+tions, with a mean shift under 2 percentage points.
+The tail is wider: for Elephant-1, one question in a
+hundred moves by about 17 points or more.
+Effect on latency.
+Table 5 compares the BF16
+model in its reference runtime with the NVFP4
+model in vLLM. We ran the same graph (an earlier
+version than in Section 5) on the 40 test tasks × 4
+trials, once with each configuration: same seed, one
+conversation at a time, on the same GPU. Both runs
+make 13.8 Elephant-1 calls per conversation. The
+decision-model time per conversation falls from
+6.6 s to 2.7 s (482 ms against 197 ms per call), a 2.4-
+fold speed-up that combines the change of runtime
+and the quantization.
+Effect on task success.
+In the same pair of runs,
+NVFP4 scores 75.6% pass@1 against 77.5% for
+BF16 (Table 5), a difference well within either
+run’s standard error (5.6 and 6.2 points). We there-
+fore attribute no accuracy change to quantization.
+B
+Task-Specific Adaptation
+This appendix describes two forms of adaptation
+using development data: LoRA fine-tuning of the
+decision model in DeciderGraph, and graph refine-
+ment for the PG, evolved baseline.
+B.1
+LoRA Adaptation
+We train a rank-16 LoRA adapter (α = 128, no
+dropout) on the gate, up and down projections of
+every layer of the decision model, keeping the base
+weights frozen. Training uses cross-entropy over
+the option logits under the same attention mask
+used for serving. We optimize with AdamW at a
+learning rate of 5 × 10−5, using 64 examples per
+update and a five-step warmup.
+For Elephant-1, the training data comprise 2,162
+final-question examples (root cause and entity)
+11
+
+
+Model
+Served model
+Same top answer
+Mean shift
+P99 shift
+Max shift
+Elephant-1
+vLLM, BF16
+99.8%
+0.2
+1.8
+4.5
+Elephant-1
+vLLM, NVFP4
+98.8%
+1.6
+17
+29.2
+Mammoth-1
+vLLM, NVFP4
+99.2%
+1.1
+12.6
+34.5
+Table 4: Agreement of each decision model’s answer probabilities with its BF16 reference runtime, on τ 2-bench
+train-split requests held out from calibration. Shifts are in percentage points: for each question, the largest absolute
+change in any option’s probability.
+BF16
+NVFP4
+Time per call (ms)
+482
+197
+Elephant-1 time (s)
+6.6
+2.7
+pass@1 (%)
+77.5 ±5.6
+75.6 ±6.2
+Table 5: Elephant-1 in BF16 (reference PyTorch run-
+time) and in NVFP4 (vLLM) on the τ 2-bench retail test
+split (40 tasks × 4 trials), one conversation at a time on
+one RTX PRO 6000 Blackwell GPU. Times count only
+Elephant-1’s calls, excluding DS4 Flash escalation calls
+and the simulated user.
+from 1,082 investigations in the training worlds.
+We retain both initially correct and initially incor-
+rect predictions, excluding cases where the deci-
+sive evidence was never read. Training runs for
+99 updates (three epochs), and we select the check-
+point after 70 updates by accuracy on 783 examples
+from the validation worlds. Mammoth-1’s adapter
+is trained in the same way on 2,154 examples from
+its own investigations in the training worlds. Of
+the checkpoints after 50, 60, 70, 80, 90 and 99
+updates, the last has the highest accuracy on 787
+validation examples (75.9%, against 50.8% without
+the adapter), and so we select this checkpoint.
+B.2
+Procedural Graph Evolution
+For the PG, evolved baseline, we follow the on-
+line evolution procedure of Lu et al. (2026) (Algo-
+rithm 1), starting from our procedure graph and run-
+ning five rounds. In each round, the agent executes
+a batch of training cases, and a DS4 Flash refiner
+rewrites the graph using the resulting trajectories
+and scores, without access to gold answers. The
+proposed graph is retained if its validation score is
+at least that of the current graph; ties are accepted,
+following the original method.
+Refinement and retries.
+The refiner is capped at
+16,384 output tokens. If its reply cannot be parsed
+or applied to the graph, it is retried once with the
+error messages fed back, as the reimplementation
+allows. We add one option: if the refiner proposes
+a graph identical to the current graph or to one pre-
+viously rejected, it is asked once more to propose
+different edits.
+Defect tracing.
+Each round uses 50 training
+cases. Validation uses 100 fixed cases from the val-
+idation worlds, with the score defined as the mean
+of root-cause and entity accuracy. The proposed
+updates in rounds 1 and 4 were accepted.
+Customer service.
+For τ 2-bench, each round
+uses 14 of the 56 training tasks, with one trial per
+task. Validation uses the other 18 tasks from the
+benchmark’s training split, with three trials per task,
+and is scored by mean reward. Only the update in
+round 4 was accepted, on a tie.
+12

@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-12</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-13</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 21 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 10 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>10</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>3</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>7</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-12 07:56:39 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-13 06:11:32 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 12 日论文日报：从智能体交互到推荐公平，共筛选 21 篇论文，10 篇精读、11 篇速读。</p>
-<p>今日最值得看的是智能体交互的机会与挑战（10.0/10），以及浏览器智能体如何判断信息来源、相关性与安全风险（9.0/10）。</p>
-<p>如果只读一篇，先看满分的交互论文，带着一个日常问题读：当 AI 主动帮忙时，你希望它何时提醒、何时先征求同意？</p>
+<p>12 月 13 日精选 10 篇论文（3 篇精读、7 篇速读），焦点是 AI 智能体如何既守规矩，又少做无用功。</p>
+<p>最值得看的是移动端智能体的安全合规评测（9.0/10），以及电脑操作智能体如何判断何时需要再看一眼屏幕（8.0/10）。</p>
+<p>如果只读一篇，先看安全评测，留意一个日常问题：哪些操作可以放心交给 AI，哪些最好由自己确认？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">10 篇</strong>
+    <strong class="dpr-home-dashboard-count">3 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Heads-Up Agentic Interactions: Opportunities and Challenges">Heads-Up Agentic Interactions: Opportunities and Challenges</span></li><li><span class="dpr-home-dashboard-paper-title" title="What the DOM Forgets: Provenance, Relevance, and Browser-Agent Security">What the DOM Forgets: Provenance, Relevance, and Browser-Agent Security</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Should Voice Assistant Step Back? Exploring Risk-Adaptive AI Voice Assistance with Older Adults in Mobile Banking">When Should Voice Assistant Step Back? Exploring Risk-Adaptive AI Voice Assistance with Older Adults in Mobile Banking</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MobileWorld-Safety: Benchmarking Safe and Compliant Mobile-Use Agents">MobileWorld-Safety: Benchmarking Safe and Compliant Mobile-Use Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="When to Look Again: Learning Observation Boundaries for Efficient Computer-Use Agents">When to Look Again: Learning Observation Boundaries for Efficient Computer-Use Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Adaptive Sensing for Cooperative Multi-Agent Reinforcement Learning">Adaptive Sensing for Cooperative Multi-Agent Reinforcement Learning</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">11 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="How to Train Your Recommender: Ensuring Long-term Fairness">How to Train Your Recommender: Ensuring Long-term Fairness</span></li><li><span class="dpr-home-dashboard-paper-title" title="Designing participatory AI for pregnancy information seeking across personal networks and social media">Designing participatory AI for pregnancy information seeking across personal networks and social media</span></li><li><span class="dpr-home-dashboard-paper-title" title="Cadence: Rethinking Real-Time Communication for Full-Duplex Omni-Model Interaction">Cadence: Rethinking Real-Time Communication for Full-Duplex Omni-Model Interaction</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="StreamAPD: Self-Improving Offline Video LLMs for Online Interaction via Agentic Policy Distillation">StreamAPD: Self-Improving Offline Video LLMs for Online Interaction via Agentic Policy Distillation</span></li><li><span class="dpr-home-dashboard-paper-title" title="TouchHub: Tactile Retargeting from Human Gloves to Dexterous Hands without Retraining">TouchHub: Tactile Retargeting from Human Gloves to Dexterous Hands without Retraining</span></li><li><span class="dpr-home-dashboard-paper-title" title="Seeking the Human in Responsible AI">Seeking the Human in Responsible AI</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>1</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
 </section>
 </div>
 
