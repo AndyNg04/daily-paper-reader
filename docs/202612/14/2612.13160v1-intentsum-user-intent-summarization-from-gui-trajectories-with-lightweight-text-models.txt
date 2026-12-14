@@ -1,0 +1,2067 @@
+IntentSum: User Intent Summarization from GUI Trajectories with
+Lightweight Text Models
+Yirui Zhan, Ji Deng, Jun Gao*
+Key Laboratory of High Conﬁdence Software Technologies, CS, Peking University, China
+{zhanyirui,deng_ji}@stu.pku.edu.cn,gaojun@pku.edu.cn
+Abstract
+Summarizing user intent from historical GUI
+interactions is a key capability for building
+personalized user memory, enabling applica-
+tions such as proactive recommendation and
+personalized assistance.
+But existing ap-
+proaches often rely on computationally expen-
+sive multimodal models. Yet, many GUI tra-
+jectories contain useful intent cues in textual
+UI elements, while user actions help iden-
+tify the most relevant information. Thus we
+introduce IntentSum, which combines local
+optical character recognition (OCR) with a
+small text encoder–decoder to infer the goal
+fully ofﬂine.
+Its action-guided OCR dif-
+ferencing records newly visible or updated
+text after an interaction on the same page.
+With only 247M parameters, FLAN-T5-base
+(247M) achieves an average relative BiFact
+F1 improvement of 4.1% over larger base-
+lines. End-to-end inference takes 1.014 sec-
+onds per trajectory on a single RTX A6000,
+making IntentSum 2.5× faster than the 7B
+baseline.
+The source code is available at:
+https://github.com/marlcplhra/IntentSum.
+1
+Introduction
+To help a user recall or resume an activity, a per-
+sonal assistant must infer what the user was try-
+ing to accomplish from past interactions.
+Most
+GUI agents start with an explicit instruction and
+choose actions to carry it out (Hong et al., 2024;
+Chen et al., 2025b; Xu et al., 2026). A personal
+assistant observing a past session faces the inverse
+problem. It observes the screens and actions and
+must infer the underlying goal, which it could later
+recall or use to offer help (Berkovitch et al., 2025;
+Cohen et al., 2025; Zhang et al., 2025).
+Inferring user intent from GUI trajectories is
+challenging for two reasons. First, a single screen
+*Corresponding author.
+Search
+“JBL Charge 4”
+Browse results
+Place order
+Open product,
+And add to cart
+GUI Trajectory (User Actions Over Time)
+AI Assistant
+(Infers Intent)
+User
+I want a portable
+Bluetooth speaker.
+The user appears to be shopping for a portable Bluetooth speaker,  
+adding “JBL Charge 4” to the cart, and proceeding to checkout on amazon.
+Our goal: summarizing user intent from GUI trajectories.
+TYPE
+SCROLL
+TAP
+1
+2
+3
+4
+TAP
+Figure 1: Given a GUI trajectory of historical screens
+and actions, the agent should generate a concise natural-
+language description of the user’s underlying goal.
+may contain multiple plausible action targets, mak-
+ing it difﬁcult to determine which elements are rel-
+evant to the user’s goal. Although an action reveals
+which control the user selected, the intent behind
+that choice may only become clear from the result-
+ing screen. Second, GUI trajectories often contain
+substantial redundancy, as much of the interface
+remains unchanged across consecutive screens as
+the user navigates toward a goal (Li et al., 2024).
+In contrast, newly revealed or updated UI elements
+can provide more informative cues about the user’s
+intent than the text that persists across screens.
+Existing methods address this problem by in-
+terpreting screenshots or breaking a long interac-
+tion into smaller units.
+Large multimodal lan-
+guage models can infer goals directly from screen-
+shots and actions (Berkovitch et al., 2025).
+To
+make long trajectories easier to process, Cohen
+et al. (2025) summarize individual interactions be-
+fore predicting a session-level goal.
+Other ap-
+proaches generate intermediate subgoals (Zhang
+et al., 2025), learn visual representations of on-
+screen activity (Fu et al., 2025), or identify rel-
+evant events in noisy GUI streams (Chai et al.,
+2026). However, these approaches do not neces-
+1
+arXiv:2612.13160v1  [cs.AI]  8 Dec 2026
+
+
+sarily avoid redundant screen processing. For ex-
+ample, when a user expands a menu or edits a ﬁeld,
+reinterpreting the entire screen may require pro-
+cessing many UI elements that remain unchanged
+from the previous interaction.
+We hypothesize that, for many GUI tasks, the
+text an action selects or reveals provides enough
+evidence to infer the goal. A page title establishes
+where the interaction takes place. A search string
+identiﬁes the item of interest. A tap on one of sev-
+eral labeled options shows which one the user pur-
+sued. These cues suggest a way to summarize a
+trajectory with a small text model, provided the
+input preserves the relationship between a user’s
+action and its visible consequence.
+The amount of screen text needed to interpret
+an action depends on how the interface changes af-
+terward. Figure 2 illustrates this with two consecu-
+tive taps. Tapping Filter opens a new panel, requir-
+ing a full snapshot to capture the available options.
+By contrast, tapping Show more expands a list
+within the same panel. OCR detects 24 text boxes
+on the resulting screen, but 22 match those on the
+preceding screen at the same or nearly the same po-
+sitions. Only two new options appear. Recording
+these two options rather than repeating the entire
+screen preserves the information revealed by the
+action while avoiding redundant text.
+INTENTSUM uses this distinction to give a text
+encoder–decoder a chronological account of what
+each action did. It records the initial screen text,
+then pairs each action with a local text update or a
+snapshot after scrolling or changing pages. Coarse
+region labels preserve where the user acted and
+where text appeared.
+From this history, a ﬁne-
+tuned T5 model generates a single description of
+the user’s goal.
+We make three contributions.
+• We introduce action-guided OCR differenc-
+ing for GUI intent summarization. A same-
+page update records the text an action re-
+vealed, while a fresh snapshot after a scroll
+or page change supplies the context for sub-
+sequent actions.
+• We demonstrate fully ofﬂine GUI intent in-
+ference with a small text encoder–decoder.
+Screenshots and typed queries stay on the lo-
+cal machine throughout OCR and summary
+generation.
+• We evaluate goal recovery on AitZ (Zhang
+et al., 2024), AndroidControl (Li et al., 2024),
+and MemGUI-3K (Liu et al., 2026), and take
+a full experiment of the contribution of screen
+updates. Replacing full snapshots with page
+updates reduces mean input length by 12.9%
+and raises BiFact (Caduri et al., 2025) F1
+from 0.499 to 0.520.
+2
+Method
+2.1
+Overview
+INTENTSUM pairs each action with the screen text
+it reveals so that a small encoder–decoder can infer
+the user’s goal from a text history. A search results
+page may list several products, prices, and ﬁlters.
+A tap identiﬁes one of these as the focus of an in-
+teraction, and the following screen shows which
+choices then became available. The sequence of
+such choices supplies evidence about what the user
+wanted to accomplish over the whole session.
+How much screen text the model needs is often
+related to what an action changes. A tap can move
+the user to a new page, where the model needs a
+fresh account of the available controls. A tap can
+also reveal one more option on a familiar page,
+where a short update sufﬁces. We use correspon-
+dences between consecutive screens to distinguish
+these cases. A scroll explicitly signals that the user
+is viewing another part of the page, even if a ﬁxed
+header is still visible. And a typing action often
+leaves the user on the same page, while potentially
+triggering suggestions in a search bar.
+2.2
+Task Formulation
+The task is to infer a single natural-language goal
+y from a recorded GUI trajectory T . At step i,
+the user takes action ai on screen Ii. Its record
+supplies the action type and may include a loca-
+tion or a string entered in a text ﬁeld. When the
+next screen Ii+1 is observed, it serves two roles
+in interpreting the trajectory. It shows the visible
+outcome of ai and the controls available when the
+user makes the next choice.
+We express a trajectory with T actions as a text
+input x = f(T ) that preserves the order in which
+the user encounters and acts on screen content. Let
+S0 describe the initial screen, Ai the action on
+screen Ii, and Ui+1 its visible outcome. The input
+takes the form
+x = [S0, (A0, U1), . . . , (AT−1, UT )].
+An option name may ﬁrst appear in Ui when a
+2
+
+
+1 New page
+Tap “Filter”
+Page change
+No body text stays
+in the same place.
+3 × 2 layout
+“Price” at middle left
+Next tap target
+“Show more”
+Full snapshot
+24 / 24 boxes
+MIDDLE LEFT
+“Price”
+BOTTOM RIGHT
+“Show more”
+2 Same-page update
+Tap “Show more”
+22 boxes match
+“Price” stays in
+the same place.
+2 boxes appear
+Keep only the two
+new filter options.
+OCR delta
+2 / 24 boxes
+BOTTOM LEFT
+“Country/Region of Manuf..”
+“Model Year”
+3 Scrolled view
+Scroll
+Text moves
+“Model Year” is
+now at the top left.
+Footer stays
+Include it in the
+new snapshot.
+Full snapshot
+20 / 20 boxes
+TOP LEFT
+“Model Year”
+BOTTOM RIGHT
+“Show 546 results”
+Figure 2: Action-guided OCR differencing in three consecutive interactions from AndroidControl (episode 2553).
+Opening the ﬁlter page produces a snapshot. Expanding the list adds two options while 22 text boxes match the
+previous screen. Scrolling produces a fresh snapshot, including the footer that remains in place. Dashed boxes
+show excerpts of the model input. Counts give the number of OCR boxes written over the number available after
+cleaning each screen.
+menu opens and later in Ai when the user selects it.
+Modeling pθ(y | x) over the full sequence allows
+the model to connect each action with the screen
+content and interpret these observations in the con-
+text of subsequent user choices. Each trajectory
+requires one reference intent for supervision.
+2.3
+OCR-Based Trajectory Representation
+In many GUI interactions, on-screen text provides
+much of the evidence needed to infer a user’s in-
+tent. We therefore use optical character recogni-
+tion (OCR) to extract visible text from each screen
+and associate it with the corresponding user ac-
+tions. We also encode the spatial layout of the
+screen at a coarse level, preserving where the rec-
+ognized text and user actions appear.
+Together,
+these steps produce a text-based trajectory repre-
+sentation that captures both the content users en-
+counter and how they interact with it.
+Grounding an action on its source screen.
+We
+describe the target of an action using the text vis-
+ible where the user interacted. Since both OCR
+elements and action locations have spatial coordi-
+nates, we can associate an action with relevant text
+using simple geometric rules. OCR produces a set
+Oi of recognized strings and their bounding boxes
+in normalized coordinates on screen Ii. For a tap,
+long press, or text entry with a location, we use
+the smallest box containing the action point. A
+user may tap the blank area beside a button label.
+When the point falls outside every box, we use up
+to two nearby labels in reading order. If no text is
+nearby, the action retains its coarse screen location.
+A typing action can also supply the query or value
+the user entered.
+Grounding on the screen before the action dis-
+tinguishes the control the user chose from other
+controls the action made available. For instance,
+the label Filter identiﬁes a tap on the search results
+page even after that control disappears. The panel
+that opens shows Price, Condition, and Show
+more. Those labels describe the available options.
+A subsequent tap on Show more supplies evidence
+that the user chose that particular control.
+Expressing layout in text.
+Although recognized
+text captures the content of a screen, it does
+not explicitly preserve the spatial relationships be-
+tween UI elements.
+We therefore retain layout
+information at a coarse granularity, allowing the
+model to distinguish where different elements ap-
+pear without requiring a detailed representation of
+the screen geometry. Speciﬁcally, we divide the
+screen into three rows and two columns and assign
+each text box to the region containing its center.
+Within a region, we order rows from top to bottom
+and join fragments on each line from left to right.
+The same region names describe action locations,
+using the point the user touched. A wide button
+3
+
+
+can therefore have its label in one region and the
+touch in another. A snapshot records all six re-
+gions and marks empty ones with NONE. A same-
+page update names only the regions with newly
+visible or updated text, locating each change with-
+out repeating the other region headings.
+2.4
+Action-Guided Page Differencing
+Matching consecutive screens.
+To identify text
+that persists across an interaction, we match indi-
+vidual OCR elements by both wording and posi-
+tion before grouping them into regions. Two el-
+ements are candidates if their strings agree after
+whitespace normalization and their boxes substan-
+tially overlap or have nearby centers. We assign
+matches one-to-one, processing the closest centers
+ﬁrst. Consider a shopping list with several copies
+of Brand New. One old copy can account for one
+current copy, leaving a newly appearing instance
+elsewhere in the list available to record. A change
+to the text of an existing control likewise yields an
+unmatched string, even if its position stays ﬁxed.
+Choosing between a snapshot and an update.
+We refresh the visible text when the action or the
+OCR matches indicate that the summarizer needs
+new context. A match in the body of the screen
+supplies evidence of page continuity. Clocks and
+other status-bar items can persist across unrelated
+pages, so a match conﬁned to the status area
+cannot establish continuity. When no body text
+matches, we record a new snapshot. A scroll also
+triggers a snapshot because it changes the visible
+portion of the page even when a header or footer
+stays in place.
+After the initial snapshot establishes context,
+the following rule selects which visible elements
+to record for each observed outcome. Let Mi+1 be
+the set of matched elements on the resulting screen.
+We select
+Ei+1 =
+{
+Oi+1,
+on refresh,
+Oi+1 \ Mi+1,
+otherwise.
+(1)
+A same-page update thus gives the model the con-
+trols and values newly visible at their current po-
+sitions. It records a button’s changed caption or
+a label that has moved beyond the matching toler-
+ance. A label that disappears generates no text en-
+try. If all elements match, we keep the action with
+the note no new text.
+An action for which
+the next screenshot is missing is marked as unob-
+served, preserving the distinction between an un-
+changed text observation and a missing one.
+Reading the interaction history.
+The three in-
+teractions in Figure 2 show when repeating a label
+helps locate it in a new view and when a short up-
+date sufﬁces. Tapping Filter leaves only a status-
+area match, so the ﬁlter panel opens with a snap-
+shot of all 24 OCR elements. After the tap on
+Show more, 22 of the 24 elements match.
+The
+history pairs the tap with two new strings under
+BOTTOM LEFT, one for country or region of man-
+ufacture and one for model year. On the subse-
+quent scroll, four body elements still match. The
+new snapshot places Model Year in the top left and
+retains the Show 546 results button at the bottom.
+Before line grouping, each same-page update
+omits the matched OCR elements, saving |Mi+1|
+elements from the input. In the illustrated exam-
+ple, 22 of the 24 OCR elements match the preced-
+ing screen and are therefore omitted, leaving only
+the two newly visible options to be recorded. By
+contrast, the two full snapshots retain all visible
+text, preserving the surrounding controls and con-
+tent needed to interpret subsequent actions.
+2.5
+Encoder-decoder Architecture
+Intent summarization maps a sequence of GUI
+actions and their associated screen observations
+to a concise natural-language description of the
+user’s goal. This requires the model to integrate
+information distributed across the entire trajectory
+before generating the summary.
+We therefore
+adopt an encoder-decoder architecture rather than
+a decoder-only architecture. In particular, the en-
+coder captures relationships between actions and
+screen updates across the entire interaction history.
+The decoder then attends to these encoded repre-
+sentations to generate the ﬁnal intent description.
+This separation between input understanding and
+output generation aligns naturally with our sum-
+marization task, and is particularly suitable for
+compact models that must transform a potentially
+long interaction history into a concise textual goal.
+For training, we prepend a short instruction
+describing the region labels and update format.
+Given an input trajectory (x) and its reference in-
+tent (y), the model is trained to minimize token-
+level cross-entropy over the target sequence.
+4
+
+
+AitZ
+AndroidControl
+MemGUI-3K
+Time
+Method
+Params
+P
+R
+F1
+M. Bi-NLI
+P
+R
+F1
+M. Bi-NLI
+P
+R
+F1
+M. Bi-NLI
+Cloud-hosted large models
+UI-to-Goal
+– 43.6 57.7 0.439 0.336
+0.258 52.0 67.4 0.519 0.406
+0.303 53.0 33.3 0.360 0.203
+0.045 17.479
+Locally deployed large models (2B–8B)
+Qwen3-VL CoT
+2B 52.8 50.0 0.433 0.338
+0.272 52.5 53.1 0.452 0.331
+0.248 48.5 19.3 0.230 0.188
+0.071 6.712
+Decomposed-FT
+8B 65.7 66.1 0.596 0.439
+0.395 60.6 64.7 0.556 0.455
+0.329 66.1 61.5 0.612 0.567
+0.313 11.548
+SummAct (OCR)
+7B 67.4 67.6 0.632 0.667
+0.488 42.3 33.1 0.305 0.346
+0.191 41.4 37.3 0.349 0.386
+0.092 2.534
+Locally deployed small models (IntentSum, <300M)
+T5-small
+60M 67.8 68.1 0.631 0.684
+0.495 51.5 42.9 0.398 0.443
+0.262 64.5 57.4 0.583 0.543
+0.231 0.863
+T5-base
+220M 72.6 74.8 0.699 0.716
+0.539 62.0 52.8 0.505 0.493
+0.333 69.7 64.1 0.650 0.589
+0.304 0.988
+FLAN-T5-small
+77M 69.5 71.4 0.667 0.703
+0.514 51.0 41.2 0.388 0.436
+0.255 65.3 59.5 0.597 0.547
+0.241 0.916
+FLAN-T5-base
+247M 74.0 75.4 0.706 0.715
+0.564 62.4 53.9 0.520 0.491
+0.326 69.4 65.9 0.655 0.580
+0.309 1.014
+Table 1: Intent summarization on three benchmarks. P, R and F1 are macro-averaged BiFact scores, with P and R
+in percent. M. denotes METEOR. Time is mean AitZ latency in seconds per trajectory (lower is better). Bold and
+underlining mark the best and second-best reported values in each metric column.
+3
+Experiments
+3.1
+Experimental Setup
+Task and datasets.
+We evaluate whether a
+model can recover the original goal of a recorded
+interaction on three GUI benchmarks, following
+Berkovitch et al. (2025); Cohen et al. (2025). The
+test sets contain 506 trajectories from Android
+in the Zoo (AitZ) (Zhang et al., 2024), 1,543
+from AndroidControl (Li et al., 2024), and 210
+from MemGUI-3K (Liu et al., 2026). We include
+MemGUI-3K speciﬁcally to assess our method’s
+ability to recover intent from long interaction se-
+quences. Its original trajectories are substantially
+longer on average than those of the other two
+benchmarks (Table 8 in the appendix). We ﬁne-
+tune a separate model on each benchmark. Ap-
+pendix A gives the splits and training settings.
+Comparison
+systems.
+We
+compare
+IN-
+TENTSUM with four baselines.
+UI-to-Goal
+(Berkovitch et al., 2025) prompts a cloud model
+with screenshots and actions; our local Qwen3-
+VL-2B baseline uses chain-of-thought prompting;
+our implementation of Decomposed-FT
+(Co-
+hen et al., 2025) uses an 8B vision-language
+model to summarize individual screens before
+inferring the goal; and our OCR adaptation of
+SummAct (Zhang et al., 2025) generates subgoals
+from interface text and trains a 7B model to
+summarize them. Further implementation details
+are provided in Appendix A.3.
+Evaluation.
+We evaluate whether a summary
+covers the requested goal and whether its details
+are supported by the reference.
+BiFact (Caduri
+et al., 2025) measures the former with recall
+over reference facts and the latter with precision
+over predicted facts. We compute F1 per trajec-
+tory and average over trajectories.
+Because the
+LLM-based BiFact evaluator can produce differ-
+ent scores across repeated evaluations, we repeat
+all BiFact evaluations three times and report their
+mean. To provide stable reference measurements
+alongside BiFact, we additionally measure lexi-
+cal overlap with METEOR (Banerjee and Lavie,
+2005) and bidirectional entailment (Bi-NLI) with
+the TRUE NLI model (Honovich et al., 2022), fol-
+lowing Cohen et al. (2025). Appendix A.4 gives
+the scoring procedure.
+3.2
+Main Results
+In Table 1, the 247M-parameter FLAN-T5-base
+achieves the highest BiFact F1 among the main
+comparison systems on AitZ and MemGUI-3K.
+On AitZ, its 0.706 F1 exceeds SummAct by
+0.074 with about one twenty-eighth as many
+summarizer parameters (247M versus 7B). On
+MemGUI-3K, its 0.655 F1 exceeds the 8B
+Decomposed-FT model by 0.043.
+On Android-
+Control, Decomposed-FT reaches 0.556 F1 and
+FLAN-T5-base reaches 0.520. Recall accounts for
+this gap (64.7% versus 53.9%). Section 3.7 exam-
+ines one such omission in a price-comparison task.
+The encoder–decoder comparisons in Table 1
+show that increasing model size within each fam-
+ily improves F1 on all three benchmarks with the
+same OCR representation.
+On AndroidControl,
+for example, F1 rises from 0.388 with FLAN-T5-
+5
+
+
+Method
+AitZ
+AndroidControl
+MemGUI-3K
+Train (h) OCR (s) Model (s) Train (h) OCR (s) Model (s) Train (h) OCR (s) Model (s)
+UI-to-Goal
+–
+–
+17.479
+–
+–
+27.35
+–
+–
+25.798
+Qwen3-VL CoT (2B)
+–
+–
+6.712
+–
+–
+6.438
+–
+–
+11.774
+Decomposed-FT (8B)
+10.5
+–
+11.548
+18.4
+–
+23.38
+0.578
+–
+16.283
+SummAct (OCR, 7B)
+2.322
+0.957
+1.578
+15.808
+1.615
+1.243
+2.746
+9.294
+2.979
+INTENTSUM (T5-small)
+1.004
+0.679
+0.184
+3.331
+0.833
+0.156
+2.667
+4.198
+0.785
+INTENTSUM (T5-base)
+1.547
+0.679
+0.309
+4.470
+0.833
+0.245
+4.073
+4.198
+1.304
+INTENTSUM (FLAN-T5-small)
+0.908
+0.679
+0.238
+2.732
+0.833
+0.190
+2.730
+4.198
+0.890
+INTENTSUM (FLAN-T5-base)
+1.646
+0.679
+0.335
+3.872
+0.833
+0.262
+4.244
+4.198
+1.333
+Table 2: Training time in hours and inference time in seconds per trajectory. The Model column includes input
+preparation and generation. Timing protocol in Appendix A.5.
+BiFact
+Input variant
+Tokens
+P
+R
+F1
+Full method
+1,260 0.624 0.539 0.520
+Snapshot at every step
+1,447 0.602 0.521 0.499
+Omit action descriptions
+1,178 0.590 0.493 0.474
+Retain small OCR text
+1,261 0.621 0.538 0.517
+Table 3: Input ablations on 1,543 AndroidControl test
+trajectories. Each row below the full method changes
+one component. Tokens are averaged over trajectories
+before truncation to 4,096 tokens.
+small to 0.520 with FLAN-T5-base. The smaller
+models are already competitive on AitZ, where T5-
+small (60M) reaches 0.631 F1, within 0.001 of the
+7B SummAct baseline.
+The AitZ results in Table 1 show why lexical
+overlap alone can miss differences in goal cov-
+erage.
+T5-base and FLAN-T5-base are nearly
+tied on METEOR (0.716 and 0.715). FLAN-T5-
+base nevertheless achieves higher Bi-NLI (0.564
+vs. 0.539) and recovers a larger share of the refer-
+ence facts (75.4% vs. 74.8% recall).
+3.3
+Training and Inference Cost
+OCR accounts for most of the local inference time
+for all four encoder–decoders on all three bench-
+marks (Table 2).
+On AitZ, FLAN-T5-base av-
+erages 1.014 seconds per trajectory after initial-
+ization.
+OCR takes 0.679 seconds, and prepar-
+ing the input and generating the summary take
+another 0.335 seconds.
+On AndroidControl the
+corresponding times are 0.833 and 0.262 seconds,
+and on MemGUI-3K they are 4.198 and 1.333
+seconds.
+OCR thus takes about two thirds of
+the total on AitZ and three quarters on Android-
+Control and MemGUI-3K. Fine-tuning FLAN-T5-
+base took 1.65, 3.87, and 4.24 hours on AitZ, An-
+droidControl, and MemGUI-3K, respectively, on
+two GPUs.
+3.4
+Which Parts of the Trajectory Input
+Matter?
+Three input ablations test which information a
+small summarizer needs from the trajectory (Ta-
+ble 3). We train each variant on the same Android-
+Control split. Replacing updates with a full snap-
+shot repeats text already visible on that page. Hid-
+ing the action description preserves the action’s
+role in selecting the update but removes the ex-
+plicit link to what the user did. Retaining small
+text in over-budget inputs adds one token to the av-
+erage prompt and changes F1 from 0.520 to 0.517.
+How often does a tap change the view?
+The
+test trajectories illustrate why both the action and
+the text shared across screens matter when de-
+ciding how much to record. Of 5,074 Android-
+Control taps, 3,008 (59.3%) produce local up-
+dates and 2,066 (40.7%) produce fresh snapshots.
+Conversely, body text still matches the preceding
+screen after 956 of 1,211 scrolls (78.9%). A ﬁxed
+control can account for this match even as the user
+scrolls to new content, which motivates refreshing
+the snapshot after a scroll.
+Length and accuracy.
+Table 3 shows that
+recording only the changes on the same page short-
+ens the input and improves intent F1 on Android-
+Control. Across 1,543 test trajectories, differenc-
+ing reduces the mean prompt length before trunca-
+tion from 1,447 to 1,260 tokens (12.9%) and the
+number of trajectories over the input limit from 20
+to 15. F1 rises from 0.499 with full snapshots to
+0.520 with differencing.
+Trajectories with repeated actions on the same
+page offer the greatest opportunity to reuse previ-
+6
+
+
+Mean input tokens
+Updates Traj. Full screens IntentSum Saved (%)
+0
+224
+1,143
+1,162
+−1.6
+1
+306
+1,084
+1,017
+6.2
+2
+334
+1,316
+1,185
+10.0
+≥3
+679
+1,774
+1,439
+18.9
+Table 4: When does page differencing save tokens?
+We group the 1,543 AndroidControl test trajectories by
+the number of same-page updates. Each row compares
+both encodings on the same trajectories before trunca-
+tion. Savings are relative to full-screen OCR snapshots.
+Screen position in the input
+P
+R
+F1
+No region labels
+0.636 0.535 0.519
+3 × 1 region labels
+0.621 0.533 0.510
+3 × 2 region labels (ours)
+0.624 0.539 0.520
+3 × 3 region labels
+0.606 0.514 0.493
+Normalized (x, y) coordinates 0.605 0.528 0.498
+Table 5: Encoding screen position for FLAN-T5-base
+on AndroidControl. All variants use the full training
+set and the same OCR matching rules.
+ously text (Table 4). We count each same-page
+update, including those that reveal no new text.
+With zero updates, both encodings record identi-
+cal screen text, and INTENTSUM’s instruction add
+about 18 tokens per trajectory. With one update,
+differencing saves 6.2%. With three or more, it
+saves 335 tokens on average (18.9%).
+What actions add.
+The action description gives
+the model evidence about which control or value
+mattered to the user. In Table 3, hiding it short-
+ens the input further, yet recall falls from 0.539
+to 0.493 and F1 from 0.520 to 0.474. The update
+can show several labels at once. Knowing what
+the user selected or entered helps distinguish the
+target from the surrounding text.
+3.5
+Layout, Visual Context, and Training
+Data
+How should the model read position?
+The six-
+region layout gives the highest F1 among the posi-
+tion encodings we tested (Table 5). All variants
+use coordinates internally to match OCR across
+screens. A ﬁner grid (3 × 3) yields 0.493. Re-
+placing region names with normalized coordinates
+gives 0.498 even though the grouping and reading
+order stay the same.
+What
+do
+visual
+summaries
+contribute?
+Adding
+visual
+descriptions
+changes
+average
+AndroidControl F1 by only 0.001.
+A frozen
+Share
+Training trajectories
+P
+R
+F1
+10%
+1,359
+0.533
+0.424
+0.398
+25%
+3,399
+0.579
+0.473
+0.453
+50%
+6,797
+0.595
+0.486
+0.468
+100%
+13,594
+0.624
+0.539
+0.520
+Table 6: Effect of training set size on AndroidControl.
+FLAN-T5-base uses the same six-region input and the
+same 1,543 test trajectories at every training size.
+vision-language
+model
+describes
+neighboring
+screenshots, and the summarizer reads those
+descriptions alongside the action and OCR text.
+Precision rises from 0.624 to 0.628, recall from
+0.539 to 0.547, and F1 from 0.520 to 0.521. The
+gain is smaller than those from recording actions
+and differencing pages (Table 3), although a
+description can supply decisive visual evidence in
+individual cases (Appendix B.2).
+Training data.
+More training examples help the
+model recover additional goal details from the
+same form of screen evidence. With the six-region
+input ﬁxed, increasing the training set from 1,359
+to 13,594 trajectories raises AndroidControl F1
+from 0.398 to 0.520 and recall from 0.424 to 0.539
+(Table 6).
+3.6
+Different Backbones
+The
+same
+text
+representation
+supports
+both
+encoder–decoder and decoder-only models, with
+different backbones leading on different bench-
+marks (Table 7). FLAN-T5-base leads on AitZ
+and AndroidControl, where GPT-2 medium is the
+strongest decoder-only model (0.693 and 0.489
+F1). On MemGUI-3K, Qwen3-0.6B reaches 0.708
+F1, improving both precision (0.748 vs. 0.694) and
+recall (0.702 vs. 0.659) over FLAN-T5-base.
+3.7
+Reading the Goal from Screen Updates
+Which reminder was deleted?
+Pairing a tap
+with the controls it opens helps identify which of
+two reminders the user deleted (Figure 3). The ini-
+tial list contains Fun session and Birthday Party!.
+The user taps Fun session, then Delete and YES.
+The ﬁnal screen reports Reminder deleted and still
+lists the birthday reminder. Full snapshots repeat-
+edly show both names.
+The same-page update
+highlights the selected name when its controls ap-
+pear, and the subsequent actions record the dele-
+tion. The full model names the correct reminder.
+Both the full-snapshot and the action-removal vari-
+ants predict deletion of the birthday reminder.
+7
+
+
+Model
+AitZ
+AndroidControl
+MemGUI-3K
+P.
+R.
+F1
+P.
+R.
+F1
+P.
+R.
+F1
+Qwen3-0.6B
+0.750
+0.689
+0.671
+0.554
+0.485
+0.457
+0.748
+0.702
+0.708
+Qwen3.5-0.8B
+0.672
+0.685
+0.634
+0.543
+0.474
+0.445
+0.708
+0.651
+0.657
+GPT-2 medium
+0.727
+0.747
+0.693
+0.608
+0.503
+0.489
+0.672
+0.632
+0.626
+FLAN-T5-base
+0.740
+0.754
+0.706
+0.624
+0.539
+0.520
+0.694
+0.659
+0.655
+Table 7: Backbone comparison on the same OCR and action text. Bold marks the highest BiFact score in each
+column.
+Figure 3: Selecting a reminder. The list shows two
+names (top). Tapping one opens its controls (bottom),
+where Fun session appears beside the available actions.
+Recovering the purpose of a search.
+A prod-
+uct name can identify the object of a search while
+leaving the user’s purpose unresolved. For the tra-
+jectory excerpted in Figure 2, the full model pre-
+dicts a search for a Grade 1 English willow cricket
+bat. The reference also asks for a price comparison
+across retailers. BiFact credits the product and its
+grade (precision 1.000), but the missing compari-
+son leaves recall at 0.500.
+4
+Related Work
+GUI Agents and UI Automation.
+GUI automa-
+tion benchmarks provide paired instructions and
+actions that can also supervise intent understand-
+ing. Agents typically use the instruction to choose
+the next action (Luo et al., 2025; Chen et al.,
+2025a; Xu et al., 2025). Benchmarks in this tra-
+dition include Mind2Web (Deng et al., 2023), An-
+droid in the Wild (Rawles et al., 2023), Android in
+the Zoo (Zhang et al., 2024), AndroidControl (Li
+et al., 2024), and FingerTip 20K (Yang et al.,
+2025a). For the inverse task, the completed trajec-
+tory becomes the input, and its original instruction
+supplies the goal to infer from the user’s behavior.
+Intent Understanding from GUI Trajectories.
+Prior work on GUI intent understanding studies
+both the evidence needed to infer a goal and
+how to combine that evidence over a session.
+Berkovitch et al. (2025) formulate goal identiﬁca-
+tion as inverse UI automation and ﬁnd a gap be-
+tween multimodal LLMs and human performance.
+Cohen et al. (2025) summarize individual screens
+before predicting a session goal, and SummAct
+groups behavior into subgoals (Zhang et al., 2025).
+PIRA-Bench and GUIDE extend intent inference
+toward proactive assistance (Chai et al., 2026;
+Yang et al., 2026). Our focus is how to express
+the evidence from a recorded interaction so that a
+small text model can infer its goal locally.
+UI Screen Understanding and Efﬁcient Tra-
+jectory Modeling.
+A screen representation for
+intent summarization must connect what a user
+can see with how the view changes after an
+action.
+Screen2Words (Wang et al., 2021),
+Screen2Vec (Li et al., 2021), UIBert (Bai et al.,
+2021), and Pix2Struct (Lee et al., 2023) model the
+text, layout, and visual appearance of interfaces.
+UI-JEPA learns representations of onscreen activ-
+ity (Fu et al., 2025), while FC-MIR selects video
+frames for multimodal reasoning (Yang et al.,
+2025b). INTENTSUM uses an action and the po-
+sitions of matching text on consecutive screens to
+decide which words to retain, giving a sub-300M
+text encoder–decoder a record of what each inter-
+action revealed.
+5
+Conclusion
+Action-guided page differencing makes the visi-
+ble effects of GUI interactions available to a fully
+ofﬂine encoder–decoder.
+Recording newly vis-
+ible text on the same page and refreshing the
+snapshot after scrolling or navigation shortens An-
+8
+
+
+droidControl prompts by 12.9% and raises F1
+from 0.499 to 0.520. With this representation, a
+247M-parameter model achieves the highest F1
+among our main comparison systems on AitZ and
+MemGUI-3K.
+9
+
+
+Limitations
+A text trajectory can miss the user’s goal when the
+decisive evidence is visual or the same text sup-
+ports several goals. Filling a smiley with yellow
+leaves the OCR text unchanged (Appendix B.2).
+Even a correctly recognized product name may
+identify what the user viewed without revealing
+the intended price comparison (Section 3.7).
+The evaluation covers within-benchmark train-
+ing and testing on English-language goals. Cross-
+language transfer and generalization to unseen ap-
+plications remain open.
+Ethical Considerations
+Our experiments reuse existing trajectories and
+reference goals from AitZ (Zhang et al., 2024),
+AndroidControl (Li et al., 2024), and MemGUI-
+3K (Liu et al., 2026). Use and redistribution of
+these datasets and pretrained models remain sub-
+ject to their original licenses and access conditions.
+GUI screenshots, typed text, and inferred goals
+can reveal sensitive personal information. The pro-
+posed OCR and summarization pipeline supports
+fully local inference, reducing the need to transmit
+interaction histories. Our cloud baseline and Bi-
+Fact evaluation use external APIs: the former pro-
+cesses benchmark screenshots and actions, while
+the latter processes reference and predicted intents
+and their decomposed facts.
+References
+Chongyang Bai, Xiaoxue Zang, Ying Xu, Srinivas
+Sunkara, Abhinav Rastogi, Jindong Chen, et al.
+2021.
+Uibert: Learning generic multimodal rep-
+resentations for ui understanding.
+arXiv preprint
+arXiv:2107.13731.
+Satanjeev Banerjee and Alon Lavie. 2005. METEOR:
+An automatic metric for MT evaluation with im-
+proved correlation with human judgments. In Pro-
+ceedings of the ACL Workshop on Intrinsic and Ex-
+trinsic Evaluation Measures for Machine Transla-
+tion and/or Summarization, pages 65–72.
+Omri Berkovitch, Sapir Caduri, Noam Kahlon, Anatoly
+Efros, Avi Caciularu, and Ido Dagan. 2025. Identi-
+fying user goals from ui trajectories. In Companion
+Proceedings of the ACM on Web Conference 2025,
+pages 2381–2390.
+Sapir Caduri, Anatoly Efros, Noam Kahlon, Danielle
+Cohen, Yoni Halpern, and Ido Dagan. 2025. Bi-fact:
+A bidirectional factorization-based evaluation of in-
+tent extraction from ui trajectories. arXiv preprint
+arXiv:2502.13149.
+Yuxiang Chai, Shunye Tang, Han Xiao, Rui Liu,
+and Hongsheng Li. 2026.
+Pira-bench: A transi-
+tion from reactive gui agents to gui-based proac-
+tive intent recommendation agents. arXiv preprint
+arXiv:2603.08013.
+Liangyu Chen, Hanzhang Zhou, Chenglin Cai, Jianan
+Zhang, Panrong Tong, Quyu Kong, Xu Zhang,
+Chen Liu, Yuqi Liu, Wenxuan Wang, et al. 2025a.
+Ui-ins:
+Enhancing gui grounding with multi-
+perspective instruction-as-reasoning. arXiv preprint
+arXiv:2510.20286.
+Wentong Chen, Junbo Cui, Jinyi Hu, Yujia Qin, Junjie
+Fang, Yue Zhao, Chongyi Wang, Jun Liu, Guirong
+Chen, Yupeng Huo, et al. 2025b. Guicourse: From
+general vision language model to versatile gui agent.
+In Proceedings of the 63rd Annual Meeting of the
+Association for Computational Linguistics (Volume
+1: Long Papers), pages 21936–21959.
+Danielle Cohen, Yoni Halpern, Noam Kahlon, Joel
+Oren, Omri Berkovitch, Sapir Caduri, Ido Dagan,
+and Anatoly Efros. 2025. Small models, big results:
+Achieving superior intent extraction through decom-
+position. In Proceedings of the 2025 Conference on
+Empirical Methods in Natural Language Processing,
+pages 18780–18799.
+Cheng Cui, Yubo Zhang, Ting Sun, Xueqing Wang,
+Hongen Liu, Manhui Lin, Yue Zhang, Tingquan
+Gao, Changda Zhou, Jiaxuan Liu, et al. 2026. Pp-
+ocrv5:
+A specialized 5m-parameter model rival-
+ing billion-parameter vision-language models on ocr
+tasks. arXiv preprint arXiv:2603.24373.
+Xiang Deng, Yu Gu, Boyuan Zheng, Shijie Chen, Sam
+Stevens, Boshi Wang, Huan Sun, and Yu Su. 2023.
+Mind2web: Towards a generalist agent for the web.
+Advances in Neural Information Processing Systems,
+36:28091–28114.
+Yicheng Fu, Raviteja Anantha, Prabal Vashisht, Jian-
+peng Cheng, and Etai Littwin. 2025. Ui-jepa: To-
+wards active perception of user intent through on-
+screen user activity. In Proceedings of the 33rd ACM
+Conference on User Modeling, Adaptation and Per-
+sonalization, pages 224–233.
+Wenyi Hong, Weihan Wang, Qingsong Lv, Jiazheng
+Xu, Wenmeng Yu, Junhui Ji, Yan Wang, Zihan
+Wang, Yuxiao Dong, Ming Ding, et al. 2024. Co-
+gagent: A visual language model for gui agents. In
+Proceedings of the IEEE/CVF conference on com-
+puter vision and pattern recognition, pages 14281–
+14290.
+Or Honovich, Roee Aharoni, Jonathan Herzig, Ha-
+gai Taitelbaum, Doron Kukliansy, Vered Cohen,
+Thomas Scialom, Idan Szpektor, Avinatan Hassidim,
+and Yossi Matias. 2022. TRUE: Re-evaluating fac-
+tual consistency evaluation. In Proceedings of the
+2022 Conference of the North American Chapter of
+the Association for Computational Linguistics: Hu-
+man Language Technologies, pages 3905–3920.
+10
+
+
+Kenton Lee, Mandar Joshi, Iulia Raluca Turc, Hexi-
+ang Hu, Fangyu Liu, Julian Martin Eisenschlos, Ur-
+vashi Khandelwal, Peter Shaw, Ming-Wei Chang,
+and Kristina Toutanova. 2023. Pix2struct: Screen-
+shot parsing as pretraining for visual language under-
+standing. In International Conference on Machine
+Learning, pages 18893–18912. PMLR.
+Toby Jia-Jun Li, Lindsay Popowski, Tom Mitchell, and
+Brad A Myers. 2021. Screen2vec: Semantic embed-
+ding of gui screens and gui components. In Proceed-
+ings of the 2021 CHI Conference on Human Factors
+in Computing Systems, pages 1–15.
+Wei Li, William Bishop, Alice Li, Chris Rawles, Fo-
+lawiyo Campbell-Ajala, Divya Tyamagundlu, and
+Oriana Riva. 2024. On the effects of data scale on
+ui control agents. Advances in Neural Information
+Processing Systems, 37:92130–92154.
+Guangyi Liu, Gao Wu, Congxiao Liu, Pengxiang
+Zhao, Liang Liu, Mading Li, Qi Zhang, Mengyan
+Wang, Liang Guo, and Yong Liu. 2026. MemGUI-
+Agent:
+An end-to-end long-horizon mobile GUI
+agent with proactive context management.
+arXiv
+preprint arXiv:2606.19926.
+Dezhao Luo, Bohan Tang, Kang Li, Georgios Pa-
+poudakis, Jifei Song, Shaogang Gong, Jianye Hao,
+Jun Wang, and Kun Shao. 2025. Vimo: A genera-
+tive visual gui world model for app agents. arXiv
+preprint arXiv:2504.13936.
+Christopher Rawles, Alice Li, Daniel Rodriguez, Ori-
+ana Riva, and Timothy Lillicrap. 2023.
+An-
+droidinthewild: A large-scale dataset for android de-
+vice control. Advances in Neural Information Pro-
+cessing Systems, 36:59708–59728.
+Bryan Wang, Gang Li, Xin Zhou, Zhourong Chen, Tovi
+Grossman, and Yang Li. 2021. Screen2words: Au-
+tomatic mobile ui summarization with multimodal
+learning. In The 34th Annual ACM Symposium on
+User Interface Software and Technology, pages 498–
+510.
+Haiyang Xu, Xi Zhang, Haowei Liu, Junyang Wang,
+Zhaozai Zhu, Shengjie Zhou, Xuhao Hu, Feiyu Gao,
+Junjie Cao, Zihua Wang, et al. 2026. Mobile-agent-
+v3.5: Multi-platform fundamental gui agents. arXiv
+preprint arXiv:2602.16855.
+Yifan Xu, Xiao Liu, Xinghan Liu, Jiaqi Fu, Hanchen
+Zhang, Bohao Jing, Shudan Zhang, Yuting Wang,
+Wenyi Zhao, and Yuxiao Dong. 2025. Mobilerl: On-
+line agentic reinforcement learning for mobile gui
+agents. arXiv preprint arXiv:2509.18119.
+Qinglong Yang, Haoming Li, Haotian Zhao, Xiaokai
+Yan, Jingtao Ding, Fengli Xu, and Yong Li. 2025a.
+Fingertip 20k:
+A benchmark for proactive and
+personalized mobile llm agents.
+arXiv preprint
+arXiv:2507.21071.
+Saelyne
+Yang,
+Jaesang
+Yu,
+Yi-Hao
+Peng,
+Kevin Qinghong Lin, Jae Won Cho, Yale Song,
+and Juho Kim. 2026.
+Guide: A benchmark for
+understanding and assisting users in open-ended gui
+tasks. arXiv preprint arXiv:2603.25864.
+Zhe Yang, Xiaoshuang Sheng, Zhengnan Zhang, Ji-
+dong Wu, Zexing Wang, Xin He, Shenghua Xu, and
+Guanjing Xiong. 2025b. Fc-mir: A mobile screen
+awareness framework for intent-aware recommenda-
+tion based on frame-compressed multimodal trajec-
+tory reasoning. arXiv preprint arXiv:2512.19107.
+Guanhua Zhang, Mohamed Adel Naguib Ahmed,
+Zhiming Hu, and Andreas Bulling. 2025. Summact:
+Uncovering user intentions through interactive be-
+haviour summarisation. In Proceedings of the 2025
+CHI Conference on Human Factors in Computing
+Systems, pages 1–17.
+Jiwen Zhang, Jihao Wu, Teng Yihua, Minghui Liao,
+Nuo Xu, Xiao Xiao, Zhongyu Wei, and Duyu Tang.
+2024. Android in the zoo: Chain-of-action-thought
+for gui agents. In Findings of the Association for
+Computational Linguistics: EMNLP 2024, pages
+12016–12031.
+11
+
+
+A
+Experimental Details
+A.1
+Data and Reference Intents
+Each benchmark supplies the reference goal for
+its trajectories. The train/development/test splits
+are 1,799/199/506 for AitZ, 13,594/137/1,543 for
+AndroidControl, and 1,769/197/210 for MemGUI-
+3K. For AitZ, we hold out 199 of the 1,998 train-
+ing trajectories with seed 42 and use the original
+task instruction as the reference. For AndroidCon-
+trol, we use the supplied validation and test splits
+and remove the app-name preﬁx from the cleaned
+intent when present. For MemGUI-3K, we retain
+trajectories with an explicit terminal success and a
+positive task evaluation, use the full task descrip-
+tion as the reference, and draw 197 development
+trajectories from the ﬁltered training pool. We re-
+move memory-management actions and retain the
+released interaction screens, including the termi-
+nal screen.
+Table 8 summarizes the split sizes and original
+trajectory lengths. We use the released episode-
+length metadata for AitZ and AndroidControl and
+the recorded step count before memory-action re-
+moval for MemGUI-3K. AitZ’s original lengths
+can include steps absent from its released anno-
+tations; AndroidControl’s additional ﬁnal screen-
+shot is not counted as an action step.
+We use the order of screenshots and actions to
+determine when an outcome is observable. AitZ
+captures the screen before each action, so we link
+an action to the following screen only when the
+original step indices are consecutive. We interpret
+a dual-point gesture as a tap if the normalized Eu-
+clidean distance between touch and lift is below
+0.05 and as a scroll otherwise. AndroidControl
+also supplies a ﬁnal screenshot, which makes the
+last action’s outcome observable.
+A.2
+OCR, Action Targets, and Input Length
+Normalized text boxes let us apply the same dis-
+tance thresholds across screen sizes when match-
+ing text and identifying action targets. We run the
+English PP-OCRv5 recognizer (Cui et al., 2026)
+with a detection resize limit of 960 pixels on the
+longer side, a box threshold of 0.3 and a recog-
+nition conﬁdence threshold of 0.8.
+We enclose
+each detected text polygon in an axis-aligned box
+and divide its coordinates by screenshot width and
+height.
+Equal strings on adjacent screens can
+match if their boxes have intersection over union
+of at least 0.5 or if their centers differ by at most
+0.02 on each axis. A match counts as evidence of
+page continuity when both boxes extend below the
+top 5.5% of their screens. If an action point falls
+outside every text box, up to two boxes within a
+distance of 0.06 from the point to the box bound-
+ary can supply target text.
+When a trajectory exceeds the input budget, we
+ﬁrst use OCR line height to remove small text. A
+line is eligible if its height falls below 70% of the
+median reference line height on its screen. Pro-
+tected lines include action targets, page headings
+and short same-page updates. We insert any text
+string supplied by a native typing action after this
+ﬁltering step. The ﬁnal tokenization preserves the
+instruction preﬁx and the most recent trajectory
+content within 4,096 source tokens.
+A.3
+Training and Comparison Systems
+We ﬁne-tune the T5 and FLAN-T5 models on
+two NVIDIA RTX A6000 GPUs using a shared
+optimization and checkpoint-selection procedure.
+We use AdamW with an initial learning rate of
+5 × 10−5, weight decay of 0.01, an effective batch
+size of eight trajectories, BF16 training and seed
+42. We validate every 100 optimizer updates and
+at epoch boundaries. Five consecutive validation
+checks without improvement halve the learning
+rate. Training stops after 10 such checks or 30
+epochs. We select the checkpoint with the low-
+est mean loss over reference tokens and use four-
+beam decoding with a target length limit of 500
+tokens.
+Baseline implementations.
+The two Google
+baselines, UI-to-Goal (Berkovitch et al., 2025) and
+Decomposed-FT (Cohen et al., 2025), had no pub-
+licly released implementation code available for
+our experiments. We therefore implemented them
+ourselves, following the methods and prompts de-
+scribed in the original papers as closely as possi-
+ble, with the model choices speciﬁed below.
+For UI-to-Goal (Berkovitch et al., 2025), we use
+gpt-6-sol on all three benchmarks.
+The lo-
+cal CoT baseline prompts Qwen3-VL-2B-Instruct
+with the screens and actions and evaluates its ﬁ-
+nal intent. Our implementation of Decomposed-
+FT (Cohen et al., 2025) uses Qwen3-VL-8B-
+Instruct to summarize screen interactions and
+ﬁne-tunes the session-level generation stage with
+LoRA. For SummAct (Zhang et al., 2025), we re-
+place the accessibility-tree-derived interface text
+with OCR text extracted from screenshots, while
+12
+
+
+Number of trajectories
+Original trajectory length (steps)
+Dataset
+Train
+Dev.
+Test
+Mean
+Median
+Min.
+Max.
+AitZ
+1,799
+199
+506
+8.18
+7
+1
+30
+AndroidControl
+13,594
+137
+1,543
+5.49
+5
+1
+91
+MemGUI-3K
+1,769
+197
+210
+30.43
+26
+3
+141
+Table 8: Dataset statistics for the trajectories used in our experiments. Length statistics pool the training, develop-
+ment, and test splits and count original trajectory steps before preprocessing.
+T5-small
+T5-base
+FLAN-T5-small
+FLAN-T5-base
+Task category
+Traj.
+P
+R
+F1
+P
+R
+F1
+P
+R
+F1
+P
+R
+F1
+General
+156
+86.1
+86.3
+0.849
+90.1
+90.0
+0.888
+85.6
+87.6
+0.852
+91.0
+91.7
+0.900
+Web shopping
+140
+63.6
+75.8
+0.640
+67.1
+82.0
+0.705
+62.6
+80.6
+0.668
+70.0
+86.1
+0.736
+Install
+134
+61.9
+57.0
+0.538
+72.6
+68.1
+0.653
+69.5
+61.9
+0.608
+72.0
+65.0
+0.632
+Google apps
+76
+48.7
+36.3
+0.330
+46.9
+42.1
+0.383
+49.1
+38.3
+0.388
+50.2
+40.4
+0.383
+Overall
+506
+67.8
+68.1
+0.631
+72.6
+74.8
+0.699
+69.5
+71.4
+0.667
+74.0
+75.4
+0.706
+Table 9: Macro-averaged BiFact precision, recall, and F1 for four IntentSum backbones on the AitZ test set. P and
+R are in percent, matching Table 1. The overall row averages the 506 trajectories and reproduces the corresponding
+main-table results.
+retaining the two-stage subgoal-to-intent pipeline.
+This OCR adaptation uses Mistral-7B to generate
+intermediate subgoals followed by the overall in-
+tention.
+A.4
+Scoring
+BiFact.
+BiFact scores both the support for the
+claims in a prediction and its coverage of the ref-
+erence goal (Caduri et al., 2025), following the
+fact-level comparison described in Section 5.3 of
+Cohen et al. (2025). We use GPT-4o-2024-11-20
+at temperature zero to decompose each reference
+into atomic facts. In a second call, the judge de-
+composes the prediction, checks each predicted
+fact against the original reference for precision,
+and checks each reference fact against the origi-
+nal prediction for recall. The judge receives the
+two intent strings and the reference facts, with-
+out screenshots or action histories. It considers
+synonyms, paraphrases, implicit information, and
+prerequisites under the rules in the prompts below.
+Each fact receives a binary label, C (correct or cov-
+ered) or M (missing or unsupported), together with
+a reason.
+For trajectory i, let mi and ki be the numbers
+of reference and predicted facts, and let cR
+i and cP
+i
+count the facts labeled C in the respective direc-
+tions. We compute
+Pi = cP
+i
+ki
+,
+Ri = cR
+i
+mi
+,
+Fi = 2PiRi
+Pi + Ri
+.
+An empty predicted-fact list receives zero preci-
+sion. F1 is zero when both precision and recall are
+zero. For each evaluation, we compute the macro-
+average of each metric over N trajectories:
+(P, R, F1) = 1
+N
+N
+∑
+i=1
+(Pi, Ri, Fi).
+Thus,
+F1
+averages
+trajectory-level
+harmonic
+means rather than taking the harmonic mean of
+the aggregate precision and recall. To reduce varia-
+tion from the LLM judge, we perform three BiFact
+evaluations on the same predictions and references
+and report the arithmetic mean of the three macro-
+averaged scores for each metric.
+The full result comes from the ﬁnal 3 × 2 run.
+The variant evaluations reuse reference decom-
+positions and judgments of identical prediction–
+reference pairs within each benchmark. Each tra-
+jectory contributes once to the macro-average. We
+request JSON output in the second call with a
+maximum of 8,192 completion tokens, validate
+the labels and reference-fact coverage, and retry
+invalid responses without converting failures into
+zero scores.
+BiFact prompts.
+The following are the prompt
+templates used in our evaluation. We substitute the
+reference and prediction for {gold_intent}
+and {predicted_intent}, and serialize the
+cached reference facts as a
+JSON list for
+{expert_facts_list}.
+Both calls use the
+same system message:
+13
+
+
+You are a precise and analytical
+evaluator.
+Follow the
+instructions strictly.
+Call 1: Reference decomposition.
+Your task is to break down the
+given sentence into a list of
+facts.
+Each fact should be a single
+atomic piece of information.
+Line break between facts, no
+need to finish with a period.
+Example:
+Sentence:
+I went to the concert
+with my husband and 2 kids.
+Facts:
+I went to the concert
+with my husband
+with 2 kids
+Example 2:
+Sentence:
+Purchase a one-way
+ticket from NYC to LAX on Delta
+Airlines.
+Facts:
+Purchase a ticket
+ticket is one-way
+departs from NYC
+arrives at LAX
+airline is Delta Airlines
+Sentence:
+{gold_intent}
+Facts:
+Call 2: Prediction decomposition and bidirec-
+tional assessment.
+You’re given an expert
+annotation, a predicted
+sentence, and a list of expert
+atomic facts derived from the
+expert annotation.
+Your task
+involves three stages:
+Stage 1:
+Factoring the
+Predicted Sentence
+Break down the predicted
+sentence into a list of
+predicted atomic facts,
+following these guidelines:
+- Each fact should be a single
+piece of information expressed
+as a standalone sentence.
+- Each fact should contain only
+one key concept, such as an
+action, an object, or a
+property.
+- Break down complex facts into
+their simplest components.
+- Ensure that each fact is as
+granular as possible and cannot
+be broken down further.
+- Do not use conjunctions like
+"and" or connecting phrases like
+"it has".
+- Use line breaks between facts.
+- No need to finish with a
+period.
+Stage 2:
+Expert Fact Coverage
+For each expert fact, determine
+if it is present in the
+predicted sentence, considering
+synonyms, paraphrases,
+alternative expressions, user
+intent, and implicit information.
+If a predicted fact includes a
+prerequisite to an expert fact,
+consider the expert fact covered.
+Avoid making assumptions about
+specific items being included in
+general categories or sets
+unless explicitly stated.
+Stage 3:
+Predicted Fact
+Accuracy
+For each predicted fact,
+determine if it aligns with the
+expert annotation, considering
+synonyms, paraphrases,
+alternative expressions, user
+intent, and implicit information.
+If a predicted fact includes a
+prerequisite to an expert fact,
+consider the predicted fact as
+correct (C). Avoid making
+assumptions about specific items
+being included in general
+categories or sets unless
+explicitly stated.
+JSON Output Structure:
+{
+"expert_fact_coverage":
+[
+{
+"fact":
+"expert fact 1",
+"reasoning":
+"reasoning
+for why this fact is covered or
+not...",
+"label":
+"C"
+}
+],
+"predicted_fact_accuracy":
+[
+{
+"fact":
+"predicted fact
+1",
+"reasoning":
+"reasoning
+for why this fact is correct or
+missing...",
+"label":
+"M"
+}
+14
+
+
+]
+}
+Where the "label" can be:
+- C (Correct):
+The fact is
+correctly covered/present in the
+predicted sentence/expert
+annotation.
+- M (Missing):
+The fact is not
+covered/present in the predicted
+sentence/expert annotation, or
+it includes details not present
+in the predicted sentence/expert
+annotation.
+Important:
+When generating the JSON output,
+ensure that all double quotes
+within string values are
+properly escaped using a
+backslash (\).
+Output ONLY
+valid JSON.
+Expert Annotation:
+{gold_intent}
+Predicted Sentence:
+{predicted_intent}
+Expert Facts:
+{expert_facts_list}
+METEOR and Bi-NLI.
+We include METEOR
+and Bi-NLI primarily to provide stable refer-
+ence scores alongside the variable LLM-based
+BiFact judgments:
+both use ﬁxed scoring pro-
+cedures without sampled judge responses.
+ME-
+TEOR measures lexical agreement, while Bi-NLI
+tests whether the prediction and reference entail
+each other. We compute METEOR (Banerjee and
+Lavie, 2005) on the original strings using Hug-
+ging Face Evaluate 0.4.1 and NLTK 3.8.1, with
+α = 0.9, β = 3 and γ = 0.5. For Bi-NLI, we
+follow Cohen et al. (2025) and score both premise–
+hypothesis orderings with the T5-XXL TRUE NLI
+checkpoint (Honovich et al., 2022). We take the
+full-vocabulary probability of the entailment token
+1 at the ﬁrst decoder step. We average the two di-
+rections for each trajectory and then average over
+trajectories. We use FP32 without input trunca-
+tion.
+A.5
+Timing Protocol
+Table 2 reports elapsed training hours from com-
+plete runs. The twelve timed INTENTSUM runs
+include initialization, validation and checkpoint-
+ing, and used two GPUs and early stopping. Prior
+OCR extraction was performed separately, as was
+SummAct’s training-subgoal preparation.
+For
+Decomposed-FT on MemGUI-3K, the training en-
+try is the recorded Trainer runtime of 2,082.220
+seconds (0.578 hours), excluding model initializa-
+tion and the preceding interaction-summary gener-
+ation.
+Our inference timings separate the cost of read-
+ing screen text from the cost of producing an intent
+for one trajectory. We draw 50 test trajectories
+each from AitZ, AndroidControl, and MemGUI-
+3K with seed 42.
+INTENTSUM, CoT and Sum-
+mAct process the same trajectories individually
+after three untimed warm-up examples per stage.
+We exclude model loading.
+The OCR column
+measures text extraction.
+The model column
+includes all subsequent input preparation, tok-
+enization and generation, including output-length
+retries for CoT and both SummAct generation
+stages.
+A.6
+Ablation Designs
+To measure the effect of training set size, we
+use nested AndroidControl subsets and evaluate
+each on the same development and test sets. The
+seeded sampling order balances application fre-
+quency and, within sufﬁciently frequent apps, tra-
+jectory length and the presence of text entry.
+The layout and action ablations vary the infor-
+mation the summarizer can read. The unlabeled
+layout keeps coordinates for OCR matching and
+orders text globally. The numerical-position vari-
+ant preserves the 3 × 2 grouping and text order
+and expresses positions as normalized coordinates
+rounded to three decimals. Removing explicit ac-
+tions deletes their type, target, region and entered
+text from the model input while retaining the ac-
+tions used to compute page updates.
+We measure the length of each constructed
+prompt before truncation so the input cap does not
+hide differences between encodings. The FLAN-
+T5 token count includes the instruction, actions
+and special tokens and excludes padding.
+For the decoder-only comparison, we use each
+model’s native tokenizer and the same text repre-
+sentation, with limits of 4,096 source and 500 tar-
+get tokens. Qwen3.5 uses its language component.
+For GPT-2 medium we extend the learned posi-
+tional embeddings and causal mask to 4,608 posi-
+tions. In the visual supplementation experiment,
+frozen Qwen3.5-0.8B produces text descriptions
+from neighboring screenshots and raw actions. We
+append them to the OCR and action text when
+training and evaluating a separate FLAN-T5-base
+model.
+15
+
+
+A.7
+Task Type and Trajectory Length on
+AitZ
+Across the 506 AitZ test trajectories, all four back-
+bones achieve their highest F1 on general tasks
+and their second highest on web shopping (Ta-
+ble 9). General tasks include queries about the
+weather and local businesses. Shopping trajecto-
+ries are the longest (median 13 actions) and have
+the most detailed references (median four BiFact
+facts, versus two in each other category).
+On
+shopping tasks, FLAN-T5-base recovers many re-
+quested details (0.861 recall) and also includes de-
+tails beyond the reference (0.700 precision). The
+speaker search in Appendix B illustrates both ten-
+dencies.
+Short trajectories can still be difﬁcult to sum-
+marize. Google apps has the shortest trajectories
+(median seven actions) and the lowest F1 for ev-
+ery backbone. Its tasks include changing browser
+settings, managing notiﬁcations, and checking cal-
+endar events. General tasks and app installation
+both have a median of eight actions, yet FLAN-
+T5-base scores 0.900 F1 on the former and 0.632
+on the latter.
+B
+Qualitative Examples
+B.1
+Distinguishing Navigation from the
+Requested Outcome
+The Amazon speaker search illustrates why a
+typed query provides stronger evidence of the de-
+sired product than an adjacent suggestion.
+The
+user is asked to empty an Amazon cart and add
+a JBL Charge 4. The typing action speciﬁes the
+model number, while the ensuing same-page up-
+date also lists the JBL Charge 5. Figure 4 shows
+the search and cart, and Figures 7–8 show the full
+trajectory. The relevant input excerpt places the
+action directly above the suggestions.
+8.
+After TYPE "jbl charge 4",
+these are added:
+TOP LEFT:
+"amazon"
+"jbl charge 4"
+"jbl charge 5"
+...
+FLAN-T5-base recovers the cart addition but
+merges two product names and misses the request
+to empty the cart. A tap on Add to Cart opens a
+cart page with a subtotal and one item. The model
+predicts View the shopping cart on amazon.com.
+Search for jbl charge 4,5 on amazon.com, select
+the ﬁrst entry, and add it to the cart. BiFact cred-
+its one of four predicted facts and three of four
+reference facts (F1 0.375).
+Figure 4: Amazon search suggestions for the typed
+query jbl charge 4 include both Charge 5 and Charge 4
+(top). The cart shows one JBL Charge 4 speaker (bot-
+tom).
+16
+
+
+B.2
+A Color Change Invisible to OCR
+In this drawing task, a change in color carries the
+goal even though the visible text stays the same.
+The reference is Add yellow color to the smiley.
+The user selects a color and taps inside the out-
+line. Figure 5 shows the ﬁll changing from white
+to yellow, with the eyes, mouth, and surrounding
+interface in place. Figure 9 shows all nine screens.
+Before the tap
+After the tap
+Figure 5: A ﬁll operation in AndroidControl. The can-
+vas changes color while the advertisement below it re-
+mains visible in both screenshots.
+With only actions and OCR, the model at-
+tributes words from a banner advertisement to the
+drawing. The ﬁnal step reads After TAP on MID-
+DLE RIGHT, no new text. Earlier entries contain
+the brush size and Domino’s Pizza, but neither the
+smiley nor the chosen color appears in the text
+history. FLAN-T5-base predicts Create a circle
+with the name Domino’s Pizza and add it to the
+circle. The action locates the edit on the canvas.
+Descriptions of the neighboring screenshots sup-
+ply the missing visual evidence (Section 3.5), and
+the visual-summary variant predicts Add the color
+yellow to the smiley.
+B.3
+How Much of a Product Name Belongs
+in the Goal?
+Scrolling from a bed listing to the prices of similar
+products provides evidence of a comparison goal
+(Figure 6). The reference is Compare the prices
+of Divine Arts Sheesham wood king-size bed. Af-
+ter browsing the search results, the user opens the
+Divine Arts listing and scrolls to Similar Products.
+The resulting snapshots preserve the original list-
+ing and the alternatives alongside their prices (Fig-
+ure 10).
+Figure 6:
+The bed is listed at Rs. 28,589 (top).
+Scrolling to Similar Products reveals alternatives at
+Rs. 37,999 and Rs. 13,499 (bottom).
+FLAN-T5-base identiﬁes the comparison and
+includes product speciﬁcations beyond those in
+the reference. It predicts Compare the prices of
+Divine Arts Sheesham wood king-size double bed
+with storage box for living room solid wood king-
+box bed. The storage box and living-room descrip-
+tion help identify the listing, but the user asks to
+compare prices. The cricket-bat case illustrates a
+different error with a similar goal. There the model
+identiﬁes the product and omits the comparison
+(Section 3.7).
+17
+
+
+B.4
+Full Trajectories and OCR Updates
+Each numbered screen is shown as a pair: the original screenshot on the left and its OCR overlay on
+the right. Both images depict the same time step. Read the numbered pairs from left to right, then top
+to bottom. The action above each pair led to that screen. Solid green boxes mark text written into the
+update, and dashed gray boxes mark text matched to the previous screen. Counts give the number of
+boxes written and the total after OCR cleaning.
+Screen 0 Initial observation
+Initial snapshot (2/2)
+Screen 1 After a tap
+Same-page update (4/6)
+Screen 2 After a tap
+Snapshot (15/15)
+Screen 3 After a tap
+Same-page update (19/20)
+Screen 4 After a tap
+Snapshot (10/10)
+Screen 5 After typing "amazon"
+Snapshot (10/10)
+Screen 6 After pressing Enter
+Snapshot (23/23)
+Screen 7 After a tap
+Same-page update (11/28)
+Screen 8 After typing "jbl charge 4"
+Same-page update (20/26)
+Figure 7: AitZ speaker shopping, screens 0–8 (nine original/OCR pairs). Screens 0–1 show the Android home
+screen and Chrome shortcut menu; screens 2–3 show the previously open Target page. Screens 4–5 show the
+browser address bar and entry of amazon, followed by the Amazon page in screens 6–7. Screen 8 shows the typed
+query jbl charge 4 and suggestions including both JBL Charge 4 and Charge 5.
+18
+
+
+Screen 9 After pressing Enter
+Same-page update (20/23)
+Screen 10 After scrolling
+Snapshot (29/29)
+Screen 11 No action record
+Detector only (14 boxes)
+Screen 12 No action record
+Detector only (20 boxes)
+Screen 13 After the recording gap
+Snapshot (13/13)
+Screen 14 After scrolling
+Snapshot (20/20)
+Screen 15 After scrolling
+Snapshot (29/29)
+Screen 16 After tapping Add to Cart
+Snapshot (19/19)
+Figure 8: AitZ speaker shopping, screens 9–16 (eight original/OCR pairs). Screens 9–10 show Amazon search
+results; screens 11–15 show the JBL Charge 4 product page. Screen 16 shows the cart containing one speaker after
+the tap on Add to Cart in screen 15. Screens 11–12 have screenshots but no aligned action records; their dotted
+outlines show OCR detections with recognition conﬁdence of at least 0.8. The model input resumes at screen 13
+with a fresh snapshot.
+19
+
+
+Screen 0 Initial observation
+Initial snapshot (3/3)
+Screen 1 After a tap
+Snapshot (8/8)
+Screen 2 After a tap
+Same-page update (0/8)
+Screen 3 After a tap
+Same-page update (2/7)
+Screen 4 After a tap
+Same-page update (4/9)
+Screen 5 After a tap
+Same-page update (0/8)
+Screen 6 After scrolling left
+Snapshot (8/8)
+Screen 7 After a tap
+Same-page update (2/7)
+Screen 8 After a tap
+Same-page update (0/7)
+Figure 9: AndroidControl smiley ﬁll, screens 0–8. The user opens the drawing controls, selects yellow, and taps
+inside the smiley. The ﬁnal ﬁll changes the canvas while all seven OCR boxes match the preceding screen.
+20
+
+
+Screen 0 Initial observation
+Initial snapshot (30/30)
+Screen 1 After scrolling down
+Snapshot (27/27)
+Screen 2 After a tap
+Same-page update (8/9)
+Screen 3 After scrolling down
+Snapshot (20/20)
+Screen 4 After scrolling down
+Snapshot (29/29)
+Screen 5 After scrolling down
+Snapshot (27/27)
+Screen 6 After scrolling down
+Snapshot (55/55)
+Screen 7 After scrolling right
+Snapshot (52/52)
+Screen 8 After scrolling right
+Snapshot (55/55)
+Figure 10: AndroidControl bed comparison, screens 0–8. The user opens the Divine Arts bed listing and scrolls
+through its price, offers, and product details. Horizontal scrolling in Similar Products reveals other beds and their
+prices.
+21
