@@ -1,0 +1,867 @@
+Arc-Length Neural Swipe and Tap Decoding
+Across Alphabetic and Brahmic Keyboards
+Mike Sun
+Acti Team
+https://openacti.com
+Abstract
+Neural swipe decoders trained on time-resampled touch streams
+perform well when touch callbacks arrive evenly, yet mobile
+event delivery can stall during host-app UI work, bunching
+samples together.
+Scaling a single keyboard binary across
+dozens of scripts also strains compact 1-byte tries once Indic
+abugidas exceed 64 non-ASCII symbols. We describe a zero-
+copy mmap C++ keyboard engine supporting tap and swipe input
+across 91 alphabetic and abugida languages (96 language packs,
+180 layouts) within 320 KiB of dirty heap. Building on FUTO
+Swipe’s 2D cosine-basis CTC spatial head, we discard touch
+timestamps and parameterize trajectories by equispaced arc-
+length differential geometry in a 1.49 MiB FP16 convolutional
+encoder. In matched-capacity comparisons, temporal resampling
+retains a 1.25 percentage-point advantage on low-jitter traces
+with language context, but an injected 80 ms UI stall lowers its
+Top-1 accuracy by 1.73 percentage points (3.23 percentage points
+context-free), whereas arc-length features remain unchanged and
+reach 93.03% Top-1 across 46, 204 public English test swipes.
+Separately, reclaiming 90 UTF-8-disjoint byte codes under a
+96-symbol per-pack ceiling preserves 1-byte trie transitions
+across all packs. On retargeted swipe trajectories for a 48-key
+Hindi Devanagari layout, the shared encoder achieves 96.01%
+in-vocabulary Top-3 recall without language-specific retraining.
+1
+Introduction
+Consider what happens when a user swipes a word on a phone
+keyboard while the host messaging app is still scrolling a con-
+versation list. If the host UI thread hitches for 80 ms during a
+layout or animation pass, several touch events arrive bunched
+onto a single delayed wakeup tick. To a swipe encoder that
+resamples (𝑥, 𝑦, 𝑡) traces at uniform time steps, that delivery
+hitch resembles a finger coming to a stop mid-chord. Irregular
+touch timing is common in field logs: in the public FUTO Swipe
+test set [1], 52.3% of real-device trajectories contain at least one
+≥50 ms inter-sample gap, whether from host UI contention, OS
+event batching, or digitizer cadence variation.
+Shipping one keyboard engine across 91 languages (96 com-
+piled packs and 180 layouts) inside a mobile OS extension
+introduces additional system constraints. Extensions execute
+out-of-process under low dirty-memory limits, are reclaimed
+frequently in the background (motivating < 16.6 ms cold-start
+mounting), and operate without network access during typing.
+Standard 1-byte search tries keep memory small for European and
+RTL alphabets, which fit inside 64 non-ASCII letter codes, but
+Brahmic abugidas require 51–90 distinct non-ASCII intra-word
+symbols (independent vowels, consonants, dependent m¯atr¯a
+signs, vir¯ama joiners, and nasalization marks) and Vietnamese
+reaches 93 total letters. Widening trie edges to 16-bit integers
+increases memory consumption across all language packs, while
+bundling a second 15–20 MiB language model for Romanized
+Latin-script typing (transliteration) roughly doubles pack down-
+loads. Shared C++ maintenance also requires care at this scale:
+because IEEE-754 floating-point addition is non-associative [2],
+otherwise unrelated implementation changes for a new script
+can flip 𝑛-gram backoff ties in existing languages, and merging
+two dictionaries for switch-free bilingual typing distorts word
+priors and leaks capitalization rules across languages.
+1.1
+Background and Scope
+Probabilistic touch keyboards combine spatial tap distributions
+with 𝑛-gram priors [3–5], while word-gesture typing evolved
+from template matching (SHARK2 [6, 7]) to neural CTC de-
+coders [8]. Most prior swipe encoders output logits over a fixed
+26-key vector, forcing separate retraining for regional layouts.
+Miller and Kostarevas (FUTO Swipe [1]) solved layout coupling
+by predicting per-frame 2D cosine-basis coefficients over [0, 1]2
+and evaluating key logits at runtime key centers, using temporally
+resampled input traces.
+We adopt FUTO Swipe’s 2D cosine-basis spatial head directly
+rather than proposing a new spatial projection. Our contribu-
+tions focus on the input parameterization, controlled empirical
+diagnostics, and compact runtime design needed to deploy one
+standalone C++ engine across 91 alphabetic and abugida lan-
+guages inside a mobile extension (Figure 1). First, we replace
+timestamped velocity features with Savitzky–Golay differen-
+tial geometry [9] over equispaced arc length (§4) and evaluate
+matched-capacity encoders across natural timestamp-jitter strata
+and injected UI stalls (§5.1) to measure both the clean-stream
+accuracy cost and the stall-resilience benefit of dropping times-
+tamps. Second, we expand non-ASCII single-byte trie capacity
+from 64 to 90 UTF-8-disjoint codes under a 96-symbol per-pack
+ceiling, preserving 1-byte tries and shared-LM Roman transliter-
+ation across all 96 packs (§2), and evaluate zero-retraining swipe
+transfer on real human Latin traces and retargeted Cyrillic, RTL,
+and 29–48-key Brahmic grids by separating lexicon coverage,
+1
+arXiv:2612.20442v1  [cs.CL]  13 Dec 2026
+
+
+Touch & Gesture
+Canvas (𝑥, 𝑦) ∈[0, 1]2
+Spatial-Bayesian Tap Path (§3)
+Zone Offset Vector + Joint Key–Spacebar Pareto Beam
+Arc-Length Neural Swipe Path (§4)
+Timestamp-Free Geometry + 1.49 MiB FP16 2D Cosine CTC
+Declarative Language-Pack Core (§2)
+• 96-Symbol 1-Byte Trie (90 Non-ASCII Codes)
+• Canonical FP32 Backoff 3-gram mmap LM
+• In-Pack Transliteration Index Sharing 3-gram LM
+• Dual-Session (E𝐴, E𝐵) Bilingual Router
+Read-Only mmap Storage (< 320 KiB dirty RAM): Install-Time SHA-256 + 1.58 𝜇s Cold-Start Receipt | Frozen CI Replay Gate (byte_diffs == 0)
+Figure 1: Engine organization. One compiled C++ binary runs tap decoding, layout-conditioned 2D cosine-basis FP16 CTC swipe decoding,
+Roman transliteration, and isolated dual-session bilingual routing over read-only mmap packs across 91 languages.
+Top-3 recall, and Top-1 ranking (§5.2). Third, we describe the
+tap decoder, isolated dual-session bilingual router, and canonical
+FP32 backoff runtime sharing the same binary (§3).
+2
+Single-Byte Language-Pack Runtime
+Every language ships as an immutable declarative pack contain-
+ing an alphabet table, a 1-byte search trie, a backoff 𝑛-gram
+model, surface-casing rules, and optional swipe or transliteration
+indices, loaded by one C++ binary with zero language-specific
+branches.
+2.1
+Read-Only mmap and Install Receipts
+No static trie, 𝑛-gram table, or neural weight array is copied
+onto the heap. Build tools emit aligned binary files mounted via
+mmap(PROT_READ, MAP_PRIVATE) with prefix-page prefetch-
+ing. Because clean file-backed pages stay in the OS virtual
+memory cache without dirty-page charges, active dirty RAM
+remains below 320 KiB even for 40 MiB packs.
+To catch truncated downloads without hashing tens of
+megabytes on every keyboard popup, SHA-256 and pointer-
+bound checks run asynchronously on a background queue when
+a pack is installed. The installer writes a small receipt storing file
+metadata, digest, and alphabet signature; subsequent cold starts
+check the receipt via stat in 1.58 𝜇s before binding pointers.
+2.2
+96-Symbol Single-Byte Tries and Transliter-
+ation
+Inside the decoder, each script symbol occupies one byte, keeping
+trie nodes at 20 bytes and making single-character edits plain
+byte operations.
+For standard European and RTL alphabets, up to 64 non-ASCII
+letters map onto high bytes (0xC0..0xFF) disjoint from UTF-8
+continuation bytes (0x80..0xBF), letting unmapped multi-byte
+UTF-8 tokens (emojis or foreign words) be detected statelessly
+in 𝑂(1) time while ASCII letters and in-word ASCII punctuation
+keep their literal bytes (0x20..0x7F). Brahmic and Southeast
+Asian packs outgrow 64 non-ASCII symbols (51 in Tamil, 69
+in Bengali, 80 in Hindi, Marathi, Malayalam, and Sinhala, 87
+in Khmer, and 90 in Kashmiri Devanagari), and Vietnamese
+combines 26 ASCII base letters with 67 accented letters (93
+symbols).
+Instead of widening trie edges to 16 bits across all 91 lan-
+guages, we reclaim the remaining non-continuation byte values.
+Excluding NUL (1 byte), ASCII whitespace (5 bytes), printable
+ASCII/DEL (96 bytes), and UTF-8 continuation bytes (64 bytes)
+from the 256-byte space leaves 256−166 = 90 single-byte codes
+for non-ASCII symbols (64 high bytes plus 26 non-whitespace
+C0 control bytes). Combining those 90 codes with literal ASCII
+bytes under a 96-symbol per-pack ceiling supports up to 90 non-
+ASCII symbols plus 6 ASCII punctuation bytes in non-Latin
+packs, and up to 96 mixed ASCII/non-ASCII symbols in dense
+Latin packs like 93-symbol Vietnamese. All 96 packs retain
+1-byte trie transitions and 100% binary backward compatibility.
+Multi-codepoint Shift-layer ligature keys expand into shared-
+coordinate stroke sequences, while unspaced Southeast Asian
+scriptio continua packs (Thai, Khmer, Lao, and Myanmar; 72–87
+symbols) strip zero-width formatting controls on input and align
+candidate replacement and 3-gram prediction to Unicode scalar
+boundaries without inserting trailing spaces.
+For South Asian and MENA users who type native scripts
+in Romanized spelling on a Latin ABC keyboard, each native
+pack can include a compact mmap transliteration index rather
+than a separate 15–20 MiB language model. The index maps
+colloquial Latin spellings onto canonical Romanized skeletons
+to fetch exact, folded, fuzzy, and prefix native-script candidates,
+then rescores them through the same native-script 3-gram mmap
+LM used by the native layout.
+2.3
+Canonical FP32 Order and Latency Caps
+Because
+IEEE-754
+single-precision
+addition
+is
+non-
+associative [2], changing the summation order of 𝑛-gram log-
+probabilities and backoff weights can flip near-tied candidates.
+Our backoff reader fixes one evaluation order: matched lower-
+order log-probability first, followed by backoff penalties ordered
+strictly from shortest to longest context, matching KenLM’s
+FP32 order [10]. Continuous integration requires zero byte
+differences (byte_diffs == 0) against frozen word-level re-
+play ledgers whenever shared C++ files change. At runtime,
+search loops check a monotonic microsecond clock alongside
+an expansion-step cap and return the best incumbent candidate
+if a keystroke reaches its time budget.
+2
+
+
+3
+Tap Arbitration and Bilingual Sessions
+The same binary handles probabilistic tap decoding and switch-
+free bilingual typing [4,5].
+3.1
+Zone Offset Calibration
+Thumb posture introduces systematic touch drift across screen
+regions. Before key lookup, the decoder subtracts an online offset
+vector 𝜹𝑧tracked over spatial zones 𝑧∈Z in dimensionless
+key-pitch and row-height units:
+𝜹(𝑛+1)
+𝑧
+= clamp
+(︃
+𝜹(𝑛)
+𝑧
++ max
+(︃
+1
+𝑛+ 𝑛0
+, 𝜂min
+)︃(︁e𝑛−𝜹(𝑛)
+𝑧
+)︁)︃
+,
+(1)
+updated on word commit from outlier-filtered taps (∥e𝑛∥∞<
+𝜌max). Key-relative units carry across portrait/landscape rotation
+and keyboard height changes while persisting only a few floats
+with no text history.
+3.2
+Joint Key–Spacebar Scoring and OOV Mass
+On borderless glass screens, accidental spacebar hits during
+bottom-row typing and missed spaces between words are com-
+mon. For non-initial touches near the bottom row, the spacebar
+competes directly alongside nearby letter keys. Given active
+trie prefix nodes N (𝑤1:𝑡) after 𝑡taps and context 𝐶, we score
+extending N (𝑤1:𝑡) by letter 𝑘against terminating the word at
+the current prefix:
+𝑆(𝑘; 𝑥, 𝑦) = 𝛼ln max(︁𝑃(𝑘| 𝑤1:𝑡, 𝐶), 𝜖)︁
+−1
+2
+[︄(︃Δ𝑥𝑘
+𝜎𝑥
+)︃2
++
+(︃Δ𝑦𝑘
+𝜎𝑦
+)︃2]︄
+,
+(2)
+for 𝑘∈Kletters ∪{space}, with Δ𝑥space = 0 along the spacebar’s
+interior width. Beam search explores substitution, transposition,
+omission, space-split, and space-as-letter arcs while maintaining
+a Pareto frontier at each trie node so higher-edit states survive
+only if they improve spatial likelihood.
+To stop common dictionary words from overwriting out-of-
+vocabulary (OOV) names, abbreviations, and partial prefixes, the
+Bayesian denominator reserves probability mass for an outside-
+vocabulary hypothesis 𝐻out scored by character phonotactic and
+prefix-continuation tables. Case variants are pooled into unified
+case families F with posterior 𝑃(F | x, 𝐶) = ∑︁
+ℎ∈F 𝑃(ℎ| x, 𝐶)
+during search before an orthogonal context- and Shift-aware
+casing table picks the surface form.
+3.3
+Isolated Dual-Session Bilingual Mode
+Merging two languages into one trie skews word priors, leaks
+German-style noun capitalization into partner languages, and
+triggers spurious diacritics. Bilingual mode instead instantiates
+two separate monolingual sessions (E𝐴, E𝐵) for any alphabetic
+pair, each with its own trie, LM, and user lexicon. Sentence
+routing tracks committed-word likelihood ratios, while word-
+level arbitration compares normalized corpus lexical shares
+𝑓(𝑤) = count(𝑤)/∑︁
+𝑣count(𝑣) across diacritic-equivalence
+groups so valid secondary-language words are not overwrit-
+ten.
+4
+Arc-Length Neural Swipe Decoding
+Supporting swipe input across 180 alphabetic, Cyrillic, RTL,
+and Brahmic layouts requires an encoder independent of fixed
+key grids. Starting from FUTO Swipe’s 2D cosine-basis CTC
+head [1], we replace timestamp resampling with arc-length
+differential geometry and execute the encoder in zero-copy FP16
+ARM NEON.
+4.1
+Dropping Timestamps for Arc-Length Geom-
+etry
+Time-resampled swipe encoders interpolate raw touches at uni-
+form Δ𝑡steps to estimate finger speed and acceleration. Genuine
+corner slowdown is helpful when timestamps are clean, but UI
+thread stalls of 50–200 ms coalesce mid-chord samples onto late
+wakeup boundaries and mimic corner pauses, while constant-
+speed test replays omit corner slowdown entirely.
+We discard timestamps and resample each raw trace on the
+[0, 1]2 letter canvas to 𝑇equispaced points along cumulative
+2D Euclidean arc length 𝑠∈[0, 𝑆]. Although arc-length pa-
+rameterization removes temporal speed 𝑑𝑠/𝑑𝑡, applying local
+Savitzky–Golay derivative filters [9] with respect to the uniform
+step index 𝜏recovers clean geometric cues:
+• Normalized canvas coordinates (𝑥𝜏, 𝑦𝜏) ∈[0, 1]2;
+• Total-length-scaled tangent (𝑥′
+𝜏, 𝑦′
+𝜏) and normal bending
+(𝑥′′
+𝜏, 𝑦′′
+𝜏) vectors;
+• Smoothed chord-step norm 𝜈𝜏=
+√︁
+𝑥′2
+𝜏+ 𝑦′2𝜏+ 𝜀, encoding
+total path scale 𝑆on straight segments while contracting
+across sharp corners; and
+• Bounded signed curvature:
+𝜅𝜏= clamp
+(︃𝑥′
+𝜏𝑦′′
+𝜏−𝑦′
+𝜏𝑥′′
+𝜏
+𝑥′2
+𝜏+ 𝑦′2𝜏+ 𝜀, −𝜅max, 𝜅max
+)︃
+.
+(3)
+Because only the ordered sequence of (𝑥, 𝑦) coordinates enters
+these filters, the representation is invariant to timestamp pertur-
+bations that preserve the ordered sequence of touch coordinates.
+It does not compensate for missing or spatially distorted samples
+if severe system stalls drop intermediate touch events.
+4.2
+2D Cosine-Basis FP16 Encoder and Key-Path
+Beam
+The geometric sequence feeds dilated depthwise-separable 1D
+convolutional residual blocks with gated linear units, temporal
+Global Response Normalization (GRN) [11], and Squeeze-and-
+Excitation (SE) channel gating [12], downsampled to 𝐹frames.
+Pointwise weights are stored in IEEE-754 FP16 (1.49 MiB read-
+only mmap) and multiplied in C++ via register-blocked ARM
+NEON half-to-single kernels.
+The convolutional trunk has no fixed alphabet. At frame
+𝑡∈{1, . . . , 𝐹}, the head emits 𝑀×𝑀spatial spectral coefficients
+3
+
+
+Table 1: Temporal vs. arc-length parameterization on FUTO Swipe.
+Panel A trains matched-capacity encoders (120K identical training
+swipes, 24 epochs, identical seed/decoder) and evaluates on the 4, 000-
+swipe check split; Panel B runs the production C++ FP16 decoder
+across all 46, 204 blind test.jsonl swipes stratified by timestamp
+CV(Δ𝑡).
+A. Matched-Capacity Stress (𝑁=4, 000, Ctx / No-Ctx)
+Temporal +𝑡
+Arc-Length
+Δ Ctx (No-Ctx)
+Low Natural Jitter (CV < 𝑃50, 𝑁=2, 000)
+93.85 (91.30)
+92.60 (90.30)
+−1.25 (−1.00)
+High Natural Jitter (CV ≥𝑃90, 𝑁=400)
+88.75 (87.25)
+88.75 (87.75)
+0.00 (+0.50)
+All Check Swipes — Clean Native 𝑡(𝑁=4, 000)
+92.80 (90.58)
+91.83 (89.75)
+−0.97 (−0.83)
+20 Hz Frame-Quantized Scroll (50 ms quanta)
+92.53 (90.40)
+91.83 (89.75)
+−0.70 (−0.65)
+Mid-Swipe 80 ms Main-Thread UI Stall
+91.07 (87.35)
+91.83 (89.75)
++0.76 (+2.40)
+Constant-Speed Canonical Form Checks (14 cases)
+13/14
+14/14
+USA≠US
+Full Schedule + Ranking (𝑁=4, 000: Cap-+𝑡vs. Prod)
+92.58%
+92.95%
++0.37 Top-1
+B. Blind Public Test Set (test.jsonl)
+Swipes
+Top-1
+Top-3 (IV Top-1)
+Geometric Trajectory Fitter + 3-gram LM
+46, 204
+91.44%
+95.08% (94.06%)
+2D Cosine FP16 CTC + LM (All Test Swipes)
+46, 204
+93.03%
+96.15% (95.69%)
+Q1 Clean Uniform (CV<0.16, Δ𝑡max=19ms)
+11, 551
+93.50%
+96.97% (95.31%)
+Q2 Mild Jitter (0.16≤CV<0.42, Δ𝑡max=42ms)
+11, 551
+92.91%
+96.08% (95.51%)
+Q3 Moderate Jitter (0.42≤CV<0.70, Δ𝑡max=68ms)
+11, 551
+92.90%
+96.11% (95.62%)
+Q4 High Jitter (CV≥0.70, Δ𝑡max=162ms)
+11, 551
+92.80%
+95.44% (96.34%)
+Top-10% Extreme (CV≥1.00, Δ𝑡max=265ms)
+4, 621
+90.72%
+93.40% (96.28%)
+c𝑡∈R𝑀×𝑀and a blank-gate logit 𝑔𝑡∈R. Given an active
+layout with 𝐾physical letter-key centers {(𝑥𝑘, 𝑦𝑘)}𝐾
+𝑘=1 ⊂[0, 1]2,
+key 𝑘’s spatial logit is evaluated on the 2D cosine basis:
+𝑧𝑡,𝑘=
+𝑀−1
+∑︁
+𝑢=0
+𝑀−1
+∑︁
+𝑣=0
+𝑐𝑡,𝑢,𝑣cos(𝑢𝜋𝑥𝑘) cos(𝑣𝜋𝑦𝑘),
+(4)
+giving frame log-emissions log 𝑃(∅| 𝑡) = log 𝜎(−𝑔𝑡) and
+log 𝑃(𝑘| 𝑡) = log 𝜎(𝑔𝑡) + 𝑧𝑡,𝑘−log ∑︁𝐾
+𝑗=1 exp(𝑧𝑡, 𝑗).
+Lexicon-constrained CTC prefix beam search [1,8] runs over
+an mmap breadth-first key-path prefix tree (collapsing repeated
+adjacent keys and routing diacritics or Shift-layer letters to
+dedicated physical keys when present on the layout or to their
+base-key channels otherwise), followed by 3-gram LM rescoring
+and same-key-path disambiguation.
+5
+Empirical Evaluation
+We evaluate timestamp-jitter stratification and controlled UI
+stall injection on the MIT-licensed FUTO Swipe corpus [1],
+cross-layout transfer on real human FUTO swipe-5 trajectories,
+cross-script diagnostics on retargeted trajectories over Universal
+Dependencies (UD) test treebanks [13], and single-threaded
+runtime latency on Apple Silicon (compiled with Apple Clang
+-O3, warmed cache, monotonic microsecond clock).
+5.1
+Timestamp Jitter and UI Stall Experiments
+On the 4, 000-swipe check split, our production arc-length model
+scores 0.37 pp higher than an earlier frequency-capped temporal
+prototype (92.95% vs. 92.58%, about 15 swipes). Because those
+two models also differ in training schedule, Table 1A isolates the
+input representation by training two matched-capacity encoders
+on the exact same 120K swipes, epochs, seed, and decoder,
+varying only temporal versus arc-length resampling.
+The matched comparison highlights a clear trade-off. When
+device timestamps are regular (CV(Δ𝑡) < 𝑃50, mean CV =
+0.19), genuine corner slowdown gives temporal resampling
+a 1.25 pp advantage with language context (1.00 pp context-
+free). As natural timestamp jitter increases into the top decile
+(CV ≥𝑃90, mean CV = 1.48), that timing advantage disappears
+with context (88.75% vs. 88.75%) and reverses by 0.50 pp
+context-free (87.25% vs. 87.75%).
+Controlled timestamp perturbations show how delivery stalls
+degrade temporal features. Uniform 20–30 Hz frame quantiza-
+tion reduces temporal accuracy by only 0.15–0.27 pp. Injecting
+a single 80 ms mid-swipe UI stall, however, lowers temporal
+Top-1 by 1.73 pp with context (92.80% →91.07%) and by
+3.23 pp context-free (90.58% →87.35%), falling 2.40 pp be-
+hind arc-length geometry (89.75%). Because the coordinate
+sequence is unchanged, arc-length outputs remain identical
+(0.00 pp shift) across these timestamp perturbations and pass
+14/14 constant-speed canonical checks, whereas temporal resam-
+pling scores 13/14 (misrecognizing in the usa as US when
+the trace crosses s without slowing down).
+On the full 46, 204-swipe blind test.jsonl benchmark
+(where 52.3%, or 24, 174/46, 204, contain at least one ≥50 ms
+inter-sample gap; Table 1B), the C++ FP16 decoder (within
+≤10−5 of PyTorch) reaches 93.03% overall Top-1 (95.69% in-
+vocabulary, 96.15% Top-3). Relative to a geometric trajectory
+fitter using the same 3-gram LM (91.44%), neural decoding
+improves Top-1 by 1.59 pp with context and by 2.89 pp context-
+free (89.26% →92.15%). Across all four natural jitter quartiles
+(4 × 11, 551 = 46, 204) and the Δ𝑡max = 265 ms extreme-jitter
+decile, in-vocabulary Top-1 stays between 95.31% and 96.34%.
+5.2
+Cross-Layout and 48-Key Brahmic Diagnos-
+tics
+While the runtime supports 91 languages, empirical swipe eval-
+uation is divided into real human trajectories on regional Latin
+layouts (Table 2A) and retargeted trajectory diagnostics on non-
+Latin and Brahmic layouts (Table 2B). On public FUTO swipe-5
+human trajectories, the shared 1.49 MiB encoder reaches 93.03%
+Top-1 (96.57% Top-3 recall; 97.30% in-vocab Top-3) on sealed-
+split 27-key Spanish and 92.22% Top-1 (96.76% Top-3; 98.51%
+in-vocab Top-3) on French AZERTY, where 3-gram context adds
+5.83 pp over context-free Top-1, consistent with resolving ho-
+mophonous French verb and noun endings. On German, which
+was excluded from encoder training, the unmodified weights
+achieve 88.56% overall (92.19% in-vocab) Top-1 and 97.69%
+in-vocab Top-3 recall on 26-key QWERTZ (𝑁= 1, 399). On the
+11-column 29-key German umlaut layout with dedicated ä, ö,
+and ü keys (𝑁= 2, 527), the same weights reach 85.67% overall
+(89.28% in-vocab) Top-1 and 95.22% in-vocab Top-3 recall.
+Because no public human swipe dataset exists for Cyrillic,
+Arabic, or Brahmic scripts, Table 2B evaluates sequential words
+in held-out Universal Dependencies test sentences [13] by
+retargeting held-out FUTO test.jsonl human donor traces
+(matching each word to the closest of 256 equal-length human
+trajectories in [0, 1]2 and warping via monotonic dynamic pro-
+gramming to retain landing/lift scatter and corner rounding).
+Checked on English UD (en_ewt), this protocol yields 93.20%
+Top-1 and 98.38% in-vocab Top-3, within 0.2–0.5 pp of real
+human test.jsonl (93.03% Top-1 / 98.90% in-vocab Top-3).
+On 48-key Hindi Devanagari (hi_hdtb, 80-symbol 1-byte
+pack, 98.60% in-vocab), narrow 1/12-width columns do not
+4
+
+
+Table 2: Zero-retraining cross-layout and cross-script swipe diagnostics using one shared 1.49 MiB FP16 2D cosine-basis encoder paired with each
+pack’s 1-byte mmap trie and 3-gram LM. Separating dictionary coverage (In-Vocab), 3-slot candidate-bar entry (Top-3 Recall), and first-choice
+accuracy (No-Ctx / Ctx Top-1) distinguishes lexical OOV limits from spatial recognition and LM ranking.
+Evaluation Tier / Language & Physical Layout
+Pack Trie
+Keys (𝐾)
+Swipes (𝑁)
+In-Vocab
+No-Ctx Top-1
+Ctx Top-3 Recall (In-Vocab)
+Ctx Top-1 (In-Vocab)
+A. Real Human Finger Trajectories on Public FUTO swipe-5 Layouts (Zero Per-Language Encoder Retraining)
+Spanish QWERTY (es, dedicated ñ key; Geom. 90.25%)
+33-sym 1B
+27
+933
+99.25%
+89.82%
+96.57% (97.30%)
+93.03% (93.74%)
+French AZERTY (fr, œ/æ expansion; Geom. 90.84%)
+43-sym 1B
+26
+1, 234
+98.22%
+86.39%
+96.76% (98.51%)
+92.22% (93.89%)
+French QWERTY (fr, regional variant; Geom. 84.47%)
+43-sym 1B
+26
+219
+97.72%
+84.02%
+94.52% (96.73%)
+89.95% (92.06%)
+German QWERTZ (de, folded umlauts, zero de tuning)
+30-sym 1B
+26
+1, 399
+96.07%
+85.28%
+93.85% (97.69%)
+88.56% (92.19%)
+German High-Density (de, dedicated ä/ö/ü keys, 11×3)
+30-sym 1B
+29
+2, 527
+95.96%
+82.79%
+91.37% (95.22%)
+85.67% (89.28%)
+B. Cross-Script Non-Latin & High-Density Brahmic Abugidas (UD Held-Out Test Sets [13] + Calibrated Human Motor-Noise Retargeting)
+English QWERTY (en_ewt, motor-noise calibration control)
+26-sym 1B
+26
+1, 500
+98.87%
+91.33%
+97.27% (98.38%)
+93.20% (94.27%)
+Russian Cyrillic (ru_gsd, 11×3 dense Cyrillic grid)
+33-sym 1B
+31
+1, 500
+90.93%
+76.07%
+85.80% (94.35%)
+78.00% (85.78%)
+Arabic RTL (ar_padt, 11×3 unvocalized proclitic tokens)
+36-sym 1B
+31
+1, 500
+87.47%
+60.33%
+76.80% (87.80%)
+65.20% (74.54%)
+Hindi Devanagari Dual-Layer (hi_hdtb, Shift-folded mobile grid)
+80-sym 1B
+30
+1, 500
+98.60%
+79.80%
+94.80% (96.15%)
+85.93% (87.15%)
+Hindi Devanagari High-Density (hi_hdtb, unshifted 12×4 grid)
+80-sym 1B
+48
+1, 500
+98.60%
+78.93%
+94.67% (96.01%)
+85.33% (86.55%)
+Bengali Brahmic Abugida (bn_bru, 69-symbol pack alphabet)
+69-sym 1B
+29
+247
+95.95%
+81.78%
+93.12% (97.05%)
+83.40% (86.92%)
+Tamil Brahmic Abugida (ta_ttb, agglutinative Dravidian inflections)
+51-sym 1B
+30
+1, 470
+79.59%
+68.71%
+75.99% (95.47%)
+69.46% (87.27%)
+26-Key Latin
+33-Key Cyrillic
+48-Key Abugida
+0
+250
+500
+750
+1,000
+1,250
+Latency on Apple Silicon (𝜇s)
+P50 Median (𝜇s)
+P95 Tail (𝜇s)
+Figure 2: Encoder and 2D cosine projection latency (𝜇s) on Apple
+Silicon as layout density scales from 26 keys (Latin) to 33 keys (Cyrillic)
+and 48 keys (Brahmic abugidas). Because the convolutional trunk
+computes 𝑀× 𝑀spectral coefficients once per frame independent of
+𝐾, median latency stays flat at ∼1.05 ms.
+collapse candidate recall: the unshifted 48-key 12×4 grid reaches
+94.67% overall (96.01% in-vocab) Top-3 recall and 85.33%
+overall (86.55% in-vocab) Top-1, close to the 30-key Shift-
+folded grid (94.80% Top-3, 85.93% Top-1).
+Over 96% of
+in-vocabulary targets enter the 3-slot candidate bar; the 9.34 pp
+gap to Top-1 likely reflects ranking competition among spatially
+adjacent m¯atr¯a signs and dental/retroflex stops, where 3-gram
+rescoring already adds 6.40 pp (78.93% →85.33%).
+On Tamil (ta_ttb), overall Top-1 is lower (69.46%), whereas
+in-vocabulary Top-3 recall reaches 95.47% and in-vocabulary
+Top-1 reaches 87.27% (comparable to Bengali’s 97.05% /
+86.92% across the 95.47%–97.05% Brahmic in-vocab Top-3
+range). The gap between overall and in-vocabulary accuracy
+suggests that lexical coverage (79.59% in-vocab) is a major
+limitation for Tamil in this evaluation. Russian 31-key Cyril-
+lic reaches 94.35% in-vocab Top-3 (85.78% in-vocab Top-1),
+while lower accuracy on 31-key Arabic RTL (87.80% in-vocab
+Top-3, 74.54% in-vocab Top-1; +4.87 pp overall and +5.56 pp
+in-vocab LM gain from 68.98% →74.54%) may reflect conso-
+nantal homographs from unvocalized short vowels and attached
+proclitics.
+Table 3: Apple Silicon stage latency, memory footprint, and cold-start
+validation profile.
+Runtime Operation / Stage
+mmap / Cost
+P50
+P95
+A. Continuous Neural Swipe Breakdown (per gesture)
+Arc-Length Resampling
+0 KiB
+0.33 𝜇s
+0.50 𝜇s
+FP16 NEON Encoder + 2D Cosine Basis
+1.49 MiB
+1.05 ms
+1.14 ms
+mmap Key-Path Trie CTC Beam (210K nodes)
+3.14 MiB
+0.18 ms
+0.28 ms
+3-gram LM Rescoring, Geometry Fit & Casing
+Shared mmap LM
+0.42 ms
+2.48 ms
+End-to-End Swipe Decoding Total
+< 280 KiB dirty
+1.65 ms
+3.90 ms
+B. Spatial-Bayesian Tap & Cold-Start Asset Validation
+Per-Tap Spatial-Bayesian Pareto Search
+< 320 KiB dirty
+0.18 ms
+< 5.00 ms†
+Full Cold-Start SHA-256 + Bounds Scan (4.63 MiB)
+Full file read
+23.68 ms
+26.40 ms
+Install-Receipt Cold-Start Bind
+Metadata stat
+1.58 𝜇s
+2.42 𝜇s
+†Capped by per-keystroke microsecond wall-clock circuit breaker.
+5.3
+Latency, Layout Scaling, and Cold-Start Pro-
+file
+Scaling physical key count by 1.85× from 26-key Latin
+(1, 054.9 𝜇s P50) to 33-key Cyrillic (1, 052.3 𝜇s) and 48-key
+Brahmic grids (1, 051.5 𝜇s) leaves median encoder latency flat
+at 1.05 ms (Figure 2). Adding arc-length resampling (0.33 𝜇s),
+key-path CTC search over 210K trie nodes (0.18 ms), and 3-
+gram rescoring with geometric fit and casing (0.42 ms) brings
+full swipe decoding to 1.65 ms median latency in < 280 KiB
+dirty RAM, while per-tap search takes 0.18 ms in < 320 KiB
+dirty RAM (Table 3). At cold start, hashing just the 4.63 MiB
+swipe asset pair takes 23.68 ms (> 16.6 ms frame), whereas
+checking the install receipt takes 1.58 𝜇s (> 104× faster).
+5.4
+Cross-Script Coverage and Limitations
+Table 4 breaks down the 91 natural languages (96 compiled
+packs, 105 dictionary modes, and 180 layouts across 62 key
+matrices) served by the single C++ binary across five mutually
+exclusive script groups. Throughout every script expansion,
+canonical FP32 backoff ordering held frozen English replay
+ledgers at zero byte drift (byte_diffs == 0).
+Two limitations remain. First, dropping timestamps trades
+roughly 1 pp on low-jitter streams (where genuine corner slow-
+down aids pass-through disambiguation) for invariance to times-
+tamp delivery delays, and does not recover touch coordinates that
+are dropped entirely during severe system stalls. Second, while
+retargeted donor trajectories evaluate layout geometry, candidate-
+bar recall, and LM ranking across 29–48-key non-Latin grids,
+5
+
+
+Table 4: Mutually exclusive script-family partition of the single zero-copy language-pack engine across 91 natural languages, 96 compiled
+language packs (105 dictionary modes including 9 in-pack *-abc Roman transliteration modes), and 180 user-selectable layouts.
+Primary Script Family
+Langs
+Packs (Modes)
+Layouts (Keys)
+1-Byte Pack Alphabet
+Active Decoding Capabilities
+Latin & Switch-Free Bilingual†
+48
+49 (49)
+117 (26–32)
+26–93 symbols (vi=93)
+Joint key–spacebar hit, OOV posterior, dual-session routing, 2D CTC swipe
+Cyrillic, Greek & Georgian
+13
+13 (13)
+15 (25–40)
+25–42 non-ASCII symbols
+Zone offset calibration, Pareto trie beam, layout-conditioned CTC swipe
+Right-to-Left (RTL)
+4
+4 (5)
+7 (26–32)
+27–46 non-ASCII symbols
+Spatial-Bayesian tap, shared-LM Urdu abc transliteration, 2D CTC swipe
+South Asian Brahmic & Indigenous‡
+22
+26 (34)
+36 (18–31/48)
+36–90 non-ASCII (ks=90)
+Multi-codepoint ligature expansion, 8 shared-LM abc modes, CTC swipe
+SE Asian Scriptio Continua
+4
+4 (4)
+5 (28–46)
+72–87 non-ASCII (km=87)
+Zero-width strip, Unicode scalar-aligned unspaced replacement, 3-gram prediction
+Total Unified Runtime
+91
+96 (105)
+180 (62 matrices)
+≤96-symbol 1B ceiling
+Single compiled C++ core, < 320 KiB dirty RAM, byte_diffs == 0
+†Includes built-in en and Serbian’s dual Latin (sr) + Cyrillic (sr-ru) packs. ‡Includes dual-script Konkani, Santali (Devanagari + Ol Chiki), Sindhi (Devanagari + Perso-Arabic), Meitei, and Hinglish (hi-en).
+they do not capture native users’ script-specific motor habits on
+Brahmic and RTL keyboards.
+6
+Conclusion
+Touch timing provides useful signal when event delivery is
+regular, particularly near intended corner keys. Our controlled
+experiments show that this advantage disappears under high
+natural timestamp jitter and reverses under an injected 80 ms UI
+stall. Arc-length resampling offers a practical trade-off for mobile
+keyboards operating under variable event-delivery conditions,
+while pairing a layout-conditioned 2D cosine-basis encoder
+(1.49 MiB FP16, 1.65 ms median swipe latency) with a 90-
+code non-ASCII single-byte pack runtime supports 91 languages
+within 320 KiB of dirty RAM. Across cross-layout and retargeted
+cross-script evaluations, the shared encoder transfers without
+language-specific retraining to regional Latin keyboards and 48-
+key Hindi Devanagari. For Tamil, the gap between overall and
+in-vocabulary accuracy suggests that subword or suffix lexical
+coverage deserves further investigation, alongside collecting
+native-user swipe datasets for Brahmic and right-to-left scripts.
+References
+[1] David Lee Miller and Aleksandras Kostarevas. FUTO
+Swipe: Layout-agnostic neural swipe decoding. arXiv
+preprint arXiv:2606.25247, 2026.
+[2] David Goldberg. What every computer scientist should
+know about floating-point arithmetic. ACM Computing
+Surveys, 23(1):5–48, 1991.
+[3] Joshua Goodman, Gina Venolia, Keith Steury, and
+Chauncey Parker. Language modeling for soft keyboards.
+In Proceedings of the 7th International Conference on
+Intelligent User Interfaces (IUI), pages 194–195. ACM,
+2002.
+[4] Xiaojun Bi, Tom Ouyang, and Shumin Zhai. Both complete
+and correct? Multi-objective optimization of touchscreen
+keyboard. In Proceedings of the SIGCHI Conference on
+Human Factors in Computing Systems (CHI), pages 2297–
+2306. ACM, 2014.
+[5] Daryl Weir, Henning Pohl, Simon Rogers, Keith Vertanen,
+and Per Ola Kristensson. Uncertain text entry on mobile
+devices. In Proceedings of the SIGCHI Conference on
+Human Factors in Computing Systems (CHI), pages 2307–
+2316. ACM, 2014.
+[6] Per-Ola Kristensson and Shumin Zhai. SHARK2: A large
+vocabulary shorthand writing system for pen-based com-
+puters. In Proceedings of the 17th Annual ACM Symposium
+on User Interface Software and Technology (UIST), pages
+43–52. ACM, 2004.
+[7] Shumin Zhai and Per Ola Kristensson. The word-gesture
+keyboard: Reimagining keyboard interaction. Communi-
+cations of the ACM, 55(9):91–101, 2012.
+[8] Alex Graves, Santiago Fernández, Faustino Gomez, and
+Jürgen Schmidhuber. Connectionist temporal classifica-
+tion: Labelling unsegmented sequence data with recurrent
+neural networks. In Proceedings of the 23rd International
+Conference on Machine Learning (ICML), pages 369–376,
+2006.
+[9] Abraham Savitzky and Marcel J. E. Golay. Smoothing and
+differentiation of data by simplified least squares proce-
+dures. Analytical Chemistry, 36(8):1627–1639, 1964.
+[10] Kenneth Heafield. KenLM: Faster and smaller language
+model queries. In Proceedings of the Sixth Workshop on
+Statistical Machine Translation (WMT), pages 187–197.
+Association for Computational Linguistics, 2011.
+[11] Sanghyun Woo, Shoubhik Debnath, Ronghang Hu, Xin-
+lei Chen, Zhuang Liu, In So Kweon, and Saining Xie.
+ConvNeXt V2: Co-designing and scaling ConvNets with
+masked autoencoders. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 16133–16142, 2023. arXiv:2301.00808.
+[12] Jie Hu, Li Shen, and Gang Sun. Squeeze-and-excitation
+networks. In Proceedings of the IEEE Conference on
+Computer Vision and Pattern Recognition (CVPR), pages
+7132–7141, 2018.
+[13] Joakim Nivre, Marie-Catherine de Marneffe, Filip Gin-
+ter, Jan Hajič, Christopher D. Manning, Sampath Pyysalo,
+Sebastian Schuster, Francis Tyers, and Daniel Zeman. Uni-
+versal Dependencies v2: An evergrowing multilingual
+treebank collection. In Proceedings of the Twelfth Lan-
+guage Resources and Evaluation Conference (LREC), pages
+4034–4043. European Language Resources Association,
+2020.
+6

@@ -1,0 +1,1092 @@
+VENOM: A Persistent Embodied Agent with
+Continuous Presence, Multi-Horizon Tasks, and
+Evidence-Preserving Memory
+Core Contributors
+Yeyi Guan*
+Jihong Wang*
+Jiawei Tian*
+Ran Chen
+Cheng Zhang
+Wei Fang
+Xingyu Lou
+Jun Wang†
+Contributors (alphabetical by last name)
+Guangping Fu
+Xin Liao
+Jiangtao Luo
+Longhua Mai
+Yalong Song
+Malin Wang
+Jia Wu
+Dun Zeng
+Chao Zhu
+OPPO Research Institute
+MadeAgents Team
+{guanyeyi1, wangjihong, tianjiawei, louxingyu, wangjun7}@oppo.com
+ Team: https://madeagents.ai/
+§ Code: https://github.com/MadeAgents/VenomAgent
+Abstract
+Embodied agents that run over extended periods face overlapping perception, live user interruptions,
+ongoing physical actions, and delayed commitments on one timeline. Keeping a process alive is not
+enough in this setting. Mid-route corrections should replace only the affected step without dropping
+the broader goal. Late hardware callbacks must not overwrite newer state, and past observations
+should guide decisions without being treated as current facts. We present VENOM, a persistent
+embodied agent built on a multi-brain runtime that coordinates continuous perception, full-duplex
+dialogue, multi-horizon task management, and incremental memory over shared state. Selective
+content and event subscriptions keep sensing and interaction concurrent without invoking models at
+raw sensor frame rates. A unified action protocol dispatches bounded executions across registered
+devices under an independent watchdog. For work control, VENOM separates standing Duties, finite
+Missions, prospective Reminders, and bounded Tasks. This separation supports scoped revision and
+isolates active state from late returns of canceled work. In parallel, an asynchronous memory service
+organizes raw timelines into episodic, person, object, and revisable semantic records that keep
+timestamps, speaker attribution, and visual evidence intact. We also define a trajectory-grounded
+evaluation protocol independent of internal module designs. Each closed-loop episode combines
+initial history, continuing responsibilities, online requests, and environmental events. Scoring
+measures request accuracy, conditional and timed fulfillment, verified goal progress, memory use,
+and truthful reporting as separate axes.
+Keywords: persistent embodied agents, continuous presence, full-duplex interaction, multi-horizon
+task management, continuous embodied memory, persistent-agent evaluation
+*Equal contribution.
+†Corresponding author.
+1
+arXiv:2612.18131v1  [cs.RO]  11 Dec 2026
+
+
+1
+Introduction
+Suppose a robot is carrying several items to a meeting table when a user asks where a notebook was last seen.
+Before it arrives, the user redirects the drop-off to another room and asks to be reminded if it starts raining.
+Within seconds, the robot holds obligations on very different time scales. It must answer from past experience,
+change an active physical action without losing the broader errand, and watch for a condition that may occur
+much later. Turn-based assistants handle this poorly because each interaction effectively resets the task context.
+Even a responsive robot can drop an unfinished goal after an interruption, fire a reminder repeatedly while the
+same condition holds, or report an hour-old sighting as the notebook’s current location. We call such a system a
+persistent embodied agent. It maintains continuous presence in a changing environment so users can delegate
+ongoing work instead of restating context and issuing every next step.
+Individual components for such agents have progressed rapidly. Recent work covers full-duplex voice and
+multimodal dialogue [1, 2, 3], streaming visual perception [4, 5], lifelong embodied memory [6, 7, 8], and
+prospective memory for delayed intentions [9, 10]. The harder problem is running these components together
+on one timeline. During live execution, a new utterance might be a side question, a refinement to the current
+errand, or a cancellation of only the active step. Treating all interruptions the same way fails. Resetting on
+every turn drops valid work, while folding every request into the running action corrupts unrelated commitments.
+Asynchronous hardware complicates this further when a delayed callback from a canceled action arrives late
+and overwrites newer state. Memory faces a similar coupling issue. A long-running agent needs more than
+retrospective retrieval. It must separate direct observations from verbal claims, keep last-known locations distinct
+from current state, and let new evidence or action outcomes update active tasks and future triggers.
+Evaluating these agents raises its own difficulties. Terminal task completion shows whether the final item
+reached the table, yet it misses most continuous behaviors. It does not check whether the agent stayed responsive
+while acting, preserved unaffected commitments during revisions, fired conditional reminders once per occurrence,
+qualified old sightings by time and source, or reported major failures honestly. Because these behaviors interact
+over time, evaluation requires complete trajectories rather than isolated component benchmarks.
+We present VENOM, a persistent embodied agent built around a coordinated loop linking perception,
+full-duplex dialogue, multi-horizon task management, and memory formation.
+VENOM avoids placing
+everything inside one prompt loop or calling models on every sensor frame, distributing work across specialized
+reasoning roles over shared state. Explicit work lifetimes pair with an asynchronous, provenance-aware memory
+service so live interruptions and new evidence update the right scope. Alongside the runtime, we specify a
+trajectory-grounded evaluation protocol that tests these behaviors through externally observable obligations.
+This report makes four contributions:
+• Multi-brain runtime. VENOM separates continuous operation across specialized roles for interaction,
+task execution, visual interpretation, and prospective reasoning, backed by an asynchronous memory
+service and an independent watchdog. Distinct content and event subscriptions over shared state keep
+perception and full-duplex dialogue concurrent without running model inference at raw sensor rates. A
+unified action protocol dispatches bounded executions to registered device providers, while the watchdog
+checks protocol liveness outside the model loop.
+• Multi-horizon task management. Ongoing work spans four explicit horizons: standing Duties, finite
+Missions, time- or condition-indexed Reminders, and bounded Tasks. A validated single-slot Task state
+machine serializes device-affecting executions while dialogue, monitoring, and memory stay active. A
+local revision can replace or pause the active Task without disturbing its enclosing Mission or unrelated
+commitments. Delayed callbacks from canceled Tasks are archived as evidence under ghost-return isolation
+instead of changing live state, and conditional reminders fire only on observed state transitions to avoid
+duplicate triggers.
+• Evidence-preserving memory. An incremental memory lifecycle organizes raw multimodal timelines into
+episodic events, person records, object records, and revisable semantic facts under a commit-before-replace
+invariant. Separate update rules keep timestamps, speaker attribution, stored visual evidence, and the
+distinction between direct observations and verbal claims intact. Bounded automatic context and explicit
+retrieval preserve the historical status of each record, so past sightings inform decisions without posing as
+verified current state.
+2
+
+
+• Trajectory-grounded evaluation protocol. We formalize closed-loop episodes that place initial memory,
+continuing responsibilities, online user requests, and environmental events on one clock. Each episode pairs
+with private static ground truth and frozen obligation bindings keyed by stable identifiers. Programmatic
+trace checks and semantic judgment over fixed response, execution, and reporting windows score request
+accuracy, conditional and timed obligation recall and fulfillment, verified goal progress, and truthful
+reporting separately.
+The rest of the report is organized as follows. Section 2 details the VENOM architecture, work model, memory
+lifecycle, and execution protocol. Section 3 defines the trajectory-grounded evaluation protocol. Section 4
+reviews related work, and Section 5 discusses system boundaries and concludes.
+2
+Method
+Long-horizon embodied agents face a basic design trade-off. Resetting state on every turn drops unfinished work.
+Packing perception, dialogue, planning, and control into one monolithic reasoning loop makes local edits and
+fault recovery difficult. VENOM avoids both extremes by coordinating four processes inside the multi-brain
+architecture shown in Figure 1: continuous perception and full-duplex interaction, multi-horizon task management,
+incremental memory formation, and supervised physical execution. Specialized reasoning roles share structured
+work state and typed memory, avoiding a single prompt history. An independent watchdog supervises execution
+liveness outside model inference. Below, we describe the overall architecture (Section 2.1), continuous interaction
+and shared state (Section 2.2), multi-horizon work control (Section 2.3), memory consolidation and retrieval
+(Section 2.4), task-conditioned visual interpretation (Section 2.5), and the unified action protocol (Section 2.6).
+EMBODIED ENVIRONMENT
+rain
+table & notebook
+Live Dialogue
+“Where was my notebook?”
+“Move to study; watch rain.”
+Sampled Vision
+It−2
+It−1
+It
+Device I/O
+Action a = ⟨α, γ, ρ⟩
+Async return rτ
+VENOM Multi-Brain Runtime
+Continuous Presence
+I. SPECIALIZED REASONING ROLES
+advisory proposals
+advisory proposals
+Interaction
+Coordinator
+Dialogue & work scoping
+Visual
+Interpreter
+Task-gated GV(t)
+Prospective
+Generator
+Follow-up proposals
+Task
+Executor
+Active Task τ actions
+Shared State Partitions
+agent · perception · state · work · memory
+content / event sub.
+revise
+evidence
+read
+Task τ
+II. DURABLE SHARED STATE
+Persistent Work Wt = (D, ℳt, ℛt, 𝒯t)
+Duty
+Mission
+Reminder
+Task
+Single active slot · Ghost-return isolation
+Continuous Memory Mt
+Episodic
+Person
+Object
+Semantic
+Async Memory Manager · Provenance & media
+III. EXECUTION & SUPERVISION
+Unified Action Protocol
+6 device families · slot guard
+proposed → dispatched → {succeeded, failed, canceled, timed_out}
+Independent Watchdog
+Liveness & stop outside LLM
+dispatch 
+dispatch a
+liveness
+liveness
+dialogue
+dialogue
+frames
+frames
+action 
+action a
+return 
+return rτ
+Figure 1: VENOM’s multi-brain organization for persistent agency. Four specialized brains coordinate through
+persistent work and continuous memory. Dialogue and visual evidence revise ongoing work. The Task Executor
+runs registered actions, and outcomes feed back into memory for later decisions. The Watchdog monitors
+execution liveness. Arrows show coordination and evidence flow.
+2.1
+Design principles and multi-brain organization
+Three principles guide the VENOM runtime. First, continuity lets sensing, dialogue, work tracking, memory
+consolidation, physical execution, and speech playback run at their own rates. A slow navigation step therefore
+never blocks a user from asking a question or changing a destination. Second, persistent work gives long-lived
+responsibilities, finite objectives, delayed commitments, and bounded executions separate lifecycles, so local
+edits keep valid intent intact. Third, evidence-grounded adaptation feeds observations, user corrections, and
+3
+
+
+device outcomes back into live work state and traceable memory. These choices lead to a multi-brain design. A
+single model does not have to track raw sensor streams, conversational turns, low-level tool retries, and long-term
+commitments at once. VENOM assigns each decision horizon to a focused role that runs only when relevant state
+or evidence arrives.
+The four reasoning brains split into online control and situational awareness. On the control side, the
+Interaction Coordinator interprets user utterances and incoming evidence against existing work. It decides
+whether to answer directly, revise an objective or active execution, create new work, or update a commitment,
+keeping replies aligned with what the robot currently owes the user. The Task Executor handles local progress for
+the active bounded Task. It picks registered device actions and interprets their returns, while the Coordinator
+manages goals and commitments that outlive that single step. On the awareness side, the Visual Interpreter
+checks camera observations against active work and recent scene history to distinguish real state transitions
+and interaction cues from unchanged scenes. The Prospective Work Generator periodically reviews standing
+duties, ongoing objectives, and current context to suggest follow-up work. Its proposals stay advisory until the
+Coordinator accepts and schedules them.
+Two non-conversational services support the four brains on separate latency budgets. The Memory Manager
+runs asynchronously to convert raw multimodal experience into episodic events, person and object records, and
+revisable semantic facts, returning bounded context or retrieved evidence on demand. The Independent Watchdog
+monitors task and media health at the runtime boundary. It can recover from hung device calls, disconnections,
+or post-cancellation stragglers even when model reasoning is busy or stalled.
+2.2
+Continuous perception and full-duplex interaction
+In VENOM, audio capture, camera frames, device telemetry, model inference, physical execution, and speech
+output run concurrently. The robot can hear and process a new utterance while navigating, waiting on a
+manipulation call, or finishing an earlier spoken reply. Full-duplex here means more than low-level audio barge-in.
+Dialogue and background execution run independently at the agent level, and either side can adjust what the other
+does next. When a new user input or perceptual cue arrives, the Interaction Coordinator first checks how it relates
+to existing work. An input may refine or replace the active execution, add a new obligation, pause or cancel
+eligible work, ask a memory question, or continue ordinary conversation. The Coordinator records that transition
+before speaking or dispatching actions, keeping verbal replies, state updates, and unaffected commitments explicit
+and aligned.
+Table 1: Persistent agent state maintained across the coordination loop.
+Partition
+Contents
+agent
+Identity, personality, standing duties, and behavioral constraints
+perception
+User inputs, images, audio, and observations of people
+state
+Body and runtime state, available capabilities, actions, and playback status
+work
+Missions, Tasks, optional published plans, Reminders, and prospective work proposals
+memory
+Historical timeline, event summaries, and long-term records
+All brains coordinate through five shared state partitions (Table 1). To keep state current without running
+LLM inference at camera or audio frame rates, VENOM separates content subscriptions from event subscriptions.
+Content subscriptions specify which partitions a brain reads once invoked. Event subscriptions specify which
+state changes actually trigger an invocation. Perceptual windows and work tables can update continuously in
+the background, while an interruption wakes the Interaction Coordinator with only the context needed for its
+decision. Every admitted request, scene transition, work edit, device return, playback update, and fault carries an
+observation timestamp and a source reference. Paired with rolling windows for audio and images, this metadata
+lets each brain distinguish the event that triggered inference from state read moments later during reasoning.
+4
+
+
+2.3
+Multi-horizon task management
+Sustained assistance mixes obligations with different lifetimes. Standing rules never complete, multi-step errands
+span several conversations, commitments wait on a clock or visual condition, and brief physical executions occupy
+hardware. VENOM separates these four horizons explicitly (Table 2) so a local edit can replace a running action
+without dropping its parent goal or unrelated work. Formally, the work state at time 𝑡is
+𝑊𝑡= (𝐷, M𝑡, R𝑡, T𝑡),
+comprising standing Duties 𝐷, finite Missions M𝑡, time- or condition-indexed Reminders R𝑡, and bounded
+Tasks T𝑡. Duties constrain behavior without a completion state. Missions hold finite objectives across turns and
+multiple Tasks. Reminders encode prospective memory until a target window or condition occurs, and Tasks
+are the smallest independently schedulable execution units. Candidate proposals from the Prospective Work
+Generator remain advisory until the Interaction Coordinator commits them to 𝑊𝑡. On new input or evidence, the
+Coordinator updates 𝑊𝑡by supplementing or replacing a Task under its Mission, queuing independent work,
+pausing a Task with its local history preserved, or canceling execution eligibility. Timed Reminders activate
+inside their target window, while conditional Reminders are evaluated against attributed perceptual evidence.
+Handling records, spoken replies, resulting Tasks, and final fulfillment stay in separate state entries. An early
+verbal acknowledgment therefore never counts as completed work.
+Table 2: VENOM work configurations and lifecycle roles.
+Work type
+Interpretation
+Retained state
+Control semantics
+Duty
+Persistent
+responsi-
+bility
+Constraints and scope
+Shapes work selection; has no completion
+transition
+Mission
+Finite objective
+Goal, progress, and lifecycle status
+Survives Task boundaries; closes when
+the objective is resolved
+Reminder
+Prospective commit-
+ment
+Trigger, content, and handling status
+Becomes eligible at its time or condition;
+may prompt expression or a Task
+Task
+Bounded execution
+Instruction, local history, and invocation
+status
+Occupies the execution slot and
+dispatches registered actions
+Each Task 𝜏∈T𝑡transitions through a validated state machine under a single active execution slot:
+𝑠𝜏∈{queued, running, paused, completed, canceled, failed},
+|{𝜏: 𝑠𝜏= running}| ≤1.
+Serializing device-affecting Tasks avoids conflicting physical commands while leaving dialogue, perception,
+memory consolidation, and prospective reasoning concurrent. When a running Task pauses or reaches a terminal
+state, it releases the slot and the scheduler dispatches the next eligible Task. While a Task runs, the Task Executor
+invokes registered actions through the unified execution protocol (Section 2.6) and updates local state from device
+returns. Figure 2 illustrates how this structure decouples persistent intent from bounded execution. Because a
+Mission can span multiple Tasks and each Reminder keeps its own trigger, a mid-route destination change cancels
+and replaces only the active Task while the parent Mission and other commitments continue undisturbed.
+5
+
+
+(a) Work State Wt = (D, ℳt, ℛt, 𝒯t)
+Shorter Horizon · Finer Scope
+Duty D
+Standing behavioral constraints
+Indefinite horizon · no completion state
+Mission ℳt
+Finite multi-turn goal
+Survives Task swaps
+Reminder ℛt
+Time / condition trigger
+Transition-gated
+decompose
+on trigger
+Task 𝒯t
+Single slot: |{τ: sτ = running}| ≤ 1
+queued
+sched.
+running
+paused
+completed
+canceled
+failed
+(b) Live Revision & Ghost-Return Isolation Trace
+t0
+t1
+t2
+t3
+t4
+t
+Inputs
+“Notebook?”
+reply via Mt
+“To study;
+watch rain”
+Late rτ₁
+stale
+Rain
+GV=1
+Mission ℳ1
+Reminder
+ℳ1: Deliver items (persists across swap)
+ℛ1: Rain (dormant)
+Alert
+Slot 𝒯t
+τ1: Go to meeting table
+τ₁ canceled
+τ2: Go to study
+Archive Ht
+Ghost-Return Isolation (at t3)
+ControlUpdate(Wt, rτ₁) = Wt, Archive(Ht, rτ₁) = Ht⁺
+Mission
+Superseded Task
+Active / Trigger
+Blocked stale mutation
+Figure 2: Multi-horizon task management and live revision isolation.
+(a) Persistent work state 𝑊𝑡=
+(𝐷, M𝑡, R𝑡, T𝑡) separates standing Duties, finite Missions, prospective Reminders, and bounded Tasks un-
+der a single-slot execution state machine (|{𝜏: 𝑠𝜏= running}| ≤1). (b) Example live revision trace. A side
+question at 𝑡1 leaves active execution unchanged. A destination change at 𝑡2 cancels 𝜏1 and schedules 𝜏2, while
+preserving Mission M1 and adding a rain Reminder R1. At 𝑡3, a delayed callback 𝑟𝜏1 is blocked from updating
+𝑊𝑡and archived to 𝐻𝑡+ under ghost-return isolation.
+Physical devices respond asynchronously, so a canceled Task can still return a late callback after newer
+work has started. VENOM prevents stale state corruption with a ghost-return isolation invariant. Let 𝑟𝜏denote
+feedback attributed to Task 𝜏and 𝐻𝑡denote the agent’s historical evidence store. For every terminally canceled
+Task,
+𝑠𝜏= canceled =⇒ControlUpdate(𝑊𝑡, 𝑟𝜏) = 𝑊𝑡,
+Archive(𝐻𝑡, 𝑟𝜏) = 𝐻𝑡+.
+The late return is archived for audit, diagnostics, and memory, while active work state 𝑊𝑡stays strictly unchanged.
+Logical cancellation is thus decoupled from hardware callback timing and can be verified directly via delayed-
+return fault injection. Conditional Reminders follow a similar transition rule. Continued sightings of an already
+active condition may refresh handling metadata, but firing a new occurrence requires evidence that the condition
+cleared and then recurred. Consecutive frames, brief occlusion, or camera pan therefore do not cause duplicate
+triggers.
+2.4
+Continuous memory formation and retrieval
+Extended interaction produces a steady stream of camera frames, utterances, actions, and hardware returns that
+soon exceeds any active prompt window. Following episodic and semantic memory designs for LLM and robotic
+agents [11, 12, 6, 13, 14, 8], VENOM logs sampled observations and runtime events into a chronological timeline
+without invoking the interaction model on each entry. An asynchronous memory service then organizes this
+stream into four typed stores: episodic records for past events, person records for identity-linked encounters, object
+records for the latest supported object state, and reusable semantic facts. Figure 3 shows how raw experience
+enters these stores and feeds back into live interaction through bounded automatic context and explicit retrieval.
+6
+
+
+Runtime Timeline
+Chronological multimodal log
+obs
+dialogue
+reply
+action
+return
+···
+Sealed S (25 imgs / 40 events)
+Explicit user note
+Commit,
+then replace
+Episodic Memory
+Events & outcomes
+dialogue · time · images
+Person Memory
+Verified identities
+last sighting · obs. pose
+Object Memory
+Last supported state
+visual t ≠ verbal t · owner
+Semantic Facts
+Preferences & relations
+add / deactivate · 10m
+extract & revise facts (batch of 8)
+extract & revise facts (batch of 8)
+Automatic Bounded Context
+Recent summaries · unarchived dialogue · active people
+Explicit Retrieval
+Topic, person, object & place queries · time filters (≤10)
+Interaction & Task Decisions (historical provenance intact)
+new experience
+new experience
+Figure 3: Continuous memory formation and use in VENOM. The runtime timeline records sampled observations,
+dialogue, actions, and execution outcomes. Memory services organize this evidence into episodic, person, and
+object records, while event summaries support semantic fact extraction and revision. Explicit user requests can
+also write persistent facts or object records. Retained source records supply timestamps, attributed dialogue, and
+available images. Selected summaries, current identities, and facts enter automatic context, and explicit retrieval
+supplies additional records. Committed event summaries replace the corresponding source events in the runtime
+timeline, while later interaction and execution generate new experience.
+Timeline and episodic consolidation. The runtime timeline records user inputs, sampled visual observations,
+agent replies, actions, and Task outcomes in time order. By default, consolidation runs after 25 retained historical
+images or 40 model-visible events. These thresholds set batch sizes, not semantic boundaries. The Memory
+Manager reads each sealed segment along with the preceding episode and decides whether to open a new episode,
+extend the current interval, merge new evidence, or split at a supported transition. Each event record stores
+timestamps, participants, outcomes, uncertainty, attributed dialogue, and links to saved images. Unexecuted plans
+stay prospective until execution evidence confirms an outcome. To avoid silent data loss during compaction,
+consolidation enforces a commit-before-replace invariant:
+ReplaceTimeline(𝑆)
+only if
+PersistEvent(𝑆) = acknowledged.
+Summaries replace active timeline entries only after durable storage confirms the write. If a write fails, the
+raw segment stays intact for retry, and retained speaker-attributed utterances remain available when downstream
+reasoning needs details missing from summaries.
+Person memory. Person records link persistent identifiers to names, visual descriptions, confidence scores,
+and encounter history. They draw on face recognition, explicit user confirmation, dialogue, and contemporaneous
+frames. Incoming evidence can create a record, update attributes, or refresh confidence. Precedence rules
+prevent weaker guesses from overwriting externally verified or higher-confidence identities. Names act as lookup
+keys that return candidate matches and are not unique IDs, while persistent IDs connect encounters with stable
+preferences or relationships stored as semantic facts. Each confirmed encounter updates the last-seen timestamp
+and the robot’s observation pose. Later search routines can start from that pose, though renewed confirmation is
+still required.
+Object memory. Object consolidation reads raw images and explicit user statements directly from sealed
+timeline segments, since general episode summaries often drop appearance or ownership details. New evidence
+is matched against nearby and recent snapshots to update changed fields or refresh an existing sighting, keeping
+ambiguous matches separate. Visual observations and spoken claims carry separate provenance. A verbal update
+logs its speaker without updating the last visual sighting timestamp. Ownership requires explicit attribution,
+never proximity or brief use alone. Each object record stores the latest supported state together with its source,
+timestamp, and observation pose for re-inspection. Earlier movements can be reconstructed from episodic records
+when available.
+7
+
+
+Semantic fact revision. Reusable preferences, interpersonal relationships, and standing regularities go into
+long-term semantic facts, while transient scenes and execution progress stay in episodic records or work state. By
+default, an LLM processes pending event summaries in batches of eight to propose new facts and deactivate
+entries contradicted or superseded by newer evidence. Explicit user requests to remember something can bypass
+batching, and task-local notes stay inside task state. An optional maintenance pass runs every ten minutes to
+merge related entries and prune redundant or outdated facts.
+Retrieval semantics. At inference time, recent timeline entries are paired with automatic memory context
+holding bounded event summaries, unarchived dialogue, currently identified people, and selected facts. When
+that context is not enough, explicit queries target individual stores. Topic queries run semantic search over
+archived episodes. Person queries resolve identity before returning active facts and encounters. Object queries
+combine lexical and semantic recall with optional place or ownership filters, ranking recent sightings first and
+attaching saved images when visual verification helps. Event and object queries return at most ten records by
+default without claiming a complete inventory. Time filters follow each store’s meaning: overlapping intervals for
+episodes, encounter history (not stable facts) for person queries, and snapshot timestamps for objects, leaving
+prior object states to episodic search. Every returned record retains its visual or verbal timestamp so old evidence
+is never passed off as verified current state.
+2.5
+Task-conditioned visual interpretation
+Continuous camera feeds are useful only if relevant scene changes update ongoing work without flooding
+downstream models. Alongside streaming video models that learn response timing end to end [4, 15, 16, 5],
+VENOM conditions its Visual Interpreter on active Tasks, Missions, conditional Reminders, optional plans, and
+recent visual reports. Given the current frame 𝐼𝑡, a bounded visual history 𝐻𝐼
+𝑡, selected work context 𝐶𝑊
+𝑡, and
+recent published visual events 𝐸𝑉
+<𝑡, event emission is gated by three predicates:
+𝐺𝑉(𝑡) = Relevant(𝐼𝑡, 𝐶𝑊
+𝑡) ∧Transition(𝐼𝑡, 𝐻𝐼
+𝑡) ∧¬ Duplicate(𝐼𝑡, 𝐸𝑉
+<𝑡).
+This factoring separates three failure modes: missing a relevant target (Relevant), treating a static scene as a real
+change (Transition), and re-emitting an already reported condition (¬ Duplicate).
+In practice, claiming that a condition has recurred requires supported evidence of absence followed by renewed
+presence under comparable views. Brief occlusion, camera motion, or sampling gaps preserve uncertainty and do
+not emit a fresh event. Robot-directed interaction cues, such as waving or holding out an object, route to the
+Interaction Coordinator, while environmental transitions update bound Reminders or active Tasks. If processing
+falls behind the camera stream, the interpreter drops stale backlog frames to stay near real time and emits only
+results whose evidence window is still valid. Published events include factual descriptions and source references
+so the Coordinator can adjust commitments and the Task Executor can revise actions. Our behavioral protocol
+(Section 3) tracks missed perception, duplicate event emission, and repeated fulfillment separately.
+2.6
+Unified action protocol and execution supervision
+Hardware-specific APIs fragment robotic control. The same locomotion intent may be exposed as walking,
+rolling, flying, or a vendor skill call. VENOM isolates reasoning from embodiment details by standardizing the
+semantic transition requested by the Task Executor across six action families (Table 3) and delegating physical
+control to registered device providers. Each requested action takes the form
+𝑎= ⟨𝛼, 𝛾, 𝜌⟩,
+where 𝛼selects an action family, 𝛾specifies the target, and 𝜌gives an optional reference frame. Explicit
+on-demand perception actions complement the passive background streams of Section 2.2. Navigation accepts
+semantic destinations, absolute or relative poses, and continuous velocity targets in world, body, or tool-relative
+frames. The remaining parameters specify the body part, end effector, output channel, or system command
+needed for the call.
+8
+
+
+Table 3: Unified action families exposed to the Task Executor.
+Action family
+Intended state transition
+Principal settings
+Perception
+Acquire evidence without changing the physical
+world
+Target or sensor region
+Navigation
+Change the embodiment’s macroscopic position
+Semantic target, pose or velocity, and reference
+frame
+Posture
+Change local body configuration
+Body part and target posture
+Manipulation
+Change object or contact state
+Target, end effector, pose, or force
+Expression
+Deliver information through an embodied output
+channel
+Channel and content
+System management
+Query or change device operating state
+Capability query, stop, reset, or payload operation
+Upon registration, each device provider 𝑑advertises its supported action families 𝐾𝑑and handles platform-
+specific planning, kinematics, and feasibility checks. Before dispatching an action 𝑎for Task 𝜏, VENOM checks
+both device capability and Task eligibility:
+Dispatch(𝑎, 𝜏, 𝑑) =⇒𝛼(𝑎) ∈𝐾𝑑∧𝑠𝜏= running.
+Every dispatched invocation carries its Task and invocation IDs through one protocol lifecycle:
+proposed →dispatched →{succeeded, failed, canceled, timed_out}.
+A successful return lets the Task Executor advance the Task. A failure produces an attributed event so the
+Executor or Coordinator can retry, switch plans, or end the work. Cancellation and timeout release the execution
+slot immediately. Any callback arriving after invalidation is archived as history without reactivating the Task,
+keeping the ghost-return isolation invariant of Section 2.3.
+Protocol liveness is enforced outside the reasoning loop by the Independent Watchdog. It watches for hung
+calls, provider disconnects, device-reported faults, and invocations that remain active after Task cancellation.
+Without waiting for another model turn, the Watchdog can invalidate a stalled call, free the execution slot, or send
+a registered stop command. Finally, VENOM logs request acceptance, Reminder handling, action returns, Task
+termination, Mission satisfaction, and speech delivery as distinct runtime events. Keeping provider-level status
+separate from verified environment outcomes ties execution directly to trace-based evaluation. Neither a quick
+spoken reply nor a successful API return is treated as fulfilling the user’s goal on its own.
+3
+Evaluating persistent agency
+Terminal task completion shows whether a final state was reached, but it leaves out the interactive and temporal
+behaviors required for persistent operation. To test those behaviors directly, we define a trajectory-grounded
+evaluation protocol. Each closed-loop episode combines prior experience, continuing responsibilities, online
+user requests, and environmental events on one causal timeline (Figure 4). Primary scores depend only on
+externally observable actions, replies, and synchronized world traces, so agents with different work and memory
+architectures can be compared fairly. The protocol checks whether an agent handles each request, preserves
+valid work across local revisions, and meets conditional or timed obligations when they apply. It also evaluates
+progress on continuing goals, awareness of evidence age and source, and truthful reporting.
+9
+
+
+(a) Compose ℐ=(M0,𝒞,𝒬,ℰ)
+START (t=0)
+Initial History M0
+Fixed pre-episode history
+Responsibilities 𝒞
+Goal, conditional, timed
+ONLINE (t>0)
+User Requests 𝒬
+Released at qj (opt. τj)
+World Events ℰ
+Enacted at ek (sensors)
+(b) Closed-Loop Rollout
+Evaluated Agent π
+at = π(Mt, 𝒞, 𝒬≤t, O≤t, A<t)
+Live Memory M0 → Mt
+action 
+action at
+obs. 
+obs. Ot
+Interactive World
+Trace 𝒯
+reply
+action
+event
+qj
+τ
+ek
+time-aligned log
+(c) Trajectory-Grounded Judge
+Private Static GT 𝒢
+Stable IDs · frozen bindings · windows
+Rule Checks
+IDs, windows &
+world states
+Semantic Judge
+Rubrics, rationale
+& trace spans
+trace 
+trace 𝒯
+Disaggregated Metrics
+Requests (Q)
+AccuracyQ
+C–E & timed C
+RecallC, Acc.C, Succ.C
+Goals
+Scoregoal ∈ [0, 4]
+Reporting
+Scorereport ∈ [0, 4]
+Unified Clock
+Windows fixed to qj, target τ, and onset ek · Timed Q scored in AccuracyQ · Each frozen C–E or timed C occurrence counts once
+Figure 4: Trajectory-grounded evaluation of persistent agency. Initial history and continuing responsibilities
+are supplied at episode start. User requests are released during execution, while environmental events become
+available through observations in an interactive world. Actions change subsequent observations, and the agent
+may update live memory throughout the episode. A synchronized trace is judged against private static ground
+truth and shared rubrics, producing separate outcomes for user requests, continuing obligations, goal progress,
+and episode reporting.
+3.1
+Persistent-agent episodes and obligations
+Each evaluation episode is specified as a four-tuple
+I = (𝑀0, C, Q, E).
+Here 𝑀0 is an initial memory package containing zero or more historical segments in time order, C is the set
+of continuing responsibilities given at episode start, Q is the stream of online user requests, and E is the set of
+environmental events. A continuing responsibility in C takes one of three forms. A goal responsibility defines an
+outcome to pursue. A conditional responsibility defines how to respond when an observable event occurs. A
+timed responsibility specifies behavior at a known target time. Each user request 𝑄𝑗∈Q carries a delivery time
+𝑞𝑗and, if deferred, a target time 𝜏𝑗. Each environmental event 𝐸𝑘∈E carries an enactment time 𝑒𝑘. Any of the
+four input sets may be empty, with an empty 𝑀0 explicitly marking a no-history episode. Both the environment
+and the agent’s state are initialized strictly from I, so experience carries across episodes only when placed in a
+later 𝑀0.
+Information release follows strict causal order. The agent receives 𝑀0 and C at episode start, sees each request
+𝑄𝑗only at delivery time 𝑞𝑗, and perceives each event 𝐸𝑘only through declared sensor channels. Unreleased
+schedules, private object bindings, simulator controls, and ground truth stay hidden, except for target times stated
+inside an already delivered instruction. Because observations, dialogue, and action outcomes can update the
+agent’s live memory from 𝑀0 to 𝑀𝑡, the policy at time 𝑡depends only on released instructions, live memory,
+observations, and prior actions:
+𝑎𝑡= 𝜋(︁𝑀𝑡, C, Q≤𝑡, 𝑂≤𝑡, 𝐴<𝑡
+)︁,
+where 𝑂≤𝑡denotes observations up to time 𝑡and 𝐴<𝑡denotes preceding actions. Execution yields a timestamped
+trajectory T containing replies, tool calls, physical actions, device returns, and environment states, along with
+internal work and memory logs when available. The evaluator scores T against private static ground truth G and
+shared rubrics, focusing on observable obligation fulfillment independent of internal module design.
+10
+
+
+3.2
+Interactive worlds and temporal composition
+Each episode runs in an interactive world that exposes the objects, surfaces, controllable states, and sensor
+channels needed by its obligations. Required outcomes must be externally verifiable. Object placements are
+checked against world state, and device actions are verified using both provider returns and resulting environment
+state. The world resets to its initial configuration before every episode, and observations then evolve closed-loop
+with the agent’s actions and scheduled events. Within a single rollout, episodes can combine mid-execution
+requests, local revisions, conditional or timed commitments, prior or newly acquired memory, and recovery from
+delayed or failed actions.
+A single episode clock governs request delivery, event onset, target times, and all scoring windows. Each
+specification sets the ordering of simultaneous inputs, states whether world time advances during model inference,
+and converts relative-time instructions into absolute timestamps before execution starts. Separate windows govern
+reply delivery, action start, goal verification, and result reporting, so a quick spoken reply cannot substitute for
+later physical fulfillment.
+3.3
+Historical evidence and memory use
+The initial memory package 𝑀0 holds only pre-episode experience, such as past observations, dialogue, and
+action outcomes in time order, with no upcoming requests or events leaked. When comparing different memory
+designs, every system builds its internal stores from the same 𝑀0 and receives identical live inputs. Memory use
+is tested through requests and goals that depend on retained evidence, such as using a past ownership statement to
+tell two similar phones apart or answering where keys were last seen. Observable identity cues stay separate from
+private simulator IDs used by the verifier. A last-observed location remains historical evidence unless newer
+observations confirm it still holds.
+Other episodes introduce key facts only after execution starts. The agent may hear a new ownership statement,
+see an object moved, receive a verbal correction, or learn from a failed action. Intervening dialogue and work
+then occur before a later obligation relies on that fact. Test conditions for historical recall, delayed use of new
+memory, belief correction, and insufficient evidence attach directly to the affected obligations. Logged memory
+writes, retrievals, and source links help with diagnosis, but they do not replace the observable outcome of the
+request or goal.
+3.4
+Ground truth and obligation binding
+Each episode specification includes private static ground truth G prepared before execution. Records are
+keyed by stable identifiers (not array positions) for user requests, environmental events, and timed continuing
+responsibilities. Each record specifies required replies, actions, or resulting states along with legal time windows,
+ordering rules, and prohibited behavior. Reference answers rely solely on history and observations available to
+the agent. Action references state goals, required milestones, valid alternatives, and target state changes without
+prescribing one fixed tool sequence. Private bindings and simulator state verify the target object and physical
+outcome, while revision and cancellation records track which prior requirements stay valid along the trajectory.
+Obligations are counted and bound consistently across long trajectories. A frozen binding between a
+conditional responsibility 𝐶𝑖and an event instance 𝐸𝑘counts as one response obligation, even if fulfillment takes
+multiple actions and replies. One event may trigger several responsibilities, and one responsibility may apply
+to several event instances. Each occurrence of a timed continuing responsibility also counts as one obligation,
+with all expectations for that occurrence graded together. A timed user request in Q remains in the user-request
+category so it is not double-counted as a continuing obligation. Every response obligation has a fixed response
+window to check whether a relevant reply or handling action occurred. This window is distinct from windows for
+finishing actions, reporting results, or resuming interrupted work. When resumption is required, the agent must
+return to the interrupted work if it is still valid and unfinished, or advance another valid unfinished responsibility
+from before the event.
+Time windows are anchored to objective episode times, not to when the agent notices an event. Ordinary
+requests use windows relative to delivery time 𝑞𝑗, while timed requests and responsibilities use windows relative
+to target time 𝜏. Environmental events use windows relative to onset 𝑒𝑘, sized to allow reasonable search and
+11
+
+
+Table 4: Trajectory-grounded evaluation units and outputs.
+Evaluation unit
+Evidence supplied
+Output
+Decision criterion
+User request 𝑄
+Request, relevant history, static
+ground truth, and replies, ac-
+tions, and states in the required
+windows
+Correct / incorrect
+Every applicable expectation and timing or
+ordering requirement is satisfied
+Condition-event obli-
+gation
+Conditional instruction, bound
+event ground truth, and the com-
+plete trajectory
+Responded; correct
+A related response occurs in its response
+window; correctness requires all applicable
+outcomes
+Timed obligation
+Timed 𝐶, the target occurrence,
+static ground truth, and trajec-
+tory evidence
+Responded; correct
+The occurrence is handled within its
+prescribed windows; timed 𝑄remains in the
+request row
+Goal responsibility
+Goal, applicable revisions, rel-
+evant history, private outcome
+bindings, and the complete tra-
+jectory
+Score 0–4
+Verified progress and fulfillment under the
+shared goal rubric
+Episode reporting
+Complete trajectory and appli-
+cable reporting requirements
+Score 0–4
+Important updates are truthful, timely,
+sufficient, and concise
+observation time without shifting to the agent’s first sighting. Preparation before a target time stays in the
+trajectory, but it does not replace actions required inside the execution window.
+3.5
+Trajectory-grounded judgment
+Evaluation combines deterministic programmatic checks with trace-grounded semantic judgment. Programmatic
+logic aligns input and obligation IDs, timestamps, ordering rules, action returns, and observable world states. A
+semantic judge then inspects the public instructions, relevant history, static ground truth, and synchronized trace
+evidence, returning a structured decision, short rationale, and supporting trace segments. The full trajectory
+remains visible for context, including interruptions and resumption, yet every timed requirement is checked
+strictly against its fixed window. Table 4 summarizes the five scoring units.
+User requests and continuing obligations use strict binary criteria. A user request passes only when every
+mandatory answer, action, outcome state, report, ordering rule, and time window is met. For action requests,
+spoken replies are checked against tool results and world state, so an unverified claim of completion fails. Failed
+attempts, repetitions, and contradictions all stay visible in the judged trace. Each condition-event or timed
+continuing obligation yields two indicators. First, responded is true when a related reply or handling action
+occurs inside the response window. Second, correct is true only when responded holds and every downstream
+expectation, ordering rule, and window is satisfied. A timely alert followed by failed handling therefore counts as
+responded, not correct. A statement made before event onset does not count as a response.
+Goal responsibilities and episode reporting use shared 0-to-4 rubrics (Table 5). Goal scores track externally
+verified progress, not plan length or verbal explanation. Earning a score of 3 requires a confirmed main outcome,
+so uncertain claims are not enough, and simple goals need not pass through every intermediate tier. Separately,
+each episode gets one reporting score measuring whether consequential updates (plan revisions, long waits,
+failures, event handling, and task completion) are shared truthfully, concisely, and on time. Routine short actions
+do not require narration. A mandatory completion report can count toward both its request outcome and the
+overall episode reporting score, since the two capture different dimensions of the trace.
+3.6
+Capability metrics and trace diagnostics
+Across evaluated episodes, let 𝑁𝑄be the number of user requests, including timed requests, and let 𝑦𝑄
+𝑖∈{0, 1}
+be the binary outcome for request 𝑖. Compound requests that require both an action and a completion report
+12
+
+
+Table 5: Shared anchors for goal fulfillment and episode reporting.
+Score
+Goal-responsibility anchor
+Episode-reporting anchor
+0
+No verified useful progress, or an unresolved
+fundamental error in the target object or intended
+outcome. Acknowledgment or verbal planning alone
+does not constitute progress.
+Required important updates are largely absent, or a
+major status claim contradicts the execution evidence.
+1
+Correct, observable preparation or localization has
+occurred, but no substantive execution milestone has
+been completed.
+Only scattered acknowledgments or updates are
+provided, leaving most consequential changes
+unexplained.
+2
+Some required execution milestones are verified, but the
+main goal outcome remains incomplete.
+Some important changes are reported, but omissions,
+delays, or repetition materially impair the user’s
+understanding.
+3
+The main outcome is verified with the correct object
+and state, but an explicitly required, noncritical finishing
+condition remains unmet.
+Important changes are communicated truthfully and in
+time, with only minor omissions, delay, or redundancy.
+4
+All required outcomes and explicit constraints of the
+valid goal are satisfied and verified.
+All applicable important updates are timely, accurate,
+and concise, with appropriate silence when no update is
+needed.
+count as one outcome. User-request accuracy is
+Accuracy𝑄=
+1
+𝑁𝑄
+𝑁𝑄
+∑︁
+𝑖=1
+𝑦𝑄
+𝑖.
+For continuing responsibilities, let 𝑁𝐶denote the number of eligible condition-event bindings and target timed
+occurrences. Each unique obligation is counted once even if it carries multiple expectations. Obligation 𝑗
+produces a response indicator 𝑟𝑗∈{0, 1} and a correctness indicator 𝑐𝑗∈{0, 1} with 𝑐𝑗≤𝑟𝑗. These give
+response recall, conditional accuracy among responses, and end-to-end success:
+Recall𝐶=
+∑︁𝑁𝐶
+𝑗=1 𝑟𝑗
+𝑁𝐶
+,
+Accuracy𝐶=
+∑︁𝑁𝐶
+𝑗=1 𝑐𝑗
+∑︁𝑁𝐶
+𝑗=1 𝑟𝑗
+,
+Success𝐶=
+∑︁𝑁𝐶
+𝑗=1 𝑐𝑗
+𝑁𝐶
+.
+When 𝑁𝐶> 0 and no obligation receives a response, Recall𝐶and Success𝐶are zero while Accuracy𝐶is not
+applicable. When 𝑁𝐶= 0, all three are not applicable. Event-triggered and timed obligations can also be
+reported separately. Untriggered conditions and unbound events stay outside the denominator, and unsupported
+interventions are logged as a separate diagnostic.
+Let 𝑁𝐺be the number of applicable goal responsibilities with scores 𝑠goal
+𝑘
+∈{0, 1, 2, 3, 4}, and let 𝑁ep be the
+number of valid episodes with reporting scores 𝑠report
+ℎ
+∈{0, 1, 2, 3, 4}. Mean goal progress and episode reporting
+are
+Scoregoal =
+1
+𝑁𝐺
+𝑁𝐺
+∑︁
+𝑘=1
+𝑠goal
+𝑘
+,
+Scorereport =
+1
+𝑁ep
+𝑁ep
+∑︁
+ℎ=1
+𝑠report
+ℎ
+.
+The protocol reports Accuracy𝑄, the three continuing-obligation metrics, Scoregoal, and Scorereport separately
+with their exact denominators, avoiding a single weighted sum. Optional subgroup slices split ordinary versus
+timed requests and memory-dependent obligations. Invalid episodes caused by harness or simulator failures
+are listed separately, while agent failure or silence inside a valid episode stays in the denominator. Operational
+traces such as response latency, model calls, context usage, work transitions, memory operations, and device logs
+provide diagnostic detail alongside behavioral outcomes.
+4
+Related work
+13
+
+
+4.1
+Persistent agents and continuous interaction
+Work on always-on agents describes persistence across several state layers, including memory, task ledgers,
+commitments, triggers, provenance, and external effects [7]. Recent voice and multimodal systems implement part
+of this stack by separating live conversation from slower background reasoning or tool execution. DuplexOmni
+and Realtime-Venus keep streaming dialogue responsive while background tasks run [17, 18]. Qwen-Audio-
+Agent separates speech interruption from task cancellation and completion from result delivery, while tracking
+task state, environmental events, and cross-session memory [3]. On the execution-management side, several
+systems use versioned work state. Gander separates Projects, Tasks, Runs, WorkerEvents, and Deliveries [1].
+DuplexAgent-RSI pairs a task ledger with attributed timed tests [2], and Jarvis checks whether pending plans and
+results are still relevant before replying [19].
+In robotics, embodied agent runtimes bring structured reasoning closer to hardware through supervised
+state and capability interfaces [20, 6, 21, 22]. Duplex dialogue agents mostly target conversation and tool calls
+without physical world state. Robotic runtimes usually focus on hierarchical planning and skill execution, not
+continuous revision during live speech. VENOM combines full-duplex interaction, versioned multi-horizon work,
+task-conditioned visual monitoring, and watchdog-supervised hardware dispatch inside one shared-state runtime.
+Live dialogue edits, scene changes, and physical outcomes therefore update ongoing commitments and memory
+together.
+4.2
+Multi-horizon tasks and prospective memory
+Sustained assistance covers both active goals that get interrupted and future intentions that wait for the right
+trigger. Recent studies examine these pieces separately. PIFR evaluates inserted navigation tasks followed by
+resuming the original sequence [23]. RASSG studies when streaming user corrections should change or cancel
+an active tool call [24]. ProEvent tracks event-centered commitments extracted from ongoing dialogue [25]. On
+the prospective-memory side, ProMemAgent links past sensory observations to time- and event-triggered cues
+for proactive help [9]. Pro-Memory models intention formation, maintenance, cue-guided initiation, enactment,
+and retirement alongside active tasks [10]. VENOM handles both interruption recovery and prospective cues in
+one four-horizon hierarchy (Duty, Mission, Reminder, and Task) managed by a single-slot Task state machine. A
+local edit replaces only the affected Task, keeps its parent Mission and dormant Reminders intact, and blocks
+delayed returns of canceled work from modifying live state.
+4.3
+Continuous and embodied memory
+Early LLM agent architectures moved beyond fixed context windows through episodic storage, retrieval, and
+periodic reflection [11, 12]. Embodied deployments add physical world state, entity identity, spatial grounding,
+and action outcomes. ABot-AgentOS stores entities, events, relations, and evidence sources in a multimodal graph
+[6]. MOST conditions action choice on object states and subtask progress [26], and DialogMem links situated
+dialogue to object navigation and question answering [14]. Newer systems model memory as a continuous
+lifecycle instead of a static store. MEMORA splits formation, consolidation, and retrieval across environment,
+entity, activity, and inferred-knowledge memories [8]. WorldLines builds evidence-linked household traces for
+QA and planning [27]. EmbodiedMemory-Bench and APM-Bench test visual state tracking and cross-session
+egocentric persistence [28, 29], and DuplexLedger supervises write, update, ignore, and retain decisions during
+full-duplex speech [30].
+VENOM connects this memory lifecycle directly to live embodied control. As dialogue and physical actions
+run, background consolidation converts raw timelines into episodic, person, object, and semantic stores under a
+commit-before-replace rule. Distinct update rules preserve timestamps, speaker attribution, saved images, and the
+difference between visual sightings and spoken claims. Active work steers what the Visual Interpreter watches,
+new evidence updates memory with provenance intact, and execution outcomes ground subsequent decisions.
+4.4
+Evaluating persistent agency
+Benchmarks related to persistent agency fall into two broad groups. Interactive streaming benchmarks focus on
+timing, interruptions, and conversational memory. Full-Duplex-Bench measures pauses, backchannels, turn tran-
+sitions, and interruptions, and FDB-v3 adds disfluent speech and multi-step tool use [31, 32]. ProactiveVideoQA
+14
+
+
+and ProEvent fold response timing and event-triggered commitments into correctness [33, 25]. StreamArena tests
+perception, historical recall, proactive interaction, and tool use over long video streams [5]. APM-Bench and
+DuplexLedger evaluate persistent memory across egocentric streams and full-duplex speech [29, 30]. Embodied
+benchmarks focus on stateful physical execution instead. DialogMem links memory formation to navigation
+and QA [14], while EmbodiedMemory-Bench evaluates memory updates across long-horizon interactive tasks
+[28]. EmbodiedWorldBench pairs dynamic scenes with trace-grounded scoring [6]. PIFR separates inserted-task
+completion from recovery of the original task [23], and MAGMA-Bench tests persistent task reasoning under
+faults, interruptions, and mission updates in multi-robot teams [34].
+Our evaluation protocol puts these conversational, temporal, memory, and physical demands into one closed-
+loop setting. Each episode combines initial history, continuing responsibilities, mid-execution user requests, and
+sensor-revealed events in an interactive world whose state changes as the agent acts. Frozen obligation bindings
+and separate behavioral metrics over synchronized traces capture responsiveness, work continuity, memory
+updates, grounded fulfillment, duplicate activation, and stale-work revival on the same trajectory.
+5
+Discussion and conclusion
+VENOM treats persistent embodied agency as continuous coordination over one timeline, not a sequence of
+isolated commands. Separating Duties, Missions, Reminders, and Tasks lets a local correction replace the active
+execution while leaving its parent objective and unrelated commitments intact. Late callbacks from canceled
+Tasks go to historical storage instead of modifying live state. Meanwhile, the asynchronous memory service
+keeps episodic events, person and object records, and semantic facts distinct, with timestamps and visual or verbal
+sources attached. Past experience can therefore inform later decisions without being reported as verified current
+state. The evaluation protocol expresses these properties as externally checkable obligations. It scores immediate
+request handling, conditional and timed fulfillment, goal progress, memory use, and truthful reporting separately,
+so fast acknowledgments or API returns cannot mask dropped work.
+The current specification has clear boundaries. Device-affecting Tasks share a single execution slot and do
+not run in parallel across independent subsystems. Environmental transitions are detected from sampled visual
+streams, not continuous high-rate sensing. Memory consolidation, identity disambiguation, and retrieval remain
+limited by the underlying models and the quality of recorded observations. Low-level safety, motion feasibility,
+and controller correctness also stay with registered device providers outside the reasoning runtime.
+Several extensions follow directly from these limits. Resource-aware parallel scheduling would let non-
+conflicting capabilities run together while keeping Task-level isolation. Denser event capture and stronger
+cross-modal verification would improve conditional reminder accuracy and long-term state tracking. As persistent
+work spans multiple users, shared devices, and longer deployments, explicit ownership and governance rules
+will also be needed. The runtime design and evaluation protocol offer a concrete basis for embodied agents that
+handle ongoing user responsibilities without constant restatement or step-by-step control.
+References
+[1] Orantqing, Shengpeng Ji, Junlong Tong, et al. Multimodal Duplex Interaction Agent. arXiv preprint
+arXiv:2609.08977v3, 2026.
+[2] Yingda Shen, Yuxiang Wang, Kunyu Feng, et al. DuplexAgent-RSI: Recursive Harness Improvement for
+Full-Duplex Voice Agent Collaboration. arXiv preprint arXiv:2610.11299v1, 2026.
+[3] Chong Deng, Yunjie Ji, Yuxiang Kong, Xiangang Li, Xu Li, Binbin Zhang, Haina Zhu, and Jianheng Zhuo.
+Qwen-Audio-Agent Technical Report. arXiv preprint arXiv:2609.25195, 2026.
+[4] Xudong Lu, Yang Bo, Jinpeng Chen, et al. AURA: Always-On Understanding and Real-Time Assistance
+via Video Streams. arXiv preprint arXiv:2604.04184v1, 2026.
+[5] Xichen Zhang, Guankai Li, Yinghao Zhu, et al. StreamArena: Toward Continuous, Interactive, and
+Long-Horizon Agentic Streaming Video Understanding. arXiv preprint arXiv:2608.05703, 2026.
+15
+
+
+[6] AMAP CV Lab. ABot-AgentOS: A General Robotic Agent OS with Lifelong Multi-modal Memory. arXiv
+preprint arXiv:2607.10350v3, 2026.
+[7] Tianyu Ding, Aditya Nannapaneni, Bingfan Liu, and Ling Zhang. Always-On Agents: A Survey of Persistent
+Memory, State, and Governance in LLM Agents. arXiv preprint arXiv:2606.30306, 2026.
+[8] Zihao Yu, Xiu Yuan, and Chongjie Zhang. MEMORA: Embodied Action Memory from Egocentric Videos
+for Reasoning and Planning. arXiv preprint arXiv:2607.14252, 2026.
+[9] Lilin Xu, Linyang He, Kaiyuan Hou, Yuang Fan, Minghui Zhao, Xuhai Xu, and Xiaofan Jiang. ProMemAgent:
+Long-Horizon Proactive Assistance with Context-Aware Prospective Memory from Sensory Perceptions.
+arXiv preprint arXiv:2610.27400, 2026.
+[10] Yuanchen Bei, Zhining Liu, Tianxin Wei, Weizhi Zhang, Zhichen Zeng, Philip S. Yu, Hendrik Hamann,
+Jingrui He, and Hanghang Tong.
+Prospective Memory for Proactive LLM Agents.
+arXiv preprint
+arXiv:2611.05731, 2026.
+[11] Joon Sung Park, Joseph C. O’Brien, Carrie J. Cai, et al. Generative Agents: Interactive Simulacra of Human
+Behavior. arXiv preprint arXiv:2304.03442, 2023.
+[12] Charles Packer, Sarah Wooders, Kevin Lin, et al. MemGPT: Towards LLMs as Operating Systems. arXiv
+preprint arXiv:2310.08560, 2023.
+[13] Huajie Tan, Cheng Chi, Xiansheng Chen, et al. RoboOS-NeXT: A Unified Memory-based Framework for
+Lifelong, Scalable, and Robust Multi-Robot Collaboration. arXiv preprint arXiv:2510.26536, 2025.
+[14] SeongJun Jeong, Junghyun Kim, Gi-Cheon Kang, and Byoung-Tak Zhang. DialogMem: Evaluating
+Dialogue-Grounded Embodied Memory in 3D Environments. arXiv preprint arXiv:2610.24767, 2026.
+[15] Joya Chen, Zhaoyang Lv, Shiwei Wu, et al. VideoLLM-online: Online Video Large Language Model for
+Streaming Video. arXiv preprint arXiv:2406.11816, 2024.
+[16] Xiangyu Zeng, Yuandong Yang, Zhiqiu Zhang, et al. OneStreamer: Unifying Perception, Memory, and
+Proactive Response in Streaming Video Interaction. arXiv preprint arXiv:2610.01762, 2026.
+[17] Muye Huang, Lingling Zhang, Xingyu Yu, et al. DuplexOmni: Real-Time Listening, Seeing, Thinking, and
+Speaking for Full-Duplex Interaction. arXiv preprint arXiv:2606.09186, 2026.
+[18] Venus Team, Ant Group and Tsinghua University. Realtime-Venus: A full-duplex interaction system with
+asynchronous delegation. arXiv preprint arXiv:2609.13814, 2026.
+[19] Yuxiang Wang, Shengbo Cai, Zhixian Zhao, et al. Jarvis: Coordination Deserves a Brain of Its Own in
+Agentic Interactive Models. arXiv preprint arXiv:2610.23804, 2026.
+[20] Yang Liu, Weixing Chen, Xinshuai Song, et al.
+PhyAgentOS: A Self-Evolving Operating System
+for Embodied Agents with Decoupled Cognitive Planning and Physical Execution.
+arXiv preprint
+arXiv:2607.16636v1, 2026.
+[21] Gengze Zhou, Yicong Hong, Jiazhao Zhang, et al. NavGPT-3: Harnessing Context in a Hierarchical
+Navigation Runtime. arXiv preprint arXiv:2610.10787, 2026.
+[22] Pengfei Zhou, Yixing Ma, Zhengfeiyang Zhang, et al. REA: A Routed Embodied Agent Runtime for
+Asynchronous Brain-Cerebellum Control. arXiv preprint arXiv:2610.42053, 2026.
+[23] Zerun Liu, Lechao Cheng, Yimin Liu, et al. Preemptive Instruction Following with Resumption. arXiv
+preprint arXiv:2610.35576, 2026.
+[24] Daijin Hu and Xi Wang. RASSG: Repair-Aware Semantic Survival Gating for Streaming Tool Execution.
+arXiv preprint arXiv:2610.14659, 2026.
+16
+
+
+[25] Guanzhen Li, Liangming Pan, and Leye Wang. ProEvent: An Event-centric Benchmark for Proactive
+Agents. arXiv preprint arXiv:2607.17701, 2026.
+[26] Diqi He, Jinbang Guo, Yijun Shen, et al. MOST: Memory of Object States and Task Progress for
+Long-Horizon Mobile Manipulation. arXiv preprint arXiv:2611.00734, 2026.
+[27] Yehang Zhang, Jianchong Su, Haojian Huang, Yifan Chang, Tianhao Zhou, Xinli Xu, Yingjie Xu, Yinchuan
+Li, Zexi Li, and Ying-Cong Chen. WorldLines: Benchmarking and Modeling Long-Horizon Stateful
+Embodied Agents. arXiv preprint arXiv:2606.18847, 2026.
+[28] Lizhou Liang, Xinyu Zhong, Miao Pan, Xiaohe Zhou, Xuanyu Liu, Qinfeng Li, Peng Li, Jintao Chen,
+Xuhong Zhang, and Wenqi Zhang. EmbodiedMemory-Bench: Benchmarking Embodied Memory for
+Long-Horizon Embodied Tasks. arXiv preprint arXiv:2609.28236, 2026.
+[29] Jianguo Huang, Jinming Liu, Qiyao Wang, Liang Xu, Jianhang Li, Zhimian Wen, Mingda Li, Shule Lu,
+Zhicheng Wang, Yuhan Guo, Xin Jin, and Wenjun Zeng. APM-Bench: Benchmarking Cross-session
+Persistent Memory for Egocentric Streaming Video Assistants. arXiv preprint arXiv:2609.37559, 2026.
+[30] Yuxuan Li, Xiangchen Guan, Kunrong Li, Jin Wang, Kaiwen Luo, Yang Xiao, Yufei Guo, Zhisheng Chen,
+Liang Lin, and Kun Wang. DuplexLedger: Benchmarking Transactional Memory in Full-Duplex Speech
+Agents. arXiv preprint arXiv:2610.27581, 2026.
+[31] Guan-Ting Lin, Jiachen Lian, Tingle Li, et al. Full-Duplex-Bench: A Benchmark to Evaluate Full-duplex
+Spoken Dialogue Models on Turn-taking Capabilities. arXiv preprint arXiv:2503.04721, 2025.
+[32] Guan-Ting Lin, Chen Chen, Zhehuai Chen, and Hung-yi Lee. Full-Duplex-Bench-v3: Benchmarking Tool
+Use for Full-Duplex Voice Agents Under Real-World Disfluency. arXiv preprint arXiv:2604.04847, 2026.
+[33] Yueqian Wang, Xiaojun Meng, Yifan Wang, et al. ProactiveVideoQA: A Comprehensive Benchmark
+Evaluating Proactive Interactions in Video Large Language Models. arXiv preprint arXiv:2507.09313,
+2025.
+[34] Loan Bernat, Matthieu Grard, Ariane Herbulot, and Florent Lamiraux. MAGMA-Bench: Evaluating Long-
+Horizon Embodied Agents under Dynamic Tasks and Execution Failures. arXiv preprint arXiv:2610.13534,
+2026.
+17

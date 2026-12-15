@@ -1,0 +1,2057 @@
+Fill in the Blanks: Efficient Cloze-Based User Profiling for Personalized
+Recommendation
+Hongren Wang1, Tianjun Wei2∗, Yingpeng Du3∗, Jie Zhang
+Nanyang Technological University, Singapore
+1hongren001@e.ntu.edu.sg
+2tjwei2-c@my.cityu.edu.hk
+3dyp1993@pku.edu.cn
+Abstract
+Utilizing LLMs to profile users has emerged as a promising
+paradigm for accurate recommendation. However, most exist-
+ing methods rely on free-form profiling, which incurs mas-
+sive computational cost and latency in both the training and
+inference phases. Specifically, exploring user profiles with re-
+inforcement learning (RL) increases computational overhead
+across repeated rollouts, while the token-level autoregression
+of LLMs over millions of users further compounds these costs.
+Notably, we observe that user profiles summarized by LLMs
+are essentially form-free rather than semantic-free, they can
+be covered by a finite set of templates with cloze blanks.
+Motivated by this, we propose ClozeRec, a cloze-based per-
+sonalized user profiling framework that enhances both ef-
+fectiveness and efficiency across training and inference for
+recommendation. Specifically, our framework operates in two
+stages. First, we design an iterative process to distill a domain-
+aware template base from effective free-form profiles, com-
+prehensively covering available profile attributes. Second, we
+use reinforcement learning to train a lightweight policy that
+selects a personalized subset of templates for downstream rec-
+ommendation tasks. By exploiting the shared structure of tem-
+plate filling, we introduce a tree-attention rollout mechanism
+to accelerate training, as cloze-based templates share com-
+mon prefixes across parallel profile generation while requiring
+shorter inputs. At inference, profiles are efficiently instantiated
+by populating the selected templates, avoiding costly autore-
+gressive generation and its excessive high-bandwidth memory
+communication overhead. Extensive experiments on standard
+benchmarks demonstrate that ClozeRec not only drastically
+reduces computational cost but also outperforms state-of-the-
+art recommendation methods.
+Introduction
+Conventional recommender systems typically represent each
+user as a latent vector learned from interaction data. Such rep-
+resentations are inherently opaque, lacking interpretability
+and semantic transparency. The emergence of large language
+models (LLMs) enables users to be represented through
+natural-language profiles that explicitly describe their pref-
+erences and behavioral patterns (Sabouri et al. 2025; Zhang
+∗Corresponding author.
+Copyright © 2027, Association for the Advancement of Artifi-
+cial Intelligence (www.aaai.org). This work is published under the
+CC BY 4.0 license: https://creativecommons.org/licenses/by/4.0/.
+2024), providing a natural foundation for personalized sys-
+tems (Geng et al. 2022; Bao et al. 2023). Existing profile-
+based recommenders broadly fall into two routes according to
+how the generated profile is consumed. In an augmentation-
+oriented pipeline (Wei et al. 2024), LLM-generated user pro-
+files are encoded as auxiliary signals, while recommendation
+remains in a conventional latent space (Ren et al. 2024). Such
+methods retain the scalability of established recommenders
+such as LightGCN (He et al. 2020), by transforming textual
+profiles into graph features or dense representations compati-
+ble with the downstream model. However, this transformation
+obscures the explicit semantics and inspectability that mo-
+tivate textual profiling and the profile generator is typically
+not directly trained with the downstream recommendation
+objective, despite requiring a full LLM generation pass for
+each user. The second route retains user profiles in natural
+language and feeds them directly into LLM-based recom-
+menders (Yue et al. 2023). While preserving their explicit se-
+mantics and enabling direct reasoning over user preferences
+and item information, these profiles remain only coarsely
+tailored to recommendation, as their generation is not fur-
+ther refined by downstream task feedback (Zhou, Dai, and
+Joachims 2024; Kim et al. 2025).
+Recent methods utilize preference optimization or rein-
+forcement learning (RL) to refine profile generators accord-
+ing to downstream recommendation performance (Gao et al.
+2025; Wang et al. 2025; Chen et al. 2026). However, RL over
+free-form profiles is prohibitively expensive since it requires
+sampling and evaluating multiple candidates for each user,
+and every rollout invokes full autoregressive generation for
+variable-length sequences during training. The same bottle-
+neck persists at inference, as instantiating or updating free-
+form profiles requires sequential token-by-token decoding,
+whose memory-bandwidth-bound nature incurs substantial
+latency when applied to large user populations (Yue et al.
+2023; Fu et al. 2024). We revisit what is truly “free” in free-
+form profiling and make a key observation: its freedom lies
+primarily in surface realization rather than semantic scope.
+Although profile descriptions vary substantially across users,
+the underlying preference information can be organized into a
+finite set of profile dimensions. As shown in Figure 1, the cu-
+mulative number of unique dimensions consistently plateaus
+across different user samples. This empirical saturation mo-
+tivates reformulating free-form profiling as personalized di-
+arXiv:2612.16498v1  [cs.IR]  10 Dec 2026
+
+
+0
+20
+40
+60
+80
+Number of users processed
+0
+5
+10
+15
+20
+Cumulative unique
+dimensions
+MovieLens
+K=15
+0
+25
+50
+75
+100
+125
+150
+Number of users processed
+0
+5
+10
+15
+20
+25
+Amazon Books
+K=20
+Figure 1: Profile dimensions saturate as more users are
+processed. We use gpt-5.4-nano to generate free-form
+profiles from user histories and distill them into profile di-
+mensions over 10 independent runs on Movielens and Ama-
+zon Books. The solid line, dark band, and light band show
+the median, interquartile range, and min–max envelope of the
+cumulative number of unique dimensions, respectively. On
+both datasets, the count consistently plateaus across different
+samples. After merging semantically equivalent dimensions,
+we obtain compact bases of K=15 for MovieLens and K=20
+for Amazon Books, indicated by the dashed lines.
+mension selection and cloze filling over a shared, data-driven
+template base.
+Building on this insight, we propose ClozeRec, which
+reformulates task-aligned profiling from open-ended genera-
+tion into personalized dimension selection and cloze comple-
+tion over a shared template base. The framework operates in
+two stages. We first distill a domain-aware base of cloze tem-
+plates from effective free-form profiles, with each template
+corresponding to one profile dimension. Second, we train a
+lightweight policy with Group Relative Policy Optimization
+(GRPO) (Shao et al. 2024; Guo et al. 2025) that selects a
+personalized subset of dimensions for each user, guided by
+rewards from the downstream recommendation task, yielding
+task-optimized rather than generic profiles. Beyond bounding
+the profile space, the cloze formulation itself carries a struc-
+tural property that can be turned into computational gains.
+Since the template base is fixed and shared across the domain,
+the selected dimensions instantiate predefined template seg-
+ments, leaving only the corresponding slot values to be au-
+toregressively decoded. Therefore, we exploit this regularity
+with a tree-attention rollout mechanism (Miao et al. 2024; Cai
+et al. 2024) that organizes parallel rollouts into a prefix tree,
+computing the shared template segments only once across
+branches and thereby reducing the dominant cost of RL ex-
+ploration. At inference, a personalized profile is obtained by
+simply populating the selected templates, sidestepping costly
+autoregressive generation and its excessive high-bandwidth
+memory overhead. Together, ClozeRec turns structure into
+a source of efficiency across training and inference, while its
+data-driven template base and reward-guided selection retain
+the coverage and per-user adaptivity of free-form profiling.
+Our main contributions are summarized as follows:
+• A new perspectiveonfree-formprofiling.Werevealthat
+the freedom of LLM-generated profiles lies in their form
+rather than their content, and empirically demonstrate that
+the underlying profile dimensions saturate into a finite set
+on real-world datasets.
+• An efficiency-centered profiling framework. We pro-
+pose ClozeRec, a cloze-based framework in which an RL
+policy composes task-tailored profiles through dimension
+selection and slot filling. With template segments prede-
+termined, our tree-attention rollout evaluates the common
+scaffold once across parallel GRPO rollouts, cutting ex-
+ploration cost in training and shortening autoregressive
+decoding to slot values at inference.
+• Reward-guided personalization. ClozeRec builds each
+profile from the dimensions the downstream task relies on,
+at a fraction of the cost of free-form profiling. GRPO takes
+rewards directly from the LLM ranker, so selection is
+personalized to each user while generation stays confined
+to a few slot values.
+• Strong empirical results. Extensive experiments show
+that ClozeRec drastically lowers both training and infer-
+ence cost while surpassing state-of-the-art recommenda-
+tion methods.
+Related Work
+LLMs for Recommendation
+LLMs have been integrated into recommender systems at dif-
+ferent stages of the recommendation pipeline, serving as se-
+mantic feature augmentors (Liu et al. 2024), direct candidate
+rankers (Hou et al. 2024), and generative recommenders (Tan
+et al. 2024). Early approaches formulate recommendation as
+a language task (Geng et al. 2022; Bao et al. 2023), while
+subsequent methods either employ LLMs directly for candi-
+date ranking (Yue et al. 2023) or use their world knowledge
+to enrich user and item representations for conventional rec-
+ommenders (Xi et al. 2024; Ren et al. 2024). LLMs have also
+been used to simulate user behavior, as in Agent4Rec (Zhang
+et al. 2024), which equips generative agents with profile,
+memory, and action modules to emulate realistic interac-
+tions. The central role of the profile module in such systems
+highlights natural-language user profiling as an interpretable
+interface between interaction histories and downstream rec-
+ommendation.
+LLM-based User Profiling
+Existing methods commonly prompt LLMs to summa-
+rize user histories into free-form natural-language profiles.
+PALR (Yang et al. 2023) constructs preference profiles from
+watched items and keywords, GPG (Zhang 2024) introduces
+an intermediate profile-generation step for personalization,
+and PURE (Bang and Song 2025) incrementally updates
+profiles from newly observed user feedback. More recent ap-
+proaches further align profile generation with downstream
+recommendation performance through reinforcement learn-
+ing or preference optimization (Gao et al. 2025; Wang et al.
+2025). Despite improved personalization, these methods gen-
+erally retain open-ended profile generation, which produces
+lengthy unstructured contexts and requires costly autoregres-
+sive decoding. Task-aligned approaches additionally generate
+and evaluate multiple candidate profiles during optimization,
+further increasing training cost.
+
+
+Profile Dimension Distillation
+Personalized Dimension Selection
+Tree-Attention Slot Filling
+Interaction
+history
+(+ reviews)
+Free-form
+profiles
+Shared cloze template base
+“This user's preferred genres are ___.”
+“This user's preferred narrative structure is ___.”
+“This user's loyalty toward series is ___.”
+...
+User embedding
+Dimension embeddings
+Dimension
+Selector
+Mask 
+Mask 
+Mask 
+Mask 
+selected
+not selected
+"genre pref", "learning style", 
+"series loyalty", "tone"...
+User data
+Template-based
+dimensions
+Embedding
+model
+Embedding
+model
+policy
+...
+ dimensions
+...
+Policy 
+gradient update
+shared
+prefix
+cloze-based
+template
+"genre": sci-fi, thriller
+"tone": dark
+...
+"narrative": intricate
+...
+LLM
+ranker
+ candidate
+profiles
+Inference
+New user
+data
+Mask 
+Mask 
+Mask 
+Mask 
+...
+Mask 
+Selected dimensions
+Dimension
+Selector
+“This user's preferred genres are sci-fi.”
+“This user's preferred film tone is dark.”
+LLM
+ranker
+1. 
+2. 
+3. 
+...
+...
+User
+Profiling
+Keyword
+Extraction
+& Merging
+Dimension
+template
+masks
+❄️
+❄️
+❄️
+❄️
+❄️
+🔥
+Template slot filling
+❄️
+❄️
+Template 
+slot filling
+❄️
+❄️
+Dimension template masks 
+User profile
+Recommendations
+Figure 2: Overview of ClozeRec. (1) We distill free-form LLM profiles into a saturated set of K dimensions, each realized as
+a cloze template. (2) A lightweight MLP policy samples B candidate masks over these dimensions for each user. (3) Each mask
+is instantiated by filling only the template slots; tree attention exploits the shared template prefixes to reduce B forward passes
+to one, and the frozen LLM ranker scores the resulting profiles to form the reward, which combines NDCG with a bilateral
+range penalty on k(b). (4) At inference, the trained policy selects one mask, and the filled profile conditions the frozen ranker.
+The bottom panel shows an end-to-end example on Amazon Books.
+Methodology
+Overview
+Each user u ∈U is associated with an interaction his-
+tory Hu = (i1, i2, . . . , it) over an item set I, optionally
+accompanied by auxiliary text Ru such as reviews. From
+these user signals, an LLM first generates free-form profiles,
+from which we distill a finite set of K profile dimensions
+D = {d1, . . . , dK}, each realized as a cloze-style template.
+Profiling then reduces to selecting a personalized subset of
+dimensions Su ⊆D and instantiating the corresponding
+templates into a natural-language profile Pu. To align this
+process with the recommendation task, the selection policy
+πθ(m | u) is optimized with the downstream ranking perfor-
+mance of a frozen LLM ranker fLLM as the reward signal,
+so that the resulting profiles are tailored to the recommenda-
+tion task rather than generic description. Figure 2 illustrates
+the overall framework of ClozeRec, which operates in four
+stages. The following subsections detail each component.
+Profile Dimension Distillation
+As established earlier, profile dimensions distilled from free-
+form profiles saturate into a closed set. Each distilled di-
+mension d is converted into a cloze-style template Td: a
+fixed natural-language sentence with a blank to be filled with
+the user-specific value, e.g., “The user’s preferred genre is
+.” Profile construction is thus reduced to completing the
+blanks of the selected templates with values inferred from the
+user’s interaction history, in place of open-ended text gener-
+ation. First, it confines decoding to a handful of slot tokens
+per template, so the per-user inference cost no longer scales
+with profile length. Second, as all users draw from the same
+template base, profiles built from overlapping subsets share
+identical template segments, a structural regularity we later
+exploit to accelerate RL training.
+Personalized Dimension Selection via GRPO
+Effective user profiles are inherently personalized, as their
+value lies in capturing user-specific characteristics to each
+user. Our cloze-based formulation localizes this personaliza-
+tion into a single decision: with the shared base fixed across
+users, per-user variation is fully determined by the selected
+dimension subset, which a lightweight policy can govern.
+However, dimension selection admits no direct supervision,
+as the utility of a subset can only be assessed through the
+ranking performance of the fully instantiated profile, which
+provides an outcome-level, non-differentiable signal. Opti-
+mizing selection against such feedback naturally constitutes
+a RL problem, where the policy takes selection actions and
+receives ranking quality as reward. We adopt GRPO which
+estimates advantages from the relative rewards within a group
+of sampled candidates without training a separate value net-
+work. This also aligns well with our efficiency-oriented set-
+ting, where a group of dimension subsets sampled per user
+can be directly compared by their downstream NDCG to
+update the policy.
+Policy.
+Since the action space is simply which dimen-
+sions to include, we use a lightweight MLP to map the user
+representation together with the K dimension embeddings
+to per-dimension logits zk, yielding selection probabilities
+pk = σ(zk) for each dimension dk, k ∈{1, . . . , K}. The se-
+lection is represented by a binary mask m ∈{0, 1}K, where
+
+
+mk = 1 indicates that dimension dk is included, and the
+policy factorizes as independent Bernoulli variables:
+πθ(m | u) =
+K
+∏︂
+k=1
+p mk
+k
+(1 −pk) 1−mk.
+(1)
+Reward design and policy optimization.
+For each user we
+sample a group of B masks {m(b)}B
+b=1 from the old policy
+πθold, instantiate each into a profile, and evaluate it with the
+downstream ranker fLLM. The reward couples the resulting
+NDCG with our key design, a bilateral range penalty on the
+number of selected dimensions ˆk(b) = ∑︁K
+k=1 m(b)
+k :
+R(b) = NDCG
+(︁
+m(b))︁
+⏞
+⏟⏟
+⏞
+RLLM
+−λ
+[︂
+max
+(︁
+0, τlow −ˆk(b))︁
++ max
+(︁
+0, ˆk(b) −τhigh
+)︁]︂
+.
+(2)
+Unlike a one-sided sparsity term, the two hinges penalize
+subsets that are either too sparse (ˆk(b) < τlow), which under-
+specifies the user, or too dense (ˆk(b) > τhigh), which rein-
+troduces redundant dimensions and inflates inference cost.
+This confines the selection to a compact, informative range
+[τlow, τhigh] without hard-coding a fixed size. The effect of λ
+and the range is analyzed in the experiments.
+Advantages are then obtained by standardizing rewards
+within the group,
+ˆA(b) = R(b) −µR
+σR + δ
+,
+µR =
+1
+B
+∑︁
+b R(b), σR = std
+(︁
+{R(b)}
+)︁
+,
+(3)
+and the policy is updated with the PPO-clipped surrogate
+together with an entropy bonus that encourages exploration,
+where r(b)(θ) = πθ(m(b) |u)/πθold(m(b) |u):
+L(θ) = −1
+B
+B
+∑︂
+b=1
+min
+(︂
+r(b) ˆA(b), clip
+(︁
+r(b), 1−ϵ, 1+ϵ
+)︁ˆA(b))︂
+−βt H(u),
+(4)
+where H(u) = ∑︁K
+k=1 h(pk) is the summed binary entropy
+over the selection probabilities and βt is linearly annealed
+over training. Hyperparameter settings are summarized in
+Appendix of the supplementary material.
+Tree-Attention Reward Rollout
+A defining property of our training scheme is that the opti-
+mization signal originates directly from the downstream task,
+where a candidate profile is judged solely by the ranking per-
+formance induced through a frozen fLLM (Eq. (2)), without
+any surrogate objective in between. This direct coupling,
+however, is precisely what makes RL exploration expensive.
+Since the reward is only defined on fully constructed pro-
+files, every one of the B masks sampled per user must be
+materialized into text before scoring. Under free-form pro-
+filing, this entails B independent autoregressive generations
+per rollout, each decoding a complete profile from scratch.
+Thus, the exploration cost grows linearly with both the group
+size and the profile length, which is exactly why prior work
+resorts to cheaper proxy rewards.
+Prefix-sharing via tree attention.
+Our cloze-based formu-
+lation dissolves this tension. The template base is constructed
+once in the dimension distillation stage (Stage 1 in Figure 2),
+so the text of every template is known in advance. Therefore,
+for any sampled mask, the tokens of its selected templates
+require no generation at all, leaving only the slot values to
+be decoded. Formally, each sampled mask m(b) induces a
+profile
+P (b) =
+⨁︂
+k: m(b)
+k
+=1
+[︁
+Tk ∥sk
+]︁
+,
+(5)
+where ⊕denotes ordered concatenation over the selected
+dimensions, Tk is the fixed text of template k, and sk is its
+filled slot produced by a frozen LLM that reads the user’s his-
+tory and completes the template. This decomposition further
+yields an exploitable invariance. The policy acts only on di-
+mension selection, while slot filling is delegated to the frozen
+LLM and receives no gradient update throughout training.
+For a given user, all slot values can therefore be precom-
+puted once by the same frozen LLM before training and
+merely concatenated during rollouts. Since all B candidates
+draw on the same base, reward evaluation requires no autore-
+gressive decoding and reduces to a single prefill over each
+candidate’s prompt. Redundancy nonetheless persists across
+rollouts: each of the B prefills separately reprocesses the con-
+tent common to the whole group, namely the task instruction,
+the candidate items, and the template scaffold. We eliminate
+exactly this repetition by organizing the B candidates into a
+prefix tree T and applying tree attention.
+To enlarge the shared prefix, we deliberately order the
+ranking prompt so that all user-agnostic content precedes the
+user-specific content: the task instruction and the full can-
+didate list appear before the preference lines, pushing the
+branching point of T as late as possible. The group is then
+merged into one tree-structured prefill, where this shared pre-
+fix forms the root path computed only once, and each branch
+carries only its own dimension lines and slot values. Since
+slot values are precomputed, the per-branch content requires
+no generation, so the group collapses from B forward passes
+into one over T . For each user, a full rollout thus costs ex-
+actly one forward. Letting Lshared denote the tokens common
+to all rollouts and Ls the per-rollout dimension and slot text,
+this reduces the cost per group from O
+(︁
+B (Lshared + Ls)
+)︁
+to O
+(︁
+Lshared + B Ls
+)︁
+; as Ls ≪Lshared in practice, scoring
+an entire group approaches the cost of evaluating one profile
+(see Table 3).
+Inference Stage
+The efficiency gains are not confined to training. At infer-
+ence, the trained policy first selects the learned dimension
+set for the user, and the frozen LLM then populates n slots
+of the assembled templates in a single call conditioned on
+the interaction history. Generation is thereby restricted to
+the slot values alone, while the instruction and template text
+require no decoding and are composed by direct concatena-
+tion. Crucially, these accelerations are not external add-ons
+but inherent to the cloze design.
+
+
+Experiments
+Experimental Setup
+Datasets.
+We evaluate on three public benchmarks from
+distinct domains: MovieLens1, Amazon Books2, and Yelp3.
+We retain users with at least 40 interactions and split them
+8:1:1 at the user level, and compute GRPO rewards on 500
+held-out validation users. More details in the Appendix.
+Baselines and Metrics.
+We compare ClozeRec with
+seven LLM-based user profiling methods. PALR (Yang et al.
+2023), PURE (Bang and Song 2025), UPR (Ramos et al.
+2024), and APG4RecSim (Wanyan et al. 2026) prompt
+LLMs to construct user profiles from interaction histories, re-
+spectively emphasizing profile keywords, incremental profile
+updating, transparent natural-language representations, and
+task-aware attribute extraction. DUET (Chen et al. 2026),
+LettinGO (Wang et al. 2025), and LangPTune (Gao et al.
+2025) further adapt profile generation using downstream
+recommendation feedback through reinforcement learning,
+preference alignment, or end-to-end training. For LangP-
+Tune, we adopt the variant that updates only the profile gen-
+erator while keeping the downstream ranker frozen, consis-
+tent with our setting (denoted as LangPTune-RLSO). For a
+controlled comparison, all methods use the same LLM back-
+bones, candidate construction procedure, and prompt layout
+as ours. We report Hit Ratio at cutoffs ℓ∈3, 5 and nor-
+malized discounted cumulative gain at cutoffs ℓ∈3, 5, 10,
+denoted as HR@ℓand NDCG@ℓrespectively. All results are
+averaged over test users.
+Implementation.
+Profile dimension distillation uses GPT-
+5.4-nano4, yielding K=15, 20, and 18 dimensions on Movie-
+Lens, Amazon Books, and Yelp respectively. To verify that
+ClozeRec is agnostic to the choice of backbone, we ex-
+periment with Qwen3-4B-Instruct (Yang et al. 2025) and
+Gemma3-4B-Instruct (Team et al. 2025), each serving as
+both the frozen ranker and the slot-filling model. The selec-
+tion policy is a lightweight MLP trained with GRPO. The
+selection range [τlow, τhigh] is set per dataset according to
+its dimension count K. All experiments are conducted on a
+single NVIDIA A6000 GPU.
+Overall Performance
+As shown in Table 1, ClozeRec attains the best results on
+most metrics across all three datasets under both backbones,
+outperforming both prompt-based profilers and methods that
+train the generator with downstream feedback, and leading
+on HR@3, NDCG@3, NDCG@5 and NDCG@10 almost
+everywhere. The only exceptions are HR@5, where PURE
+edges ahead on Yelp under Qwen3-4B and on MovieLens and
+Amazon Books under Gemma3-4B. PURE benefits from the
+richer supervision in raw review text, which gives it a slight
+advantage at this shallow cutoff. However, every new re-
+view triggers a fresh extract–summarize–update cycle over
+1https://grouplens.org/datasets/movielens/
+2https://amazon-reviews-2023.github.io/
+3https://www.yelp.com/dataset
+4https://platform.openai.com/docs/models
+an ever-growing profile, making inference costly. The re-
+maining exceptions come from LettinGO and LangPTune-
+RLSO, whereas ClozeRec nonetheless leads on all deeper
+ranking metrics at a fraction of the cost. These gains stem
+from the distilled template base, which provides compre-
+hensive dimension coverage, and the learned policy, which
+tailors a personalized subset to each user, yielding profiles
+that are both compact and aligned with the downstream task.
+Ablation on Dimension Selection Strategies
+To isolate the contribution of personalized dimension selec-
+tion, we compare ClozeRec with four non-learned dimen-
+sion selection strategies in Table 6. Without any profile in-
+formation (Empty), the ranker performs substantially worse,
+confirming that template-based profiles provide useful rec-
+ommendation signals. Among the alternative strategies, All,
+Random, and Global_best achieve broadly comparable per-
+formance despite differing in both the number and identity
+of the selected dimensions. In particular, Global_best, which
+applies a single training-optimal subset to every user, pro-
+vides no consistent advantage over Random. This suggests
+that a globally shared subset cannot adequately capture het-
+erogeneous user preferences. ClozeRec outperforms all four
+strategies on both reported metrics across the three datasets,
+demonstrating that the improvements arise from informed,
+user-specific selection rather than from any particular fixed
+configuration. We report HR@5 and NDCG@5 here for
+space with the remaining metrics in the same trend given
+in the Appendix.
+Efficiency Analysis
+Table 3 compares training and inference efficiency on Ama-
+zon Books, with training costs limited to online optimization.
+Since the only trainable component is a lightweight MLP
+policy (1.97M parameters), ClozeRec never backpropagates
+through a 4B LLM, cutting per-GPU memory from 17–45
+GB across two GPUs to under 14 GB on a single one. Both
+ClozeRec and LettinGO avoid autoregressively generating
+tokens(AR tokens) during training by precomputing profile
+content offline, yet LettinGO still needs 258 minutes of wall-
+clock time because it optimizes the full 4B LLM through
+DPO, whereas ClozeRec completes 100 steps in 56.5s, a
+274× speedup, since only the dimension-selection policy
+is updated. Against the fastest baseline (DUET, 154 min),
+ClozeRec is over 163× faster despite sampling 16× more
+rollouts per user (B=32 vs. 2). Even without tree attention,
+ClozeRec (w/o tree) trains in 8.4 minutes, already an order
+of magnitude faster than all baselines, and tree attention am-
+plifies this by a further ∼9× (8.4 →0.94 min) by eliminating
+redundant prefix computation across rollouts. At inference,
+ClozeRec decodes only 85 AR tokens per user, reducing
+latency to 6.6s and yielding a 3.4× speedup over the fastest
+baseline.
+Hyperparameter Analysis
+Effect of the Range Penalty Weight
+We study how the
+range penalty weight λ in Eq.2, which penalizes the number
+of selected dimensions ˆk, affects both accuracy and profile
+
+
+Backbone
+Model
+MovieLens
+Amazon Books
+Yelp
+HR@3
+HR@5
+N@3
+N@5
+N@10
+HR@3
+HR@5
+N@3
+N@5
+N@10
+HR@3
+HR@5
+N@3
+N@5
+N@10
+Qwen3-4B-
+Instruct-2507
+APG4Recsim
+0.4563
+0.6581
+0.3412
+0.4242
+0.5346
+0.4715
+0.6550
+0.3652
+0.4405
+0.5520
+0.3929
+0.6081
+0.2912
+0.3791
+0.5052
+DUET
+0.4445
+0.6674
+0.3366
+0.4282
+0.5353
+0.4588
+0.7020
+0.3490
+0.4489
+0.5463
+0.4280
+0.6697
+0.3114
+0.4104
+0.5189
+LettinGO
+0.4493
+0.6671
+0.3303
+0.4197
+0.5268
+0.4830
+0.7190
+0.3595
+0.4563
+0.5485
+0.4166
+0.6493
+0.3035
+0.3987
+0.5132
+PALR
+0.3791
+0.5524
+0.2994
+0.3702
+0.5131
+0.3238
+0.5216
+0.2346
+0.3159
+0.4692
+0.3531
+0.5374
+0.2703
+0.3458
+0.4935
+PURE
+0.4670
+0.6646
+0.3497
+0.4307
+0.5390
+0.5085
+0.7120
+0.3928
+0.4762
+0.5803
+0.4469
+0.6777
+0.3263
+0.4204
+0.5261
+UPR
+0.4580
+0.6522
+0.3495
+0.4290
+0.5408
+0.5039
+0.7297
+0.3818
+0.4743
+0.5622
+0.4256
+0.6706
+0.3132
+0.4136
+0.5206
+LangPTune-RLSO
+0.4464
+0.6519
+0.3360
+0.4204
+0.5322
+0.4661
+0.7062
+0.3533
+0.4521
+0.5479
+0.3976
+0.6521
+0.2894
+0.3936
+0.5073
+ClozeRec
+0.5293
+0.7001
+0.4177
+0.4879
+0.5843
+0.5594
+0.7371
+0.4377
+0.5107
+0.5961
+0.4488
+0.6488
+0.3378
+0.4232
+0.5348
+Gemma3-4B-
+Instruct
+APG4Recsim
+0.3058
+0.4250
+0.2180
+0.2973
+0.4566
+0.3130
+0.4503
+0.2245
+0.3073
+0.4617
+0.3123
+0.5033
+0.2188
+0.2968
+0.4553
+DUET
+0.4011
+0.6175
+0.2904
+0.3792
+0.5024
+0.2995
+0.5266
+0.2142
+0.3067
+0.4605
+0.3611
+0.6275
+0.2469
+0.3573
+0.4777
+LettinGO
+0.3600
+0.6050
+0.2658
+0.3643
+0.4995
+0.4350
+0.6300
+0.3296
+0.4097
+0.5340
+0.3250
+0.5700
+0.2449
+0.3452
+0.4875
+PALR
+0.4216
+0.6057
+0.3171
+0.3923
+0.5181
+0.3304
+0.5274
+0.2396
+0.3203
+0.4714
+0.3294
+0.5275
+0.2470
+0.3285
+0.4795
+PURE
+0.4157
+0.6350
+0.3073
+0.3971
+0.5149
+0.3766
+0.6692
+0.2650
+0.3846
+0.4931
+0.3597
+0.6360
+0.2495
+0.3627
+0.4823
+UPR
+0.3734
+0.5716
+0.2733
+0.3539
+0.4909
+0.3805
+0.5810
+0.2862
+0.3679
+0.5024
+0.3706
+0.5640
+0.2704
+0.3487
+0.4886
+LangPTune-RLSO
+0.4160
+0.6079
+0.3044
+0.3828
+0.5081
+0.4769
+0.7089
+0.3397
+0.4350
+0.5300
+0.3976
+0.6474
+0.2819
+0.3841
+0.4988
+ClozeRec
+0.4278
+0.6141
+0.3234
+0.3995
+0.5239
+0.4495
+0.6187
+0.3533
+0.4225
+0.5450
+0.4199
+0.6085
+0.3136
+0.3906
+0.5155
+Table 1: Performance comparison on three datasets with different LLM backbones.
+Strategy
+MovieLens
+Amazon Books
+Yelp
+HR@5 N@5 #Dim HR@5 N@5 #Dim HR@5 N@5 #Dim
+Empty
+0.5003 0.2942
+0
+0.5046 0.2942
+0
+0.4981 0.2865
+0
+All
+0.6457 0.4340
+15
+0.7028 0.4744
+20
+0.5919 0.3763
+18
+Random
+0.6646 0.4449
+6∗
+0.6981 0.4674 10∗0.6455 0.4171 12∗
+Global-best 0.6677 0.4478
+8
+0.6862 0.4616
+8
+0.6166 0.3813
+4
+ClozeRec 0.7001 0.4879
+7∗
+0.7371 0.5107
+9∗
+0.6488 0.4232 13∗
+Table 2: Ablation study of dimension selection strategies.
+#Dim denotes the number of selected profile dimensions. For
+user-varying mask sizes, ∗marks the most frequent value.
+Metric
+DUET† LettinGO† LangPTune† ClozeRec
+w/o tree
+ClozeRec
+Training Efficiency
+# Params
+4B
+4B
+377.5M
+1.97M
+1.97M
+Group size
+2
+1
+2
+32
+32
+AR tok/rollout
+153
+0
+512
+0
+0
+Time/user (s)
+11.52
+9.66
+8.43
+3.10
+0.57
+Wall-clock (min)
+153.8
+257.7
+1,403
+8.4
+0.94
+Peak HBM/GPU (GB)
+45.4
+44.5
+34.7
+13.5
+13.7
+Inference Efficiency
+AR tok/user
+185.5
+1,713
+512
+85
+85
+Latency/user (s)
+7.12
+25–29
+22.6
+7.78
+6.56
+Table 3: Training and inference efficiency on Amazon Books.
+Training measurements cover only online optimization and
+exclude offline preprocessing. Wall-clock time is measured
+over 100 optimization steps. Peak HBM is reported per GPU.
+† denotes methods requiring two GPUs.
+size. Fig. 6 shows the range penalty is essential. With λ=0,
+ˆk grows beyond the upper bound (to 12.6 on Amazon Books
+and 15.0 on Yelp), yet this unconstrained growth does not
+yield the best accuracy. Once the penalty is active, ˆk is con-
+sistently pulled into the target range while HR@1 improves,
+rising by up to 5.6% on Amazon Books (λ=0.001) and 9.7%
+on Yelp (λ=0.005) over the unpenalized setting. The range
+penalty thus acts as a regularizer, pruning redundant tem-
+plates that the unpenalized policy would otherwise select
+and yielding more compact, better-aligned profiles.
+0
+0.001
+0.005
+0.01
+0.02
+0.05
+0.1
+0.5
+1.0
+Range penalty weight λ
+0
+2
+4
+6
+8
+10
+12
+14
+Selected templates kˆ
+kˆ (weighted)
+HR@1
+τhigh =12
+τhigh =12
+τlow =3
+τlow =3
+0.21
+0.22
+0.23
+0.24
+0.25
+0.26
+0.27
+HR@1
+best
+best
+(a) Amazon Books
+0
+0.001
+0.005
+0.01
+0.02
+0.05
+0.1
+0.5
+1.0
+Range penalty weight λ
+0.0
+2.5
+5.0
+7.5
+10.0
+12.5
+15.0
+Selected templates kˆ
+kˆ (weighted)
+HR@1
+τhigh =12
+τhigh =12
+τlow =3
+τlow =3
+0.155
+0.160
+0.165
+0.170
+0.175
+0.180
+0.185
+HR@1
+best
+best
+(b) Yelp
+Figure 3: Effect of the range penalty weight λ on two datasets.
+Bars on the left axis show the number of selected dimensions
+k, while the line on the right axis shows HR@1.
+RECENT HISTORY 
+The Pharmacy ★5; Nada ★4; Bastion ★5; GARY'S ON Main ★5 ...
+——— Cocktail Bars, Nightlife, with mixed cuisines
+→ target: Brixx (wings, pizza, sandwiches)                    LIKED
+WHAT IT LEFT OUT — AND WHY THAT'S
+REASONABLE
+○
+dietary_accommodations — kept for 91% of all
+users
+no diet-driven throughline across French,
+Mexican, Tex‑Mex, Indian, Southern venues
+91%
+○
+cuisines_and_food_categories 
+cuisine varies venue to venue; the venue's
+nightlife register is the actual constant
+93%
+○
+beverage_centered_experiences
+this is the coffee‑house version of "drinks" — not
+this user's signal 
+34%
+"The coffee‑and‑bakery regular"
+user PeAsdB…cEJw
+41% of history = Coffee / Bakery
+NDCG@5 = 1.00
+kept 13 / 18 dims
+RECENT HISTORY 
+Nook Bakery & Coffee Bar ★5; Bar Bombón ★5; Hummus Grill ★3...
+——— Bakeries, Specialty cafes and vegeterian options
+→ target: The Kettle Black (bagels, bakery)                  LIKED
+WHAT THE POLICY KEPT — RAREST SIGNAL FIRST
+●
+beverage_centered_experiences
+"coffee and tea‑centered experiences"                
+34%
+●
+dietary_accommodations
+"vegetarian and plant‑based options"
+91%
+●
+business_categories_and_formats
+"coffee shops, bakeries, and casual dining"
+86%
+●
+price_level_and_spending
+"price‑conscious and value‑driven"
+92%
+WHAT IT LEFT OUT — AND WHY THAT'S
+REASONABLE
+○
+venue_ambience_and_vibe
+the bar regular's top signal — no "upscale
+nightlife" read anywhere in a bakery/juice‑bar
+history
+36%
+○
+nightlife_settings
+zero bars/lounges — the dimension has nothing
+to say
+26%
+○
+outings_paired_with_activities
+coffee/bakery visits are quick errands, not
+planned "outings" with entertainment
+25%
+WHAT THE POLICY KEPT — RAREST SIGNAL FIRST
+●
+nightlife_settings — 2nd‑rarest dim in domain
+"cocktail and whiskey‑focused lounges"                
+26%
+●
+venue_ambience_and_vibe
+"upscale nightlife with refined cocktails"
+36%
+●
+outings_paired_with_activities
+"dining paired with live music or entertainment"
+25%
+●
+business_categories_and_formats
+"bars, lounges, and American‑style eateries"
+86%
+"The cocktail‑and‑gastropub regular"
+user p6xVbD…E57w
+55% of history = Bars / Nightlife
+NDCG@5 = 1.00
+kept 11 / 18 dims
+Figure 4: Case study on Yelp. For each user, we show
+four representative kept dimensions and three representa-
+tive dropped dimensions out of 18 total; percentages denote
+the base rate at which each dimension is selected across all
+test users.
+Does the Policy Learn Genuine Personalization?
+A natural concern is that the selection policy might collapse
+to a fixed dimension subset for all users, which would make
+“personalized” selection illusory. We examine the selected
+
+
+Method (words) / Abbreviated profile
+Target: “The Justice of Kings” (debut grimdark political fantasy; GT: like)
+LangPTune-RLSO (198 total; 92 shown) The user enjoys science fiction and fantasy, particularly strong action and well-developed worlds.
+They consistently rate books in the 4.0 range, indicating solid enjoyment but not a “must-read” level[. . . ] They prefer military operations,
+space battles, and strategic conflict and a fast pace. While action is important, the user also values well-developed characters[. . . ]‡ Invested
+in established series and continuity†, including Dark Age and Imperial Marines. They appreciate signed copies because several books were
+won through giveaways[. . . ] This suggests they value author connection[. . . ]‡
+LettinGO (1,016 total; 95 shown) The user strongly prefers science fiction and fantasy, especially space opera, military conflict,
+action-driven plots, and detailed world-building. Science fiction appears in over 30 entries, while fantasy appears in 15+ entries. Key
+subgenre interests include space opera, military and war themes, epic world-building[. . . ]‡ They prefer epic settings, militarized futures, fast
+pacing, and high-stakes conflict. What the user dislikes and the inferred rule suggest a preference for dynamic plots[. . . ]‡ Repeatedly
+engages with established series†, including Star Carrier and The Revenger Series. Rules assign a debut author a neutral prediction.
+Prediction confidence is 85–90%[. . . ]‡
+ClozeRec (155 total; 62 slot-fill words shown) [. . . ] science fiction and fantasy with military action; space warfare, technological
+transcendence, and supernatural conflict; strict, consistently high ratings; logical worldbuilding and scientific plausibility; fast, relentless, and
+action-driven with minimal downtime; gritty, immersive, and morally complex with high stakes; high-stakes action and immersive
+worldbuilding; survival, rebellion, and technological transcendence; diverse, morally ambiguous characters. [. . . ]
+Table 4: Qualitative comparison for the same user and target. Underlined spans indicate overlapping coverage across methods;
+italicized spans contradict the ground truth or the user’s history. Bold spans marked with † denote valid information covered by
+free-form profiles but omitted by ClozeRec; spans marked with ‡ denote low-value or redundant content. Bracketed ellipses
+([. . . ]) indicate omitted content, including truncated spans and repeated template prefixes(“The user’s preferred X is . . . ”).
+1
+25
+50
+Users (sorted by number of selected dimensions)
+genre
+audience age
+rating strictness
+format
+learning style
+language
+reading goal
+topic
+emotional attachment focus
+series loyalty
+tone intelligence
+faith tone
+representation
+pacing momentum
+stakes
+evidence rigor
+narrative structure
+emotional payoff
+storytelling craft
+romance style
+selected
+not selected
+0
+20
+40
+60
+Users selecting (%)
+mean = 52%
+high (≥55%)
+medium (40-55%)
+low (<40%)
+Figure 5: ClozeRec learns personalized, non-degenerate se-
+lections on Amazon Books. Left: selected dimensions per
+user for 50 users. Right: per-dimension selection frequency.
+subsets of all 2,594 test users on Amazon Books (K=20). As
+shown in the right of Figure 5, every dimension is selected by
+23% – 64% of users: no dimension is chosen by all users or ig-
+nored by all, indicating that the policy actively discriminates
+among users rather than defaulting to a fixed set. The left side
+visualizes the selections of a representative sample of users,
+which form scattered, user-specific patterns rather than the
+vertical stripes that a collapsed policy would produce. Quan-
+titatively, 2,589 of the 2,594 users (99.8%) receive a unique
+dimension subset, and the most frequent subset is shared by
+only two users. Together with varying per-user subset sizes
+(mean 10.4, ranging from 1 to 17), these results confirm that
+ClozeRec produces genuinely personalized profiles rather
+than a degenerate shared template.
+Does the Policy Actually Read the User?
+Figure 6b presents two Yelp users with contrasting prefer-
+ences. The selections diverge exactly where the histories do:
+the bar regular retains nightlife- and ambience-related di-
+mensions that the bakery regular drops, and vice versa for
+beverage- and dietary-related ones. Notably, dimensions kept
+by nearly all other users are dropped for the bar regular, con-
+firming that the policy learns fine-grained selection grounded
+in individual behavior rather than a popularity-driven tem-
+plate.
+Does the Policy Generate Useful User Profiles?
+Table 4 qualitatively compares profiles generated for the same
+Amazon Books user. The two free-form baselines produce far
+longer descriptions, with LangPTune-RLSO generating 198
+words and LettinGO generating 1,016 words, while intro-
+ducing redundant statements and several claims that contra-
+dict the observed interaction history. In contrast, ClozeRec
+constructs a 100-word profile from 13 selected dimensions,
+of which only 81 slot-filling words require autoregressive
+generation, yet still captures the signals most relevant to the
+held-out target. Notably, the policy drops established-series
+preference here because the target is the debut of a new
+series, which illustrates that the personalized dimension se-
+lection can suppress valid but target-irrelevant information.
+Full uncondensed profiles are provided in the Appendix.
+Conclusion
+We presented ClozeRec, which replaces free-form user-
+profile generation with personalized selection and filling of
+reusable cloze templates. By reusing shared prompt prefixes
+across policy rollouts, ClozeRec reduces profiling cost while
+retaining user-specific preferences. Experiments on three
+datasets demonstrate consistent ranking improvements and
+substantial gains in training and inference efficiency.
+
+
+References
+Bang, S.; and Song, H. 2025.
+LLM-based User Profile
+Management for Recommender System.
+arXiv preprint
+arXiv:2502.14541.
+Bao, K.; Zhang, J.; Zhang, Y.; Wang, W.; Feng, F.; and He, X.
+2023. TALLRec: An Effective and Efficient Tuning Frame-
+work to Align Large Language Model with Recommenda-
+tion. In Proceedings of the 17th ACM Conference on Rec-
+ommender Systems (RecSys), 1007–1014.
+Cai, T.; Li, Y.; Geng, Z.; Peng, H.; Lee, J. D.; Chen, D.; and
+Dao, T. 2024. Medusa: Simple LLM Inference Acceleration
+Framework with Multiple Decoding Heads. In Proceedings
+of the 41st International Conference on Machine Learning
+(ICML).
+Chen, Y.; Sun, Y.; Wang, L.; Yang, F.; Zhao, P.; Hong, M.;
+Dong, Y.; He, M.; Hu, N.; Zhang, J.; Dai, Z.; Zhan, Y.;
+Han, W.; Sun, H.; Lin, Q.; Deng, W.; Sun, F.; Zhang, Q.;
+Rajmohan, S.; and Zhang, D. 2026. DUET: Joint Explo-
+ration of User Item Profiles in Recommendation System.
+arXiv:2604.13801.
+Fu, Y.; Bailis, P.; Stoica, I.; and Zhang, H. 2024. Break the
+sequential dependency of LLM inference using LOOKA-
+HEAD DECODING.
+In Proceedings of the 41st In-
+ternational Conference on Machine Learning, ICML’24.
+JMLR.org.
+Gao, Z.; Zhou, J.; Dai, Y.; and Joachims, T. 2025. LangP-
+Tune: Optimizing Language-based User Profiles for Recom-
+mendation. In Proceedings of the 34th ACM International
+Conference on Information and Knowledge Management,
+CIKM ’25, 707–717. New York, NY, USA: Association for
+Computing Machinery. ISBN 9798400720406.
+Geng, S.; Liu, S.; Fu, Z.; Ge, Y.; and Zhang, Y. 2022. Rec-
+ommendation as Language Processing (RLP): A Unified Pre-
+train, Personalized Prompt & Predict Paradigm (P5). In Pro-
+ceedings of the 16th ACM Conference on Recommender Sys-
+tems (RecSys), 299–315.
+Guo, D.; Yang, D.; Zhang, H.; et al. 2025. DeepSeek-R1:
+Incentivizing Reasoning Capability in LLMs via Reinforce-
+ment Learning. arXiv preprint arXiv:2501.12948.
+He, X.; Deng, K.; Wang, X.; Li, Y.; Zhang, Y.; and Wang, M.
+2020. LightGCN: Simplifying and Powering Graph Convo-
+lution Network for Recommendation. In Proceedings of the
+43rd International ACM SIGIR Conference on Research and
+Development in Information Retrieval (SIGIR), 639–648.
+Hou, Y.; Zhang, J.; Lin, Z.; Lu, H.; Xie, R.; McAuley, J.;
+and Zhao, W. X. 2024. Large Language Models are Zero-
+Shot Rankers for Recommender Systems. In Advances in
+Information Retrieval: 46th European Conference on Infor-
+mation Retrieval, ECIR 2024, Glasgow, UK, March 24–28,
+2024, Proceedings, Part II, 364–381. Berlin, Heidelberg:
+Springer-Verlag. ISBN 978-3-031-56059-0.
+Kim, J.; Kim, H.; Cho, H.; Kang, S.; Chang, B.; Yeo, J.; and
+Lee, D. 2025. Review-driven Personalized Preference Rea-
+soning with Large Language Models for Recommendation.
+In Proceedings of the 48th International ACM SIGIR Confer-
+ence on Research and Development in Information Retrieval,
+SIGIR ’25, 1697–1706. New York, NY, USA: Association
+for Computing Machinery. ISBN 9798400715921.
+Liu, Q.; Chen, N.; Sakai, T.; and Wu, X.-M. 2024. ONCE:
+Boosting Content-based Recommendation with Both Open-
+and Closed-source Large Language Models. In Proceed-
+ings of the 17th ACM International Conference on Web
+Search and Data Mining, WSDM ’24, 452–461. New York,
+NY, USA: Association for Computing Machinery.
+ISBN
+9798400703713.
+Miao, X.; Oliaro, G.; Zhang, Z.; Cheng, X.; Wang, Z.; Zhang,
+Z.; Wong, R. Y. Y.; Zhu, A.; Yang, L.; Shi, X.; Shi, C.; Chen,
+Z.; Arfeen, D.; Abhyankar, R.; and Jia, Z. 2024. SpecIn-
+fer: Accelerating Generative Large Language Model Serving
+with Tree-based Speculative Inference and Verification. In
+Proceedings of the 29th ACM International Conference on
+Architectural Support for Programming Languages and Op-
+erating Systems (ASPLOS).
+Ramos, J.; Rahmani, H. A.; Wang, X.; Fu, X.; and Lipani,
+A. 2024. Transparent and Scrutable Recommendations Us-
+ing Natural Language User Profiles. In Ku, L.-W.; Martins,
+A.; and Srikumar, V., eds., Proceedings of the 62nd Annual
+Meeting of the Association for Computational Linguistics
+(Volume 1: Long Papers), 13971–13984. Bangkok, Thailand:
+Association for Computational Linguistics.
+Ren, X.; Wei, W.; Xia, L.; Su, L.; Cheng, S.; Wang, J.; Yin,
+D.; and Huang, C. 2024. Representation Learning with Large
+Language Models for Recommendation. In Proceedings of
+the ACM Web Conference (WWW).
+Sabouri, M.; Mansoury, M.; Lin, K.; and Mobasher, B. 2025.
+Temporal User Profiling with LLMs: Balancing Short-Term
+and Long-Term Preferences for Recommendations. arXiv
+preprint arXiv:2508.08454.
+Shao, Z.; Wang, P.; Zhu, Q.; Xu, R.; Song, J.; Bi, X.; Zhang,
+H.; Zhang, M.; Li, Y.; Wu, Y.; and Guo, D. 2024. DeepSeek-
+Math: Pushing the Limits of Mathematical Reasoning in
+Open Language Models. arXiv preprint arXiv:2402.03300.
+Tan, J.; Xu, S.; Hua, W.; Ge, Y.; Li, Z.; and Zhang, Y. 2024.
+IDGenRec: LLM-RecSys Alignment with Textual ID Learn-
+ing. In Proceedings of the 47th International ACM SIGIR
+Conference on Research and Development in Information
+Retrieval, SIGIR ’24, 355–364. New York, NY, USA: Asso-
+ciation for Computing Machinery. ISBN 9798400704314.
+Team, G.; Kamath, A.; Ferret, J.; Pathak, S.; Vieillard, N.;
+Merhej, R.; Perrin, S.; Matejovicova, T.; Ramé, A.; Rivière,
+M.; Rouillard, L.; Mesnard, T.; Cideron, G.; bastien Grill,
+J.; Ramos, S.; Yvinec, E.; Casbon, M.; Pot, E.; Penchev, I.;
+Liu, G.; Visin, F.; Kenealy, K.; Beyer, L.; Zhai, X.; Tsitsulin,
+A.; Busa-Fekete, R.; Feng, A.; Sachdeva, N.; Coleman, B.;
+Gao, Y.; Mustafa, B.; Barr, I.; Parisotto, E.; Tian, D.; Eyal,
+M.; Cherry, C.; Peter, J.-T.; Sinopalnikov, D.; Bhupatiraju,
+S.; Agarwal, R.; Kazemi, M.; Malkin, D.; Kumar, R.; Vi-
+lar, D.; Brusilovsky, I.; Luo, J.; Steiner, A.; Friesen, A.;
+Sharma, A.; Sharma, A.; Gilady, A. M.; Goedeckemeyer,
+A.; Saade, A.; Feng, A.; Kolesnikov, A.; Bendebury, A.;
+Abdagic, A.; Vadi, A.; György, A.; Pinto, A. S.; Das, A.;
+Bapna, A.; Miech, A.; Yang, A.; Paterson, A.; Shenoy, A.;
+Chakrabarti, A.; Piot, B.; Wu, B.; Shahriari, B.; Petrini, B.;
+
+
+Chen, C.; Lan, C. L.; Choquette-Choo, C. A.; Carey, C.;
+Brick, C.; Deutsch, D.; Eisenbud, D.; Cattle, D.; Cheng,
+D.; Paparas, D.; Sreepathihalli, D. S.; Reid, D.; Tran, D.;
+Zelle, D.; Noland, E.; Huizenga, E.; Kharitonov, E.; Liu,
+F.; Amirkhanyan, G.; Cameron, G.; Hashemi, H.; Klimczak-
+Plucińska, H.; Singh, H.; Mehta, H.; Lehri, H. T.; Hazimeh,
+H.; Ballantyne, I.; Szpektor, I.; Nardini, I.; Pouget-Abadie, J.;
+Chan, J.; Stanton, J.; Wieting, J.; Lai, J.; Orbay, J.; Fernandez,
+J.; Newlan, J.; yeong Ji, J.; Singh, J.; Black, K.; Yu, K.; Hui,
+K.; Vodrahalli, K.; Greff, K.; Qiu, L.; Valentine, M.; Coelho,
+M.; Ritter, M.; Hoffman, M.; Watson, M.; Chaturvedi, M.;
+Moynihan, M.; Ma, M.; Babar, N.; Noy, N.; Byrd, N.; Roy, N.;
+Momchev, N.; Chauhan, N.; Sachdeva, N.; Bunyan, O.; Bo-
+tarda, P.; Caron, P.; Rubenstein, P. K.; Culliton, P.; Schmid, P.;
+Sessa, P. G.; Xu, P.; Stanczyk, P.; Tafti, P.; Shivanna, R.; Wu,
+R.; Pan, R.; Rokni, R.; Willoughby, R.; Vallu, R.; Mullins,
+R.; Jerome, S.; Smoot, S.; Girgin, S.; Iqbal, S.; Reddy, S.;
+Sheth, S.; Põder, S.; Bhatnagar, S.; Panyam, S. R.; Eiger, S.;
+Zhang, S.; Liu, T.; Yacovone, T.; Liechty, T.; Kalra, U.; Evci,
+U.; Misra, V.; Roseberry, V.; Feinberg, V.; Kolesnikov, V.;
+Han, W.; Kwon, W.; Chen, X.; Chow, Y.; Zhu, Y.; Wei, Z.;
+Egyed, Z.; Cotruta, V.; Giang, M.; Kirk, P.; Rao, A.; Black,
+K.; Babar, N.; Lo, J.; Moreira, E.; Martins, L. G.; Sanseviero,
+O.; Gonzalez, L.; Gleicher, Z.; Warkentin, T.; Mirrokni, V.;
+Senter, E.; Collins, E.; Barral, J.; Ghahramani, Z.; Hadsell,
+R.; Matias, Y.; Sculley, D.; Petrov, S.; Fiedel, N.; Shazeer, N.;
+Vinyals, O.; Dean, J.; Hassabis, D.; Kavukcuoglu, K.; Fara-
+bet, C.; Buchatskaya, E.; Alayrac, J.-B.; Anil, R.; Dmitry;
+Lepikhin; Borgeaud, S.; Bachem, O.; Joulin, A.; Andreev,
+A.; Hardin, C.; Dadashi, R.; and Hussenot, L. 2025. Gemma
+3 Technical Report. arXiv:2503.19786.
+Wang, L.; Zhang, D.; Yang, F.; Zhao, P.; Liu, J.; Zhan, Y.;
+Sun, H.; Lin, Q.; Deng, W.; Zhang, D.; et al. 2025. Lettingo:
+Explore user profile generation for recommendation system.
+In Proceedings of the 31st ACM SIGKDD Conference on
+Knowledge Discovery and Data Mining V. 2, 2985–2995.
+Wanyan, X.; Ma, C.; Hettiachchi, D.; Xu, Z.; and Chan, J.
+2026. Task-Aware Automated User Profile Generation for
+Recommendation Simulation Using Large Language Mod-
+els. In Proceedings of the 49th International ACM SIGIR
+Conference on Research and Development in Information
+Retrieval, SIGIR ’26, 1937–1947. New York, NY, USA: As-
+sociation for Computing Machinery. ISBN 9798400725999.
+Wei, W.; Ren, X.; Tang, J.; Wang, Q.; Su, L.; Cheng, S.;
+Wang, J.; Yin, D.; and Huang, C. 2024. LLMRec: Large
+Language Models with Graph Augmentation for Recommen-
+dation. In Proceedings of the 17th ACM International Con-
+ference on Web Search and Data Mining (WSDM), 806–815.
+Xi, Y.; Liu, W.; Lin, J.; Zhu, J.; Chen, B.; Tang, R.; Zhang,
+W.; Zhang, R.; and Yu, Y. 2024. Towards Open-World Rec-
+ommendation with Knowledge Augmentation from Large
+Language Models. In Proceedings of the 18th ACM Confer-
+ence on Recommender Systems (RecSys).
+Yang, A.; Li, A.; Yang, B.; Zhang, B.; Hui, B.; Zheng, B.;
+Yu, B.; Gao, C.; Huang, C.; Lv, C.; Zheng, C.; Liu, D.; Zhou,
+F.; Huang, F.; Hu, F.; Ge, H.; Wei, H.; Lin, H.; Tang, J.; Yang,
+J.; Tu, J.; Zhang, J.; Yang, J.; Yang, J.; Zhou, J.; Zhou, J.;
+Lin, J.; Dang, K.; Bao, K.; Yang, K.; Yu, L.; Deng, L.; Li,
+M.; Xue, M.; Li, M.; Zhang, P.; Wang, P.; Zhu, Q.; Men,
+R.; Gao, R.; Liu, S.; Luo, S.; Li, T.; Tang, T.; Yin, W.; Ren,
+X.; Wang, X.; Zhang, X.; Ren, X.; Fan, Y.; Su, Y.; Zhang,
+Y.; Zhang, Y.; Wan, Y.; Liu, Y.; Wang, Z.; Cui, Z.; Zhang,
+Z.; Zhou, Z.; and Qiu, Z. 2025. Qwen3 Technical Report.
+arXiv:2505.09388.
+Yang, F.; Chen, Z.; Jiang, Z.; Cho, E.; Huang, X.; and Lu, Y.
+2023. PALR: Personalization Aware LLMs for Recommen-
+dation. arXiv preprint arXiv:2305.07622.
+Yue, Z.; Rabhi, S.; de Souza Pereira Moreira, G.; Wang, D.;
+and Oldridge, E. 2023. LlamaRec: Two-Stage Recommen-
+dation using Large Language Models for Ranking. In PGAI
+Workshop at CIKM.
+Zhang, A.; Chen, Y.; Sheng, L.; Wang, X.; and Chua, T.-
+S. 2024. On Generative Agents in Recommendation. In
+Proceedings of the 47th International ACM SIGIR Confer-
+ence on Research and Development in Information Retrieval
+(SIGIR).
+Zhang, J. 2024. Guided Profile Generation Improves Person-
+alization with Large Language Models. In Findings of the
+Association for Computational Linguistics: EMNLP 2024,
+4005–4016.
+Zhou, J.; Dai, Y.; and Joachims, T. 2024.
+Language-
+based user profiles for recommendation.
+arXiv preprint
+arXiv:2402.15623.
+
+
+Appendix
+Tables
+Table 5 is the summary of hyperparameters of GRPO policy.
+Table 6 shows the full metrics of ablation on dimension
+selection strategies.
+Datasets
+We evaluate on three public benchmarks from distinct do-
+mains: MovieLens5, Amazon Books6, and Yelp7. We retain
+users with at least 40 interactions and split them 8:1:1 at
+the user level, and compute GRPO rewards on 500 held-out
+validation users. For each user, the held-out positive is an
+item rated ≥4, and the remaining interactions form the his-
+tory. Each ranking instance contains 10 candidates, pairing
+the positive with negatives sampled from a global item pool
+that excludes the user’s interacted items, mixing category-
+matched and randomly drawn negatives, with the positive
+placed at a random position to avoid position bias.
+Does the Policy Actually Read the User?
+Figure 6 presents case studies on MovieLens and Yelp, il-
+lustrating how the learned policy composes distinct profiles
+for users with different behavioral patterns. Across both do-
+mains, the selected subsets diverge exactly where the histo-
+ries do, and the policy readily discards dimensions that are
+near-universal among other users when they carry no signal
+for the individual at hand.
+Figure 6a contrasts two MovieLens users. The left user has
+an unbroken run of 23 animated classics, the right over 40
+horror titles; ClozeRec keeps 8 of 15 dimensions for both,
+yet the two subsets differ substantially. The animation fan
+retains animation_preference and comedy_tone
+— the latter the rarest dimension in the domain, selected
+for only 10% of users — while dropping film_era de-
+spite it being kept for 91% of all users, since a run span-
+ning 1937 to 2000 has no era to name. The horror fan
+shows the exact reverse, keeping film_era to capture
+a 1990s concentration and discarding both animation and
+comedy dimensions, which find no support in a history
+of 74 films without a single animated title. Most tellingly,
+reliance_on_reputation_cues is retained for both
+users but instantiated with opposite values, “low” versus
+“strong”, showing that selection and slot filling jointly adapt:
+the same dimension can serve two users while carrying con-
+tradictory content. These patterns confirm that the policy
+grounds its decisions in each user’s actual history rather than
+in dimension popularity, dropping even near-universal di-
+mensions when they carry no signal.
+Figure 6b presents two Yelp users with contrasting pref-
+erences to illustrate how the trained policy tailors dimension
+selection. The left user frequents cocktail bars and gastrop-
+ubs (55% of history), while the right user favors coffee shops
+and bakeries (41% of history); ClozeRec selects 11 and 13
+5https://grouplens.org/datasets/movielens/
+6https://amazon-reviews-2023.github.io/
+7https://www.yelp.com/dataset
+Symbol
+Description
+Value
+B
+Group size (masks per user)
+32
+ϵ
+PPO clip range
+0.2
+βstart
+Initial entropy coefficient
+0.05
+βend
+Final entropy coefficient (annealed)
+0.005
+λ
+Range penalty weight
+0.005
+c
+Logit-clip bound (tanh squash)
+3.0
+δ
+Standardization stability constant
+10−6
+Table 5: GRPO training hyperparameters.
+out of 18 dimensions respectively, both achieving NDCG@5
+= 1.0.
+The bar regular retains nightlife_settings (26%
+base rate) and venue_ambience_and_vibe (36%),
+which align with the user’s history, whereas the bakery
+regular drops both, as neither bars nor upscale venues
+appear in a coffee-and-bakery history. The reverse holds
+for beverage_centered_experiences (34%) and
+dietary_accommodations (91%), which the bakery
+regular keeps to reflect coffee-centric habits and vege-
+tarian inclinations but the bar regular discards, since no
+consistent dietary signal emerges from a history covering
+diverse cuisines. Notably, dietary_accommodations
+and cuisines_and_food_categories (93%) are
+kept by the vast majority of users yet dropped specifically
+for the bar regular, confirming that the policy learns per-
+sonalized, fine-grained selection grounded in each user’s be-
+havioral patterns rather than applying a popularity-driven
+template.
+Does the Policy Generate Useful User Profiles?
+Table 7 compares three profiles built from the same 50-book
+history. LettinGO’s 1,016-word generation restates the user’s
+genre (science fiction and fantasy) sixteen times with a fact
+true of 86% of the history and therefore useless for discrim-
+inating among candidates, while never once mentioning the
+moral, political, or justice-related vocabulary that character-
+izes the held-out target, a debut grimdark political fantasy.
+ClozeRec instead spends its far smaller budget on the distin-
+guishing texture: two dimensions, tone_intelligence
+(“gritty, immersive, and morally complex with high stakes”)
+and representation (“diverse, complex, and morally
+ambiguous characters”), supply in fifteen words the only
+moral-complexity signal present in any profile.
+The contrast is sharpest in what ClozeRec omits. Both
+free-form baselines correctly surface the user’s series loyalty,
+a genuine and verifiable pattern spanning several multi-book
+franchises, and LettinGO encodes it as an explicit rule that
+predicts neutral for unknown or debut authors. Applied to
+this target — a first book by a new author — that rule points
+the wrong way. ClozeRec left series_loyalty out of
+its selected subset entirely, not because the signal is unex-
+tractable, but because it is actively misleading here. Selection
+therefore does more than compress: it suppresses valid but
+counterproductive evidence that free-form generation, lack-
+ing any mechanism to withhold, faithfully reproduces.
+
+
+RECENT HISTORY 
+Toy Story ★5; Yellow Submarine ★5; Lion King ★5; Snow White and
+the Seven Dwarfs ★4;...
+——— Animation, Comedy and Musical
+→ target: Amélie                                                            LIKED
+RECENT HISTORY 
+Frankenstein ★4; The Faculty ★5; Scream ★5;Psycho ★5; ...         
+——— Horror, Thriller, Mystery
+→ target: The Haunting (1999)                                      LIKED
+WHAT THE POLICY KEPT
+●
+film_era — dropped for the animation fan, above
+"strong affinity for 1990s horror films"
+91%
+●
+tone_and_mood
+"eerie, suspenseful, and psychologically intense"
+32%
+●
+narrative_depth_and_complexity
+"complex, layered, with moral ambiguity and
+psychological depth" — opposite of the animation
+fan's "simple, clear"
+56%
+●
+reliance_on_reputation_cues
+"strong" — opposite reading from the animation
+fan's "low"
+42%
+WHAT THE POLICY KEPT
+●
+animation_preference 
+"deep affection for classic and family‑friendly
+animation"
+22%
+●
+comedy_tone — rarest dim overall, 10%
+"absurdist, surreal, or self‑aware humor" —
+matches Spaceballs, Monty Python, South Park,
+Roger Rabbit
+10%
+●
+presentation_style
+"whimsical and imaginative visuals"
+46%
+●
+reliance_on_reputation_cues
+"low"
+42%
+"The Disney‑animation completionist"
+user 32915
+23 straight animated classics
+NDCG@5 = 1.00
+kept 8 / 15 dims
+WHAT IT LEFT OUT
+○
+film_era — kept for 91% of all users, the single most
+common dim
+the animated run spans Snow White (1937) to
+Chicken Run (2000) — 63 years, no era to name
+91%
+○
+protagonist_type
+no antihero/protagonist throughline across Toy
+Story, Aladdin, Dumbo, Casablanca
+42%
+WHAT IT LEFT OUT
+○
+comedy_tone
+a couple horror‑comedy hybrids (Army of
+Darkness) aren't a throughline in a 40‑title horror
+wall
+10%
+○
+animation_preference
+zero animated titles in 74 films
+22%
+"The '90s horror completionist"
+user 65216
+40+ horror titles
+NDCG@5 = 1.00
+kept 8 / 15
+(a) Movielens
+RECENT HISTORY 
+The Pharmacy ★5; Nada ★4; Bastion ★5; GARY'S ON Main ★5 ...
+——— Cocktail Bars, Nightlife, with mixed cuisines
+→ target: Brixx (wings, pizza, sandwiches)                    LIKED
+WHAT IT LEFT OUT — AND WHY THAT'S
+REASONABLE
+○
+dietary_accommodations — kept for 91% of all
+users
+no diet-driven throughline across French,
+Mexican, Tex‑Mex, Indian, Southern venues
+91%
+○
+cuisines_and_food_categories 
+cuisine varies venue to venue; the venue's
+nightlife register is the actual constant
+93%
+○
+beverage_centered_experiences
+this is the coffee‑house version of "drinks" — not
+this user's signal 
+34%
+"The coffee‑and‑bakery regular"
+user PeAsdB…cEJw
+41% of history = Coffee / Bakery
+NDCG@5 = 1.00
+kept 13 / 18 dims
+RECENT HISTORY 
+Nook Bakery & Coffee Bar ★5; Bar Bombón ★5; Hummus Grill ★3...
+——— Bakeries, Specialty cafes and vegeterian options
+→ target: The Kettle Black (bagels, bakery)                  LIKED
+WHAT THE POLICY KEPT — RAREST SIGNAL FIRST
+●
+beverage_centered_experiences
+"coffee and tea‑centered experiences"                
+34%
+●
+dietary_accommodations
+"vegetarian and plant‑based options"
+91%
+●
+business_categories_and_formats
+"coffee shops, bakeries, and casual dining"
+86%
+●
+price_level_and_spending
+"price‑conscious and value‑driven"
+92%
+WHAT IT LEFT OUT — AND WHY THAT'S
+REASONABLE
+○
+venue_ambience_and_vibe
+the bar regular's top signal — no "upscale
+nightlife" read anywhere in a bakery/juice‑bar
+history
+36%
+○
+nightlife_settings
+zero bars/lounges — the dimension has nothing
+to say
+26%
+○
+outings_paired_with_activities
+coffee/bakery visits are quick errands, not
+planned "outings" with entertainment
+25%
+WHAT THE POLICY KEPT — RAREST SIGNAL FIRST
+●
+nightlife_settings — 2nd‑rarest dim in domain
+"cocktail and whiskey‑focused lounges"                
+26%
+●
+venue_ambience_and_vibe
+"upscale nightlife with refined cocktails"
+36%
+●
+outings_paired_with_activities
+"dining paired with live music or entertainment"
+25%
+●
+business_categories_and_formats
+"bars, lounges, and American‑style eateries"
+86%
+"The cocktail‑and‑gastropub regular"
+user p6xVbD…E57w
+55% of history = Bars / Nightlife
+NDCG@5 = 1.00
+kept 11 / 18 dims
+(b) Yelp
+Figure 6: Case Studies on Movielens and Yelp
+Strategy
+MovieLens
+Amazon Books
+Yelp
+HR@3
+HR@5
+N@3
+N@5
+N@10
+#Dim
+HR@3
+HR@5
+N@3
+N@5
+N@10
+#Dim
+HR@3
+HR@5
+N@3
+N@5
+N@10
+#Dim
+Empty mask
+0.3007
+0.5003
+0.2126
+0.2942
+0.4535
+0
+0.3034
+0.5046
+0.2120
+0.2942
+0.4526
+0
+0.2919
+0.4981
+0.2865
+0.2865
+0.4465
+0
+All mask
+0.4710
+0.6457
+0.3625
+0.4340
+0.5477
+15
+0.5239
+0.7028
+0.4009
+0.4744
+0.5705
+20
+0.3863
+0.5919
+0.2919
+0.3763
+0.5065
+18
+Random mask
+0.4879
+0.6646
+0.3723
+0.4449
+0.5530
+6∗
+0.5108
+0.6981
+0.3908
+0.4674
+0.5645
+10∗
+0.4474
+0.6455
+0.3356
+0.4171
+0.5312
+12∗
+Global_best mask
+0.5082
+0.6677
+0.3754
+0.4613
+0.5679
+8
+0.4988
+0.6862
+0.3812
+0.4616
+0.5604
+8
+0.4057
+0.6166
+0.2953
+0.3813
+0.5074
+4
+ClozeRec
+0.5293
+0.7001
+0.4177
+0.4879
+0.5843
+7∗
+0.5594
+0.7371
+0.4377
+0.5107
+0.5961
+9∗
+0.4488
+0.6488
+0.3378
+0.4232
+0.5348
+13∗
+Table 6: Ablation study on dimension selection strategies for cloze-based user profiling across three datasets. #Dim denotes
+the number of selected profile dimensions. For strategies with user-varying mask sizes, ∗marks the most frequently selected
+number of dimensions across users. The best available result in each column is shown in bold.
+
+
+Color key: genre/domain • theme/setting • craft/grounding • tone/stakes • sentiment • series • redundant • incorrect • [. . . ] omitted low-information text; plain text denotes
+connective words.
+Method (length)
+Retained, color-labeled text
+LangPTune-RLSO
+trained free-form, 198
+words, complete
+[. . . ] Okay [. . . ] reviews:
+Overall Preference: the user enjoys Science Fiction and Fantasy books, particularly those with a strong action
+element and well-developed worlds. They consistently rate books in the 4.0 range,
+indicating a solid enjoyment but not necessarily a passionate, “must-read” level of enthusiasm (actual: avg. rating
+4.52; 56% of books rated the maximum ⋆5).
+Military Sci-Fi/Space Opera: a significant portion of ratings (the Dark Age series and Spoils of War) fall here;
+they appreciate stories involving military operations, space battles, and strategic conflict. The Dark Age
+series, in particular, seems to be a consistent favorite due to its blend of established lore and new authors.
+Fantasy with Unique Settings: Dragon Coast and The Gods Who Chose Us demonstrate an interest in fantasy
+worlds that deviate from traditional tropes; they appreciate imaginative settings, unique magic systems, and
+intriguing concepts.
+Intrigue & Political Thrillers: By Temptations and By War and BattleTech: Divided We Fall highlight a liking
+for stories with political maneuvering, espionage, and shifting alliances; the user seems to enjoy the
+complexity of power struggles and the consequences of decisions.
+Character-Driven Stories (with Action): while action is important, the user also values well-developed
+characters and interesting relationships. In the Palace of Shadow and Joy shows a preference for stories with
+strong character dynamics and a fast pace.
+Series Engagement: the user is clearly invested in series, evidenced by repeated mentions of Dark Age,
+Battletech, and Imperial Marines (actual: only 1 Imperial Marines title appears in the history — no repetition to observe) series.
+They are eager to see where these storylines go and appreciate the continuity and world-building within them.
+Format & Presentation: the user appreciates signed copies of books,
+as evidenced by notes about winning books in giveaways (actual: reviews mention winning 3 Goodreads giveaways; none
+mention signed copies). This suggests they value the author connection and the added value of a signed edition.
+[. . . ] In essence [. . . ] intricate plots.
+Lettingo (trained,
+free-form)
+1,016 words,
+untruncated — shown at
+∼28% length
+The user exhibits a strong, consistent preference for science fiction and fantasy genres, with a highly positive
+sentiment (like) toward the majority of titles. Only a small number of titles (Revenger, Imminent Domain:
+Finding Goldilocks) received a dislike [. . . ] exceptions tied to specific tropes or execution rather than genre itself.
+Science Fiction appears with very high frequency (over 30 entries), dominant, including space operas, military
+sci-fi, scrapyard-ship narratives [. . . ] Fantasy appears with high frequency (15+ entries) (actual: actual: 8 — nearly 2×
+overstated), including space fantasy, urban fantasy, mythic elements [. . . ] key subgenre interests: space opera [. . . ]
+military and war themes [. . . ] epic world-building [. . . ] action-driven plots.
+Thematically: frequent references to epic scale and cosmic settings [. . . ] repeated exposure to militarized
+futures and conflict [. . . ] positive reception of strong character arcs and personal agency [. . . ] consistent
+appreciation for world-building with depth [. . . ] titles with a tone of action, suspense, and determination are
+consistently liked. What the user dislikes: Imminent Domain [. . . ] Revenger [. . . ] inference: values dynamic
+plots, strong world-building, active protagonists.
+On series-driven consumption: the user has read multiple entries in series such as Star Carrier, The Edge,
+Warstrider, BattleTech, and The Revenger Series (actual: only 1 entry — the profile’s own dislike example, two sections earlier)
+showing comfort with continuity. Favoritism for established series [. . . ] openness to new series.
+[. . . ] Red Flags for Dislike Prediction: watch for slow pacing [. . . ] consistent tone. [. . . ] Predictive Sentiment
+Rules: sci-fi/fantasy genre, space/war setting, action pacing, world-building, active protagonist →likely to like
+[. . . ] a known, well-regarded series (BattleTech, Star Carrier) →high likelihood of like.
+An unknown or new author with no prior track record →neutral. (actual: target is exactly this case: a debut by an unfamiliar
+author; ground truth is like, not neutral)
+[. . . ] Final Summary: Sci-Fi & Fantasy Enthusiast [. . . ] narrative momentum. [. . . ]
+Prediction confidence: high (85–90%) (actual: unfalsifiable; no method given). [. . . ] Recommendation for Target Book
+Evaluation: prioritize genre alignment [. . . ] proven quality.
+ClozeRec
+155 words(81 slot-filling
+words), complete, 13/20
+dims
+This user’s preferred genres are science fiction and fantasy with military action. This user’s preferred topics
+are space warfare, technological transcendence, and supernatural conflict. This user’s rating strictness is
+strict, consistently high ratings. This user’s preference for evidence rigor is driven by logical worldbuilding
+and scientific plausibility. This user’s preferred narrative structure is episodic with clear arcs and military or
+mission-based progression. This user’s preferred learning style is experiential and scenario-based with strong
+contextual immersion. This user’s preferred pacing is fast, relentless, and action-driven with minimal
+downtime. This user’s preferred tone is gritty, immersive, and morally complex with high stakes. This user’s
+preferred narrative craft is high-stakes action and immersive worldbuilding. This user’s preferred emotional
+payoff is intense, satisfying confrontation and resolution. This user’s preferred stakes are survival, rebellion,
+and technological transcendence. This user’s preferred audience age levels are adult-oriented sci-fi and fantasy.
+This user’s preferred character perspective is diverse, complex, and morally ambiguous characters.
+Table 7: ClozeRec’s profile is concise yet target-relevant. For the same Amazon Books user and held-out target The Justice
+of Kings, our 155-word profile captures the key signals needed for prediction, including gritty tone, moral complexity, and
+high-stakes conflict, while the free-form profiles are substantially longer and contain redundant or inaccurate information.
+Although the shared dimension base includes established-series preference, the policy does not select it because the target is the
+debut of a new series, making this signal irrelevant to the current prediction. Underlined red spans (example) indicate claims
+that contradict the user’s interaction history.

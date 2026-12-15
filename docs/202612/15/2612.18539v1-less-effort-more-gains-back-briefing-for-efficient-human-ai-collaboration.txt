@@ -1,0 +1,2501 @@
+Less Effort, More Gains:
+Back-Briefing for Efficient Human–AI Collaboration
+Hongyong Zeng1*, Ante Wang2*, Yaoxiang Wang1, Yujie Lin1, Jingyao Liu3,
+Hongyao Tu1, Derek F. Wong4, Jinsong Su1†, Shuangyuan Yang1†
+1School of Informatics, Xiamen University, China
+2Institute for AI Industry Research (AIR), Tsinghua University, China
+3Department of Digital Media Technology, Xiamen University, China
+4Department of Computer and Information Science, University of Macau, China
+{zenghongyong, wangante}@stu.xmu.edu.cn
+{jssu,yangshuangyuan}@xmu.edu.cn
+Abstract
+With the development of LLMs, human-AI col-
+laboration has become ubiquitous, now pre-
+dominantly occurring through text-based chat
+interfaces. However, because AI interaction dy-
+namics differ fundamentally from human com-
+munication, optimal collaboration paradigms
+remain under-explored. This paper examines
+two dominant paradigms, direct answering and
+proactive questioning, revealing that both intro-
+duce distinct interaction inefficiencies. Users
+are frequently forced to either meticulously ver-
+ify task completion states or navigate unhelpful
+conversational turns. To bridge this gap, we in-
+troduce Back-Briefing1, a paradigm that deliv-
+ers answers alongside a concise task brief. This
+brief allows users to instantly gauge progress
+toward task completion, bypassing exhaustive
+reading and redundant questioning. To auto-
+mate evaluation, we develop a decision-aware
+user simulation framework that mirrors human
+information processing: skimming the brief be-
+fore deciding whether to read the full response.
+We use this simulator to construct interaction
+trajectories and verify efficiency, subsequently
+optimizing the underlying model via Rejec-
+tion Fine-Tuning (RFT) and Direct Preference
+Optimization (DPO). Evaluating on two typi-
+cal collaborative tasks, coding and document
+editing, we show that Back-Briefing simulta-
+neously maximizes task performance and min-
+imizes user effort. Finally, a comprehensive
+human study confirms its substantial utility for
+real users.
+1
+Introduction
+Large Language Models (LLMs) excel at answer-
+ing well-specified questions, achieving profes-
+sional performance across various tasks (Achiam
+et al., 2023; Guo et al., 2025; Yang et al., 2025).
+*These authors contributed equally.
+†Corresponding authors.
+1Our
+code
+is
+available
+at
+https://github.com/
+XMUDeepLIT/BackBriefing.
+However, humans often provide underspecified re-
+quests, leaving their intent implicit (Li et al., 2025;
+Qian et al., 2024). Such underspecification makes
+it difficult for the model to align its response with
+the user’s actual intent in a single turn (Zhang et al.,
+2024, 2025; Ren et al., 2026). This goes beyond
+single-turn QA, requiring multi-turn collaboration.
+Traditional collaboration relies on passive an-
+swering, where LLMs always provide an answer
+by guessing the underspecified intent (Zhang et al.,
+2025; Wu et al., 2025). Meanwhile, users must
+expend considerable effort verifying lengthy re-
+sponses and correcting misalignments (Wu et al.,
+2025; Subramonyam et al., 2024; Kim et al., 2024;
+Liu et al., 2026). Inspired by human collaboration,
+recent work has increasingly moved toward proac-
+tive questioning, where LLMs inquire about the
+user’s implicit intent before answering (Qian et al.,
+2024; Andukuri et al., 2024; Kobalczyk et al., 2025;
+Li et al., 2025). However, real-world user intent
+can be highly diverse, and enumerating every poten-
+tial inquiry results in redundant interactions (Wang
+et al., 2025b; Zhang and Choi, 2025). Our pilot
+study in §3.2 indicates that nearly 66% of inquiries
+are unrelated to the user’s actual intent and 36%
+can be directly inferred without explicit inquiry.
+These unnecessary interactions introduce a new
+burden for the user, motivating us to explore a new
+paradigm for more efficient human-AI interaction.
+Inspired by Information Foraging Theory (Pirolli
+and Card, 1999), which posits that users attend to
+high-value cues to decide whether further infor-
+mation seeking is worthwhile, we introduce Back-
+Briefing to minimize human interaction overhead.
+As illustrated in Figure 1, the model accompanies
+its response with a concise task brief. This brief
+enables users to rapidly assess task progress by
+explicitly summarizing what has been completed,
+what has been inferred, and what action may be
+needed. Thus, users can efficiently determine how
+to proceed, such as replying directly or reading the
+1
+arXiv:2612.18539v1  [cs.CL]  11 Dec 2026
+
+
+Write a short essay of no more than 500 words on skincare for people over 50.
+(Underspecified Request)
+Potential Intents (Not Yet Explicit)
+focus on dry skin
+include affordable products
+mention simple daily habits
+use a scientific tone
+3) Back-Briefing​ (Ours)
+Answer + Brief
+Full Answer
+Hydrate dry skin
+Choose affordable 
+products …
+Full Read Rate ≈ 50%
+User can interact efficiently
+Task brief
+Completed
+- Skincare advice
+Checklist
+? Gentle products
+Suggestions
+- Daily habits?
+…
+1) Direct Answering
+User
+Model
+Full Answer
+guesses product 
+recommendations
+Misses daily habits
+User must read the full text
+Token Amount: 0.6k
+Answer#1
+Read
+Feedback Answer#2
+Request
+Generate
+Model Output
+Interaction Flow
+Turn 1
+…
+Question List
+2) Proactive Questioning
+Question List #1
+Q1 Dryness or wrinkles?
+Q2 Name a brand?
+Q3 Tone: advice or story?
+…
+User may not care or know yet
+Ask
+Reply
+Ask
+Answer
+…
+Ask-Reply
+Unrelated 
+Questions
+Full Answer
+Turn 1
+User
+Model
+Request
+Generate
+Misses some
+user intents
+Interaction Flow
+Model Output
+User
+Model
+Request
+Generate
+Turn 1
+Model Output
++
+Interaction Flow
+Check Brief
+Full Read Feedback 
+low frequency
+…
+Satisfy
+Effective Questions: 16.6%
+Figure 1: Overview of the three interaction paradigms: Direct Answering, Proactive Questioning, and Back-Briefing.
+detailed response.
+To validate this paradigm, we propose a decision-
+aware user simulator grounded in Information For-
+aging Theory. Unlike prior simulators that only
+respond, our simulator evaluates the task brief be-
+fore deciding its next action. This setup enables
+us to collect interaction rollouts and evaluate user
+effort without a human in the loop. We then define
+a cost-sensitive reward that balances task perfor-
+mance against user effort, scoring trajectories to
+yield the supervision for fine-tuning the LLM ef-
+fective interaction with minimal user effort.
+Following CollabLLM (Wu et al., 2025), we
+evaluate Back-Briefing on two representative col-
+laborative tasks, document editing and code gen-
+eration, using Llama-3.1-8B-Instruct (Grattafiori
+et al., 2024) and Qwen3-8B (Yang et al., 2025).
+Across four model–dataset settings, our approach
+improves task performance by 19.5% and reduces
+user read and reply tokens by 62.0% on average
+compared to the corresponding direct-answering
+baselines. A comprehensive user study with 20 par-
+ticipants further validates its practical utility and
+confirms our conclusions.
+Our key contributions are summarized as fol-
+lows:
+• We introduce Back-Briefing, a low-effort
+human-AI collaboration paradigm that pairs
+each answer with a concise task brief, en-
+abling users to assess task progress and iden-
+tify the next appropriate action.
+• We develop a decision-aware user simula-
+tion framework to model user behavior under
+Back-Briefing, supporting automatic evalua-
+tion and cost-sensitive optimization for low-
+effort interaction.
+• Extensive automatic and human evaluations
+across typical tasks show that Back-Briefing
+improves task performance while consistently
+reducing interaction costs.
+2
+Related Work
+Human-AI Interaction Paradigms
+Existing
+human-AI collaboration predominantly occurs
+through text-based chat interfaces, where user in-
+tent is gradually refined through multi-turn con-
+versations. Because LLMs are trained as passive
+responders (Wang et al., 2026a), they default to a
+direct-answering paradigm, often making assump-
+tions about underspecified intent. While this en-
+ables immediate task progress, it leaves users to
+inspect exhaustive responses and correct hidden
+misalignments (Zhang et al., 2025; Wang et al.,
+2025b; Zhang et al., 2024; Shaikh et al., 2025). In-
+spired by human dialogue practices, recent research
+has increasingly focused on proactive questioning,
+where LLMs actively query the user to clarify miss-
+ing details and resolve uncertainty (Li et al., 2025;
+Andukuri et al., 2024; Wang et al., 2026b). To
+optimize this capability, recent work trains LLMs
+using objectives such as session-level long-horizon
+goals and turn-level information gain (Wu et al.,
+2025; Dou and Liu, 2026; Kim et al., 2026; Kong
+et al., 2026). Yet, benchmarks demonstrate that
+2
+
+
+even strong models frequently fail to ask the neces-
+sary questions, making clarification itself an added
+interaction cost (Zhang et al., 2024; Li et al., 2026;
+Dou and Liu, 2026). In this work, we rethink the
+limitations of current paradigms and propose Back-
+Briefing. Our approach synthesizes the strengths of
+both frameworks, driving task progress while un-
+covering underspecified intent, while minimizing
+user effort through the lens of Information Foraging
+Theory (Pirolli and Card, 1999).
+User Simulation
+LLM-based user simulators
+support scalable evaluation of multi-turn assistants
+by generating simulated interaction trajectories (Li
+et al., 2024; Chang et al., 2025), and facilitate
+the training of assistants for multi-turn collabora-
+tion (Andukuri et al., 2024; Kong et al., 2024; Wu
+et al., 2025). To enhance simulation fidelity, recent
+studies mitigate persona drift and hallucinations
+through user-role fine-tuning (Naous et al., 2025),
+implicit profile injection (Wang et al., 2025a), and
+generation-verification filters that prune output
+contradictions (Luo et al., 2024), while Discov-
+erLLM (Kim et al., 2026) models cognitive dynam-
+ics by progressively concretizing intent hierarchies.
+Nevertheless, existing simulators primarily oper-
+ationalize user behavior as simply generating the
+next utterance, without modeling how users allo-
+cate attention across layered assistant outputs or
+decide whether deeper inspection is worth the cog-
+nitive effort. To address this gap, our simulator im-
+plements a brief-first decision process: users evalu-
+ate a concise task brief before deciding whether to
+accept the result, provide feedback, or inspect the
+full response, thereby capturing realistic attention-
+allocation behaviors.
+3
+Motivation
+In this section, we formalize multi-turn human-AI
+collaboration under underspecified requests and
+conduct a pilot study to evaluate how effectively
+direct answering and proactive questioning capture
+implicit user intents.
+3.1
+Task Definition
+Following prior work (Zhou et al., 2025; Kong
+et al., 2026), we model multi-turn interaction
+as a partially observable decision process where
+an AI assistant interacts with a user to fulfill a
+task goal.
+The user holds a set of implicit in-
+tents I = {i1, . . . , im} representing specific re-
+quirements, personal preferences, or practical con-
+Qwen3-8B
+Llama-3.1-8B
+Qwen3-8B
+Llama-3.1-8B
+10
+20
+30
+40
+(%)
+BigCodeBench-Chat
+MediumDocEdit-Chat
+37.6
+37.8
+35.0
+31.6
+14.3
+10.0
+20.5
+25.0
+Qwen3-8B
+Llama-3.1-8B
+Qwen3-8B
+Llama-3.1-8B
+20
+40
+60
+80
+100
+(%)
+BigCodeBench-Chat
+MediumDocEdit-Chat
+43.8
+56.2
+29.1
+70.9
+35.7
+64.3
+29.0
+71.0
+(a) Intent Coverage
+(b) Question Effectiveness
+Direct Answering
+Proactive Questioning
+Intent-Aligned
+Non-Aligned
+Figure 2: Experimental results of direct answering and
+proactive questioning on eliciting implicit user intents.
+straints. Because I is inaccessible to the assis-
+tant, these implicit intents must be progressively
+elicited across interaction turns. Specifically, at
+turn t, given the observed dialogue history Ht =
+(u0, o0, u1, o1, . . . , ut), the assistant πθ generates a
+response ot ∼πθ(· | Ht). The user then responds
+with a follow-up utterance ut+1 conditioned on Ht,
+ot, and their implicit intents I, updating the history
+to Ht+1 = (Ht, ot, ut+1). The interaction termi-
+nates when all intents in I are satisfied or when the
+maximum number of turns is reached.
+3.2
+Pilot Study
+We
+conduct
+an
+empirical
+evaluation
+on
+MediumDocEdit-Chat
+and
+BigCodeBench-
+Chat (Wu et al., 2025).
+Specifically, we use
+Qwen3-8B (Yang et al., 2025) and Llama-3.1-8B-
+Instruct (Grattafiori et al., 2024) as AI assistants,
+leveraging GPT-OSS-120B (Agarwal et al., 2025)
+as the user simulator. Detailed experimental setups
+are provided in §5.1. To evaluate intent elicitation
+performance, we introduce two metrics:
+• Intent Coverage (IC) measures the propor-
+tion of implicit user intents covered by the
+first-turn assistant output o0:
+IC(o0, I) = |Cov(o0, I)|
+|I|
+,
+(1)
+where Cov(o0, I) ⊆I is the subset of in-
+tents satisfied in o0, and I denotes the full set
+3
+
+
+of implicit intents. This metric assesses how
+effectively an interaction paradigm uncovers
+and fulfills underspecified user needs.
+• Question Effectiveness (QE) measures the
+proportion of intent-aligned clarification ques-
+tions across turns:
+QE(Q, I) =
+∑︁
+q∈Q I[Cov(q, I)̸ = ∅]
+|Q|
+, (2)
+where Q are clarification questions within tra-
+jectory τ and I[·] is the indicator function.
+To ensure accurate evaluation, we leverage GPT-4o
+as an automated judge to determine Cov(·, I).
+Results.
+As shown in Figure 2(a), direct answer-
+ing achieves at most 37.8% first-turn intent cover-
+age, leaving most implicit intents unfulfilled and re-
+quiring users to identify omissions and request revi-
+sions. Interestingly, proactive questioning achieves
+even lower intent coverage than direct answering.
+Further analysis in Figure 2(b) attributes this limi-
+tation mainly to ineffective clarification: over half
+of the questions fail to align with users’ implicit
+intents. Thus, users waste substantial effort filter-
+ing out redundant clarification questions, leading
+to a high interaction frequency but extremely low
+information yield. Despite different forms, both
+paradigms shift the burden of intent alignment onto
+users. These findings motivate the need for an in-
+teraction strategy that can reveal implicit intents
+while reducing user effort.
+4
+Method
+Motivated by the findings in our pilot study, we
+introduce Back-Briefing, a new paradigm, and de-
+velop a decision-aware user simulation framework
+to support automatic evaluation and guide cost-
+sensitive model optimization.
+4.1
+Back-Briefing
+Information Foraging Theory (Pirolli and Card,
+1999) posits that users rely on salient, high-value
+cues to judge whether further information seeking
+is worth the effort. This dynamic is particularly
+pronounced in delegated workflows: a manager
+typically scans a concise summary of progress, re-
+quirement fulfillment, and unresolved issues before
+deciding whether to inspect a comprehensive deliv-
+erable.
+Inspired by this mechanism, we introduce Back-
+Briefing, which pairs each answer with a con-
+cise task brief. At each turn t, the assistant pro-
+duces an output ot ≜(bt, yt), where yt denotes the
+answer and bt denotes a task brief. Specifically,
+bt = (at, ct, st) consists of three decision-oriented
+cues:
+• Task Advancement (at): Presents what has
+been completed by yt.
+• User-Concern Checklist (ct):
+Explicitly
+tracks both explicit and implicit user con-
+straints, indicating how yt fulfills them.
+• Next-Step Suggestions (st): Proposes action-
+able next steps based on the current task state
+and presumed user needs.
+4.2
+Decision-Aware User Simulation
+To model user dynamics within Back-Briefing, we
+develop a decision-aware user simulator. Equipped
+with implicit user intents I, the simulator interacts
+with the LLM and dynamically adjusts its behavior
+at each turn based on the brief provided by the
+LLM.
+Specifically, at turn t, the simulator Uϕ ini-
+tially observes only the brief bt, with the an-
+swer yt remaining hidden.
+It then selects
+an action dt from the action space AB
+=
+{accept, feedback, inspect}.
+The simulator se-
+lects accept to terminate the episode if bt provides
+strong evidence that I is satisfied, or feedback if
+bt exposes a misalignment requiring clarification.
+If bt lacks sufficient information for a confident
+decision, Uϕ selects inspect to reveal yt. Upon in-
+specting yt, Uϕ makes a definitive choice between
+accept and feedback depending on whether yt ful-
+fills I.
+When feedback is selected, the simulator gen-
+erates the next utterance ut+1 conditioned on the
+observation state ωt:
+ωt =
+{︄
+bt,
+without inspection,
+(bt, yt),
+after inspection,
+ut+1 ∼Uϕ
+(︁
+· | I, HU
+t , ωt
+)︁
+.
+(3)
+Subsequently, the user-visible dialogue history
+is updated as:
+HU
+t+1 = HU
+t ⊕(ωt, ut+1),
+(4)
+where ⊕denotes sequence concatenation.
+4
+
+
+Overall, this brief-first mechanism ensures user
+feedback depends solely on observed context, effi-
+ciently capturing realistic attention-allocation and
+information seeking behaviors.
+4.3
+Cost-Sensitive Trajectory Optimization
+To optimize the assistant policy πθ for effective col-
+laboration with minimal user effort, we formulate a
+cost-sensitive objective incorporating user actions,
+interaction overhead, and task performance. To re-
+solve credit assignment ambiguity when optimizing
+over multi-turn trajectories, we evaluate the utility
+of an assistant output ot based on its expected fu-
+ture return:
+Qπ(Ht, ot | I) = Eτ>t∼P(·|Ht,ot,I) [R(τ; u0, I)] ,
+(5)
+where τ>t = (dt, ut+1, . . . , oT , dT ) denotes the
+forward interaction continuation, τ = (Ht, ot, τ>t)
+spans the entire concatenated interaction session,
+and P(· | Ht, ot, I) represents the transition distri-
+bution governing future turns. Since Ht is fixed at
+turn t, R(τ) differs from the future return only by
+an additive constant, leaving policy optimization
+and preference ranking invariant. Next, we detail
+the reward formulation and the policy optimization
+procedure.
+Trajectory reward formulation.
+We define the
+total trajectory reward as the sum of the task per-
+formance reward and the interaction cost penalty:
+R(τ; u0, I) = Rtask(τ; u0, I) + Rcost(τ).
+(6)
+Following prior work (Wu et al., 2025), task
+performance is measured by:
+Rtask(τ; u0, I) = S(τ, y∗) ,
+(7)
+where y∗denotes the task-specific target (e.g., a
+reference solution or test suite), and S(·, ·) ∈[0, 1]
+represents the evaluation metric for task perfor-
+mance.
+We define the interaction-cost reward as:
+Rcost(τ) = −λ1RFRR(τ) −λ2Rread(τ),
+(8)
+where RFRR and Rread are complementary cost
+terms capturing response efficiency. Specifically,
+RFRR ∈[0, 1] penalizes insufficient decision sup-
+port that forces full-response inspection, while
+Rread penalizes excessive token consumption dur-
+ing reading, measured as the total number of in-
+spected tokens divided by 1000. The hyperparame-
+ters λ1, λ2 > 0 control their relative weights.
+4.3.1
+Trajectory rollouts and policy
+optimization.
+Computing the exact expectation over all potential
+continuations in Equation (5) is computationally
+intractable. As illustrated in Figure 3, we approxi-
+mate it using M Monte Carlo rollouts over a fixed
+lookahead window of w future turns (Wu et al.,
+2025). Leveraging these resulting trajectories, we
+investigate two offline policy optimization meth-
+ods:
+• Rejection Fine-Tuning (RFT, Zelikman et al.
+2022):
+We retain the response corre-
+sponding to the highest estimated utility,
+arg maxm ˆQ(Ht, o(m)
+t
+| I), for each task as
+target supervision to maximize optimal-output
+likelihood.
+• Direct
+Preference
+Optimization
+(DPO,
+Rafailov et al. 2023): Responses generated
+for the same history Ht are ranked by their
+estimated utilities ˆQ(Ht, ot | I) to construct
+chosen-rejected preference pairs (o+
+t , o−
+t ),
+directly optimizing the policy by increasing
+the relative log-likelihood of higher-utility
+responses.
+5
+Experiments
+5.1
+Setup
+5.1.1
+Datasets & Metrics
+Following prior work (Wu et al., 2025), we eval-
+uate Back-Briefing on BigCodeBench-Chat and
+MediumDocEdit-Chat. The two benchmarks repre-
+sent practical human-AI collaboration in multi-turn
+coding assistance and collaborative document edit-
+ing, respectively.
+To comprehensively assess the effectiveness of
+Back-Briefing across both datasets, we design our
+evaluation around three core dimensions:
+• Task Performance. We assess final task out-
+comes using pass rate on BigCodeBench-Chat
+and BLEU on MediumDocEdit-Chat.
+• User Effort. To measure the effort and active
+participation required from the user, we utilize
+three metrics: 1) full-read rate, the proportion
+of assistant turns in which the simulated user
+inspects the full response after reading the
+task brief; 2) read tokens, the total number
+of tokens actually read by the simulated user;
+and 3) reply tokens, the number of tokens
+generated in user feedback.
+5
+
+
+Current Node
+High Reward Candidate
+Candidate A
+Brief
+Full Response
+Candidate B
+Low Reward Candidate
+Forward Sampling
+t
+t+1
+... t+w
+Rollout 1
+... ⚑
+... ⚑
+Rollout 2
+... ⚑
+Rollout 3
+Rollout M
+... ⚑
+...
+Avg Score
+...
+Repeat at Next Turn (t+1)
+Dialogue History
+⋮
+Candidate A
+✓
+Candidate B
+×
+Candidate N
+×
+...
+Reward Computation
+Task Quality  -  User Cost 
+High Quality
+High Quality
+Low Quality
+Low Quality
+High Cost
+Low Cost
+High Cost
+Low Cost
+...
+Could you write 
+an article about 
+health habits …
+full_response 
+As I continue …
+brief
+This response …
+[[INSPECTION]] 
+Need to verify …
+Only Read Brief
+Feedback 
+/ Accept
+Cost(high → low)
+Inspect(read full)
+Inspect then 
+feedback
+Cost(high → low)
+Brief
+Full Response
+Figure 3: Overview of cost-sensitive trajectory rollouts and reward-guided data construction for policy optimization.
+• Interaction Efficiency. We report the num-
+ber of dialogue turns required to successfully
+complete the task, providing a proxy for the
+efficiency of the collaborative process.
+5.1.2
+Comparison Paradigms
+We conduct experiments within the following three
+interaction paradigms:
+• Direct
+Answering
+(DA).
+Under
+this
+paradigm, the model attempts to resolve the
+user’s initial request immediately. We im-
+plement this using the unmodified backbone
+models (Base).
+• Proactive Questioning (PQ). Here, the
+model actively asks follow-up questions to
+elicit implicit user intents before formulating
+a final response. Within this category, we
+evaluate three variants: 1) Proactive Base, a
+prompt-guided baseline; 2) CollabLLM (Wu
+et al., 2025), which optimizes the LLM via
+collaborative simulation and multiturn-aware
+reward modeling; and 3) STaR-GATE (An-
+dukuri et al., 2024), a framework specifically
+trained to generate effective clarification ques-
+tions.
+• Back-Briefing (B2). We evaluate three vari-
+ants of our proposed paradigm: B2-Base,
+a prompt-guided implementation, alongside
+two training-based methods, B2-RFT and B2-
+DPO, which are optimized via full-parameter
+fine-tuning on high-reward trajectories and
+cost-aware preference pairs, respectively.
+5.1.3
+Implementation Details
+We conduct experiments using two different back-
+bones: Qwen3-8B (Yang et al., 2025) and Llama-
+3.1-8B-Instruct (Grattafiori et al., 2024). The num-
+ber of training epochs is set to 3, with the learning
+rate initialized at 2×10−6 for RFT and 3×10−6 for
+DPO. The cost weights λ1 and λ2 are set to 0.3 and
+0.7, respectively. All training and inference proce-
+dures are executed on 8 × NVIDIA A100 GPUs.
+GPT-OSS-120B (Agarwal et al., 2025) serves as
+the user simulator for both trajectory collection
+and evaluation. To ensure statistical reliability, we
+repeat each evaluation three times and report the
+mean results.
+5.2
+Main Results
+Back-Briefing improves task performance and
+reduces user effort without training.
+As shown
+in Table 1, B2-Base substantially reduces user ef-
+fort while outperforming both Base and Proactive
+Base in task performance. Specifically, it reduces
+read tokens by over 50% in most cases and im-
+proves the coding pass rate by up to 7.1 and 6.0
+percentage points over Base and Proactive Base,
+respectively. Base often makes unsupported as-
+sumptions, while Proactive Base frequently fails to
+elicit users’ actual intents, both imposing additional
+interaction effort. In contrast, B2-Base explicitly re-
+ports task progress, inferred intents, and suggested
+next actions, with its task briefs covering 41.9% of
+implicit user intents on average. These high-value
+cues enable users to quickly verify task status with-
+out reading the entire response, thereby improving
+task performance while reducing interaction effort.
+Cost-sensitive trajectory optimization further
+improves
+briefs
+and
+reduces
+user
+effort.
+Through cost-sensitive trajectory optimization, we
+derive two variants: B2-RFT and B2-DPO. As pre-
+sented in Table 1, both variants substantially reduce
+user effort compared to their training-free counter-
+parts. Specifically, B2-DPO reduces read tokens by
+approximately 30% and lowers the full-read rate by
+up to 58.1 percentage points on MediumDocEdit-
+6
+
+
+Method
+Paradigm
+BigCodeBench-Chat
+MediumDocEdit-Chat
+PR (%) ↑FRR (%) ↓Read ↓Reply ↓Turns ↓BLEU ↑FRR (%) ↓Read ↓Reply ↓Turns ↓
+Training-Free Methods
+Llama-3.1-8B-Instruct
+Base
+DA
+23.8
+100
+3013
+308
+6.2
+40.6
+100
+2518
+238
+6.0
+Proactive Base
+PQ
+23.7
+100
+2979
+311
+6.1
+40.6
+100
+2577
+246
+6.0
+B2-Base
+B2
+27.1
+60.6
+1360
+306
+4.5
+41.0
+72.5
+1721
+237
+3.4
+Qwen3-8B
+Base
+DA
+21.4
+100
+3500
+259
+6.0
+41.3
+100
+2211
+212
+5.5
+Proactive Base
+PQ
+22.5
+100
+3453
+262
+6.0
+40.6
+100
+2322
+220
+5.6
+B2-Base
+B2
+28.5
+75.1
+1312
+198
+3.9
+44.3
+80.6
+1108
+117
+2.3
+Training-Based Methods
+Llama-3.1-8B-Instruct
+STaR-GATE
+PQ
+19.7
+100
+1136
+303
+6.8
+36.3
+100
+1733
+302
+7.0
+CollabLLM
+PQ
+25.1
+100
+2775
+275
+6.1
+41.7
+100
+2442
+241
+6.0
+B2-RFT
+B2
+27.4
+47.8
+1243
+370
+5.0
+43.4
+65.9
+1446
+244
+3.4
+B2-DPO
+B2
+29.3
+57.1
+981
+273
+4.9
+41.7
+34.5
+1131
+149
+3.3
+Qwen3-8B
+STaR-GATE
+PQ
+23.7
+100
+1563
+257
+6.2
+39.8
+100
+2239
+228
+5.8
+CollabLLM
+PQ
+21.1
+100
+3323
+260
+6.1
+41.3
+100
+2256
+219
+5.5
+B2-RFT
+B2
+30.3
+70.8
+1414
+241
+4.4
+43.8
+72.3
+1106
+143
+2.9
+B2-DPO
+B2
+31.1
+73.0
+915
+228
+4.4
+44.1
+22.5
+787
+115
+3.3
+Table 1: Main results on BigCodeBench-Chat and MediumDocEdit-Chat. DA, PQ, and B2 denote Direct Answering,
+Proactive Questioning, and Back-Briefing, respectively. PR, FRR, Read and Reply denote pass rate, full-read rate,
+read tokens, and reply tokens, respectively. Bold indicates the best result.
+Chat, while maintaining or enhancing task perfor-
+mance.
+Compared to prior training-based works, our ap-
+proach consistently achieves superior task perfor-
+mance alongside lower user effort in most cases.
+Existing training-based baselines focus on proac-
+tive clarification, offloading intent completion and
+response verification to the user. Given the diver-
+sity of user intents, excessive questioning incurs
+substantial interaction overhead, resulting in nearly
+double the dialogue turns of Back-Briefing even
+after post-training. This limitation is particularly
+evident in STaR-GATE, which reduces read tokens
+compared to its training-free counterpart but still
+requires more interaction turns and achieves lower
+task performance than Back-Briefing. This sug-
+gests that overemphasizing proactive clarification
+may hinder task advancement, limiting overall col-
+laboration efficiency.
+5.3
+Ablation and Analysis
+Each task brief component is essential for effec-
+tive interaction.
+We investigate the contribution
+of each task brief component by removing them in-
+dividually. As shown in Table 2, the complete task
+brief achieves the highest pass rate of 27.1%, the
+shortest 306 reply tokens, and the fewest 4.5 turns,
+TA UCC NSS PR ↑FRR (%) ↓Read ↓Reply ↓Turns ↓
+✓
+✓
+–
+26.8
+65.3
+1312
+307
+4.6
+✓
+–
+✓
+26.5
+56.2
+1161
+366
+4.9
+–
+✓
+✓
+24.3
+60.5
+1368
+373
+4.8
+✓
+✓
+✓
+27.1
+60.6
+1360
+306
+4.5
+Table 2: Ablation analysis of task brief components on
+BigCodeBench-Chat. TA, UCC, and NSS denote Task
+Advancement, User-Concern Checklist, and Next-Step
+Suggestions, respectively.
+Setting
+PR ↑FRR (%) ↓Read ↓Reply ↓Turns ↓
+w/o RFRR 28.5
+95.7
+1361
+334
+5.0
+Ours
+29.3
+57.1
+981
+273
+4.9
+Table 3: Ablation study of the reward RFRR component
+on BigCodeBench-Chat.
+demonstrating the best balance between task per-
+formance and interaction efficiency. Without NSS,
+the full-read rate increases from 60.6% to 65.3%,
+demonstrating that NSS is critical for helping users
+decide whether to read the full response. The re-
+moval of UCC substantially increases both reply
+tokens and turns, indicating its role in requirement
+verification and reducing follow-up interactions.
+When TA is removed, the pass rate declines most,
+7
+
+
+Method
+BLEU ↑FRR (%) ↓Read ↓Reply ↓Turns ↓
+Base
+28.5
+100
+3849
+290
+5.7
+Proactive Base
+31.7
+100
+3475
+299
+6.3
+CollabLLM
+35.8
+100
+2964
+308
+6.5
+B2-Base
+39.1
+98.2
+1547
+105
+2.3
+B2-DPO
+41.0
+89.6
+1172
+92
+2.2
+Table 4: Results on MediumDocEdit-Chat with GPT-4o
+replacing the default user simulator on Llama-3.1-8B-
+Instruct.
+from 27.1% to 24.3%, while reply tokens increase
+substantially, highlighting its importance in com-
+municating task progress. These results highlight
+the complementary roles of TA, UCC, and NSS in
+supporting effective user decisions.
+The RFRR reward prevents information loss
+from over-compression.
+To verify the effective-
+ness of RFRR, we remove it during training. As
+shown in Table 3, introducing RFRR substantially
+reduces user effort, with the full-read rate de-
+creased from 95.7% to 57.1% and read tokens de-
+clined from 1,361 to 981. A manual inspection
+of sampled cases reveals that, without RFRR, the
+LLM tends to compress task briefs indiscriminately,
+omitting decision-critical information and thereby
+forcing users to consult more of the original con-
+text. This issue was particularly pronounced in
+code-generation tasks, where implementation logic,
+interface specifications, and edge cases were often
+oversimplified, substantially degrading the interac-
+tive experience.
+Sensitivity to User Simulator Backbone.
+Given
+the behavioral differences across user simula-
+tors (Zhou et al., 2026; Jain and Sandhu, 2026),
+we replace the default user simulator with GPT-
+4o (Hurst et al., 2024) to assess the robustness of
+Back-Briefing. As shown in Table 4, the main per-
+formance trends remain consistent under the alter-
+native simulator. Compared with the strongest base-
+line, CollabLLM, B2-Base achieves higher BLEU
+while substantially reducing read and reply tokens
+and interaction turns. B2-DPO further improves
+BLEU from 39.1 to 41.0 while reducing user effort.
+The relatively high FRR is reasonable given the sub-
+stantially fewer interaction turns, with only around
+two full reads per task (FRR × turns). These results
+provide evidence that the benefits of Back-Briefing
+persist across user simulators.
+Method
+Task Performance↑Ease↑Brief Utility↑
+MediumDocEdit-Chat
+Base
+31.44
+3.0
+–
+Proactive Base
+32.17
+2.9
+–
+B2-Base
+34.34
+3.9
+3.8
+B2-DPO
+33.75
+4.5
+4.6
+BigCodeBench-Chat
+Base
+4.0
+2.7
+–
+Proactive Base
+4.0
+3.0
+–
+B2-Base
+8.0
+3.5
+3.2
+B2-DPO
+8.0
+4.2
+4.1
+Table 5: Human evaluation results based on Llama-3.1-
+8B-Instruct.
+0
+2
+4
+Turns
+4.3
+4.5
+3.1
+2.5
+0
+100
+200
+Seconds
+179.6
+142.2
+83.8
+70.2
+(a) Avg. Turns & User Time on  MediumDocEdit-Chat
+0
+2
+4
+Turns
+3.8
+3.7
+3.2
+2.8
+0
+50
+100
+Seconds
+114.6 103.7
+89.0
+63.7
+(b) Avg. Turns & User Time on BigCodeBench-Chat
+Base
+Proactive Base
+B²-Base
+B²-DPO
+Figure 4: Results of real-world study on interaction
+efficiency. User time excludes model generation and
+waiting time.
+5.4
+Real-world Study
+To assess the real-world efficacy of our proposed
+paradigm, we conduct a human evaluation on 50
+instances from each of MediumDocEdit-Chat and
+BigCodeBench-Chat. Specifically, we recruit 20
+participants with relevant domain experience, with
+10 participants per dataset. Each participant com-
+pletes the same five instances using all four anony-
+mous models. After each interaction, participants
+rate ease of use and task brief utility on a scale
+from 1 to 5. Task performance is automatically
+evaluated using BLEU on MediumDocEdit-Chat
+and Pass Rate on BigCodeBench-Chat.
+Human
+evaluation
+confirms
+that
+Back-
+Briefing simultaneously maximizes task perfor-
+mance while minimizing user effort. As shown
+in Table 5, both Back-Briefing variants consistently
+outperform the direct and proactive baselines in
+task performance, even doubling the task perfor-
+8
+
+
+mance on BigCodeBench-Chat. Note that abso-
+lute coding scores are lower across all methods
+than in automated evaluation, as human users may
+overlook subtle execution errors and mistakenly ac-
+cept incorrect solutions. Beyond task performance,
+B2-DPO achieves the highest scores in Ease and
+Brief Utility across both datasets, while maintain-
+ing task performance comparable to that of B2-
+Base. Crucially, these usability benefits translate
+directly into reduced interaction costs. As indi-
+cated in Figure 4, B2-DPO consistently requires the
+fewest turns and the least user time across both do-
+mains, reducing user time relative to Proactive Base
+by 50.6% on MediumDocEdit-Chat and 38.6% on
+BigCodeBench-Chat. Its consistent improvement
+over B2-Base indicates that training not only en-
+hances brief usability but also helps users make
+more efficient interaction decisions without com-
+promising final task performance.
+6
+Conclusion
+This work shows that direct answering and proac-
+tive questioning struggle to balance task qual-
+ity and user effort under underspecified requests.
+Motivated by these findings, we introduce Back-
+Briefing, a low-effort human-AI collaboration
+paradigm that pairs each answer with a concise
+task brief to support selective inspection. We fur-
+ther develop a decision-aware user simulator and
+a cost-sensitive trajectory optimization framework
+to train LLMs toward more effective interaction
+with minimal user effort. Both automatic and hu-
+man evaluations demonstrate that Back-Briefing
+improves task performance while consistently re-
+ducing interaction costs across model families and
+real interactions. Several directions remain to be
+explored: (1) extending the paradigm to broader
+domains, (2) modeling more diverse user behaviors,
+and (3) developing stronger training objectives for
+long-horizon collaboration.
+References
+Josh Achiam, Steven Adler, Sandhini Agarwal, Lama
+Ahmad, Ilge Akkaya, Florencia Leoni Aleman,
+Diogo Almeida, Janko Altenschmidt, Sam Altman,
+Shyamal Anadkat, et al. 2023. Gpt-4 technical report.
+arXiv preprint arXiv:2303.08774.
+Sandhini Agarwal, Lama Ahmad, Jason Ai, Sam Alt-
+man, Andy Applebaum, Edwin Arbus, Rahul K
+Arora, Yu Bai, Bowen Baker, Haiming Bao, et al.
+2025. gpt-oss-120b & gpt-oss-20b model card. arXiv
+preprint arXiv:2508.10925.
+Chinmaya Andukuri, Jan-Philipp Fränken, Tobias Ger-
+stenberg, and Noah D. Goodman. 2024. STaR-GATE:
+Teaching language models to ask clarifying questions.
+In First Conference on Language Modeling.
+Serina Chang, Ashton Anderson, and Jake M Hofman.
+2025. Chatbench: From static benchmarks to human-
+ai evaluation. In Proceedings of the 63rd Annual
+Meeting of the Association for Computational Lin-
+guistics (Volume 1: Long Papers), pages 26009–
+26038.
+Yulin Dou and Jiangming Liu. 2026. To-gate: Clarify-
+ing questions and summarizing responses with tra-
+jectory optimization for eliciting human preference.
+In Proceedings of the AAAI Conference on Artificial
+Intelligence, volume 40, pages 30548–30556.
+Aaron Grattafiori, Abhimanyu Dubey, Abhinav Jauhri,
+Abhinav Pandey, Abhishek Kadian, Ahmad Al-
+Dahle, Aiesha Letman, Akhil Mathur, Alan Schelten,
+Alex Vaughan, et al. 2024. The llama 3 herd of mod-
+els. arXiv preprint arXiv:2407.21783.
+Daya Guo, Dejian Yang, Haowei Zhang, Junxiao Song,
+Peiyi Wang, Qihao Zhu, Runxin Xu, Ruoyu Zhang,
+Shirong Ma, Xiao Bi, et al. 2025. Deepseek-r1: In-
+centivizing reasoning capability in llms via reinforce-
+ment learning. arXiv preprint arXiv:2501.12948.
+Aaron Hurst, Adam Lerer, Adam P Goucher, Adam
+Perelman, Aditya Ramesh, Aidan Clark, AJ Os-
+trow, Akila Welihinda, Alan Hayes, Alec Radford,
+et al. 2024. Gpt-4o system card. arXiv preprint
+arXiv:2410.21276.
+Ashish Jain and Armaan Sandhu. 2026.
+User-
+proxybench:
+Evaluating llm user simulators for
+agent benchmarks and training.
+arXiv preprint
+arXiv:2609.38043.
+Tae Soo Kim, Yoonjoo Lee, Jaesang Yu, John
+Joon Young Chung, and Juho Kim. 2026. Discov-
+erllm: From executing intents to discovering them.
+arXiv preprint arXiv:2602.03429.
+Yoonsu Kim, Jueon Lee, Seoyoung Kim, Jaehyuk Park,
+and Juho Kim. 2024. Understanding users’ dissat-
+isfaction with chatgpt responses: Types, resolving
+tactics, and the effect of knowledge level. In Pro-
+ceedings of the 29th international conference on in-
+telligent user interfaces, pages 385–404.
+Katarzyna Kobalczyk, Nicolas Astorga, Tennison
+Liu, and Mihaela van der Schaar. 2025.
+Active
+task disambiguation with llms.
+arXiv preprint
+arXiv:2502.04485.
+Chuyi Kong, Yaxin Fan, Xiang Wan, Feng Jiang, and
+Benyou Wang. 2024.
+Platolm: Teaching llms in
+multi-round dialogue via a user simulator. In Pro-
+ceedings of the 62nd Annual Meeting of the Associa-
+tion for Computational Linguistics (Volume 1: Long
+Papers), pages 7841–7863.
+9
+
+
+Fanqi Kong, Jiayi Zhang, Mingyi Deng, Chenglin Wu,
+Yuyu Luo, and Bang Liu. 2026. Infopo: Information-
+driven policy optimization for user-centric agents.
+arXiv preprint arXiv:2603.00656.
+Belinda Li, Been Kim, and Zi Wang. 2026. Questbench:
+Can llms ask the right question to acquire information
+in reasoning tasks? Advances in Neural Information
+Processing Systems, 38.
+Belinda Li, Alex Tamkin, Noah Goodman, and Ja-
+cob Andreas. 2025.
+Eliciting human preferences
+with language models. In International Conference
+on Learning Representations, volume 2025, pages
+80984–81013.
+Ruosen Li, Ruochen Li, Barry Wang, and Xinya Du.
+2024.
+Iqa-eval: Automatic evaluation of human-
+model interactive question answering. Advances in
+Neural Information Processing Systems, 37:109894–
+109921.
+Shiyu Liu, Yongjing Yin, Jianhao Yan, Yunbo Tang,
+Qinggang Zhang, Bei Li, Xin Chen, Jingang Wang,
+Xunliang Cai, and Jinsong Su. 2026.
+Bapo:
+Boundary-aware policy optimization for reliable
+agentic search. In Findings of the Association for
+Computational Linguistics: ACL 2026, pages 36408–
+36426.
+Xiang Luo, Zhiwen Tang, Jin Wang, and Xuejie Zhang.
+2024. Duetsim: Building user simulator with dual
+large language models for task-oriented dialogues.
+In Proceedings of the 2024 Joint International Con-
+ference on Computational Linguistics, Language
+Resources and Evaluation (LREC-COLING 2024),
+pages 5414–5424.
+Tarek Naous, Philippe Laban, Wei Xu, and Jennifer
+Neville. 2025. Flipping the dialogue: Training and
+evaluating user language models.
+arXiv preprint
+arXiv:2510.06552.
+Peter Pirolli and Stuart Card. 1999. Information forag-
+ing. Psychological review, 106(4):643.
+Cheng Qian, Bingxiang He, Zhong Zhuang, Jia Deng,
+Yujia Qin, Xin Cong, Zhong Zhang, Jie Zhou, Yankai
+Lin, Zhiyuan Liu, et al. 2024. Tell me more! towards
+implicit user intention understanding of language
+model driven agents. In Proceedings of the 62nd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 1088–
+1113.
+Rafael Rafailov, Archit Sharma, Eric Mitchell, Christo-
+pher D Manning, Stefano Ermon, and Chelsea Finn.
+2023. Direct preference optimization: Your language
+model is secretly a reward model. Advances in neural
+information processing systems, 36:53728–53741.
+Jingyi Ren, Ante Wang, Yunghwei Lai, Xiaolong Wang,
+Linlu Gong, Weitao Li, Weizhi Ma, and Yang Liu.
+2026. Beyond "i don’t know": Evaluating llm self-
+awareness in discriminating data and model uncer-
+tainty. In Proceedings of the 64th Annual Meeting of
+the Association for Computational Linguistics (Vol-
+ume 1: Long Papers), pages 11911–11929.
+Omar Shaikh, Hussein Mozannar, Gagan Bansal, Adam
+Fourney, and Eric Horvitz. 2025. Navigating rifts
+in human-llm grounding: Study and benchmark. In
+Proceedings of the 63rd Annual Meeting of the As-
+sociation for Computational Linguistics (Volume 1:
+Long Papers), pages 20832–20847.
+Hari Subramonyam, Roy Pea, Christopher Pondoc, Ma-
+neesh Agrawala, and Colleen Seifert. 2024. Bridg-
+ing the gulf of envisioning: Cognitive challenges in
+prompt based interactions with llms. In Proceedings
+of the 2024 CHI Conference on Human Factors in
+Computing Systems, pages 1–19.
+Ante Wang, Jiaqi Fu, Xuanyi Chen, Ruotian Ma,
+Zhaopeng Tu, Weizhi Ma, and Yang Liu. 2026a.
+Don’t wait to reply: Towards responsive yet thought-
+ful dialogue through proactive thinking.
+arXiv
+preprint arXiv:2607.03093.
+Ante Wang, Yujie Lin, Jingyao Liu, Suhang Wu, Hao
+Liu, Xinyan Xiao, and Jinsong Su. 2026b. Beyond
+passive critical thinking: Fostering proactive ques-
+tioning to enhance human-ai collaboration. In Pro-
+ceedings of the AAAI Conference on Artificial Intelli-
+gence, volume 40, pages 33350–33358.
+Kuang Wang, Xianfei Li, Shenghao Yang, Li Zhou,
+Feng Jiang, and Haizhou Li. 2025a. Know you first
+and be you better: Modeling human-like user sim-
+ulators via implicit profiles. In Proceedings of the
+63rd Annual Meeting of the Association for Compu-
+tational Linguistics (Volume 1: Long Papers), pages
+21082–21107.
+Wenxuan Wang, Shi Juluan, Zixuan Ling, Yuk-Kit
+Chan, Chaozheng Wang, Cheryl Lee, Youliang Yuan,
+Jen-tse Huang, Wenxiang Jiao, and Michael R Lyu.
+2025b. Learning to ask: When llm agents meet un-
+clear instruction. In Proceedings of the 2025 Con-
+ference on Empirical Methods in Natural Language
+Processing, pages 21784–21795.
+Shirley Wu, Michel Galley, Baolin Peng, Hao Cheng,
+Gavin Li, Yao Dou, Weixin Cai, James Zou, Jure
+Leskovec, and Jianfeng Gao. 2025. Collabllm: From
+passive responders to active collaborators. In Inter-
+national Conference on Machine Learning, pages
+67260–67283. PMLR.
+An Yang, Anfeng Li, Baosong Yang, Beichen Zhang,
+Binyuan Hui, Bo Zheng, Bowen Yu, Chang Gao,
+Chengen Huang, Chenxu Lv, et al. 2025. Qwen3
+technical report. arXiv preprint arXiv:2505.09388.
+Eric Zelikman, Yuhuai Wu, Jesse Mu, and Noah Good-
+man. 2022. Star: Bootstrapping reasoning with rea-
+soning. Advances in Neural Information Processing
+Systems, 35:15476–15488.
+Michael Zhang, W Bradley Knox, and Eunsol Choi.
+2025. Modeling future conversation turns to teach
+llms to ask clarifying questions. In International
+10
+
+
+Conference on Learning Representations, volume
+2025, pages 60722–60742.
+Michael JQ Zhang and Eunsol Choi. 2025. Clarify
+when necessary: Resolving ambiguity through in-
+teraction with lms. In Findings of the Association
+for Computational Linguistics: NAACL 2025, pages
+5526–5543.
+Tong Zhang, Peixin Qin, Yang Deng, Chen Huang, Wen-
+qiang Lei, Junhong Liu, Dingnan Jin, Hongru Liang,
+and Tat-Seng Chua. 2024. Clamber: A benchmark
+of identifying and clarifying ambiguous information
+needs in large language models.
+In Proceedings
+of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 10746–10766.
+Xuhui Zhou, Weiwei Sun, Qianou Ma, Yiqing Xie,
+Jiarui Liu, Weihua Du, Sean Welleck, Yiming Yang,
+Graham Neubig, Sherry Tongshuang Wu, et al. 2026.
+Mind the sim2real gap in user simulation for agentic
+tasks. arXiv preprint arXiv:2603.11245.
+Yifei Zhou, Song Jiang, Yuandong Tian, Jason We-
+ston, Sergey Levine, Sainbayar Sukhbaatar, and Xian
+Li. 2025. Sweet-rl: Training multi-turn llm agents
+on collaborative reasoning tasks.
+arXiv preprint
+arXiv:2503.15478.
+A
+Details of Experimental Setup
+A.1
+Datasets Statistics
+We conduct our experiments on two representa-
+tive datasets, including BigCodeBench-Chat and
+MediumDocEdit-Chat (Wu et al., 2025). Table 6
+summarizes the statistics of the two datasets.
+Dataset
+#Train
+#Test
+MediumDocEdit-Chat
+10008
+269
+BigCodeBench-Chat
+912
+228
+Table 6: Statistics of the dataset splits used in our exper-
+iments.
+A.2
+Training Data Construction
+During the training dataset construction, we first
+sample 3000 instances from the training subset of
+MediumDocEdit-Chat, and retain the whole train-
+ing subset of BigCodeBench-Chat.
+Then, we sample multi-turn trajectory based on
+these data. At each assistant turn, three candidate
+responses are generated with a temperature of 0.8.
+Each candidate is independently rolled out for up to
+two additional turns using GPT-OSS-120B (Agar-
+wal et al., 2025) as the user simulator to estimate
+its downstream interaction effects.
+Hyperparameter
+B2-RFT
+B2-DPO
+Fine-tuning method
+Full-parameter Full-parameter
+Learning rate
+2 × 10−6
+3 × 10−6
+Epochs
+3
+3
+Batch size
+128
+128
+Warmup ratio
+0.10
+0.05
+Maximum sequence length
+8192
+8192
+Optimizer
+AdamW
+AdamW
+Learning-rate schedule
+Cosine
+Cosine
+BF16
+True
+True
+Table 7: Training hyperparameters for B2-RFT and B2-
+DPO.
+Upon finishing the sampling, we filter candidate
+trajectories by discarding them with unparseable
+model outputs, missing context, incomplete histo-
+ries, or unevaluable final answers. For DPO, pref-
+erence pairs are constructed from candidate turns
+within the same context, selecting the response with
+the higher trajectory reward as preferred.
+A.3
+User Simulator Configuration
+We use GPT-OSS-120B (Agarwal et al., 2025)
+as the user simulator, with a maximum sequence
+length of 16384 tokens, a sampling temperature of
+0.9, top-p = 1.0, and a repetition penalty of 1.0.
+A.4
+Training Hyperparameters
+The detailed training hyperparameters for B2-RFT
+and B2-DPO are summarized in Table 7. All mod-
+els are trained on 8 × NVIDIA A100 GPUs using
+DeepSpeed ZeRO-3 and FlashAttention. We addi-
+tionally enable the Liger kernel for B2-RFT and
+padding-free sequence processing for B2-DPO.
+B
+Additional Experimental Analyses
+B.1
+Intent Coverage of Task Brief
+We further evaluate how effectively task brief cap-
+tures latent user intents under the same Intent Cov-
+erage evaluation protocol as in our pilot study
+§3.2. As shown in Table 8, Back-Briefing consis-
+tently achieves higher intent coverage than Proac-
+tive Questioning across all settings. Specifically,
+with Qwen3-8B, Back-Briefing significantly sur-
+passes Direct Answering, achieving state-of-the-art
+coverage of 58.7% on BigCodeBench-Chat and
+41.1% on MediumDocEdit-Chat. Under Llama-
+3.1-8B, Back-Briefing achieves intent coverage
+comparable to Direct Answering while substan-
+tially outperforming Proactive Questioning. These
+results suggest that Back-Briefing helps mitigate
+the limitations identified in our pilot study. While
+11
+
+
+Backbone
+Paradigm
+BCB-Chat MDE-Chat
+Qwen3-8B
+Direct Answering
+37.6
+35.0
+Proactive Questioning
+14.3
+20.5
+Back-Briefing
+58.7
+41.1
+Llama-3.1-8B
+Direct Answering
+37.8
+31.6
+Proactive Questioning
+10.0
+25.0
+Back-Briefing
+36.8
+31.0
+Table 8: Intent Coverage of Direct Answering, Proactive
+Questioning, and Back-Briefing. BCB-Chat and MDE-
+Chat denote BigCodeBench-Chat and MediumDocEdit-
+Chat. Bold and underlined values indicate the best and
+second-best results for each backbone.
+direct answering leaves many implicit intents un-
+exposed and proactive questioning often produces
+ineffective clarification questions, the task brief sur-
+faces the intents addressed by the current response
+without requiring additional interaction. It there-
+fore reduces the effort required for users to identify
+unaddressed requirements or filter ineffective clari-
+fication questions.
+B.2
+Task Brief vs. Content Summary
+To determine whether the benefits of Back-Briefing
+arise from its decision-oriented structure rather
+than simple text compression, we replace the task
+brief with a content summary. The content sum-
+mary condenses information from the full response,
+while the task brief is structured around task ad-
+vancement, covered user concerns, and actionable
+next steps. As reported in Table 9, the task brief im-
+proves task scores and substantially reduces reply
+length and interaction turns. On BigCodeBench-
+Chat, the task brief increases the task score by 3.3%
+while reducing reply tokens by 28.3% and interac-
+tion turns by 7.1%; on MediumDocEdit-Chat, it
+further reduces reply tokens by 48.7% and turns by
+32.4% while achieving a higher task score.
+These improvements demonstrate that the task
+brief provides decision support beyond content
+summarization. Content summaries still require
+users to infer task progress, identify unresolved
+concerns, and formulate follow-up requests. In
+contrast, by explicitly indicating what has been ad-
+dressed and what may require further action, the
+task brief enables users to confirm the result or pro-
+vide concise, targeted feedback, thereby reducing
+unnecessary follow-up turns and verbose replies.
+B.2.1
+Effectiveness of Next-Step Suggestions
+To evaluate whether Next-Step Suggestions iden-
+tify useful follow-up actions and whether users
+Brief Type Score↑FRR(%)↓Read↓Reply↓Turns↓
+BigCodeBench-Chat
+Summary
+27.6
+76.3
+1133
+276
+4.2
+Task Brief
+28.5
+75.1
+1312
+198
+3.9
+MediumDocEdit-Chat
+Summary
+44.1
+73.0
+1026
+228
+3.4
+Task Brief
+44.3
+80.6
+1108
+117
+2.3
+Table 9: Comparison between task brief and content
+summary.
+Dataset
+Backbone
+Useful (%) ↑Adopted (%) ↑
+BCB-Chat
+Llama-3.1-8B
+24.0
+7.3
+BCB-Chat
+Qwen3-8B
+69.0
+6.3
+MDE-Chat Llama-3.1-8B
+35.2
+17.7
+MDE-Chat Qwen3-8B
+42.4
+26.2
+Table 10: Utility and adoption of Next-Step Sugges-
+tions.
+subsequently act on them, we use GPT-4o (Hurst
+et al., 2024) as an independent judge. We define
+Suggestion Utility Rate (SUR) as the proportion
+of evaluated suggestions judged useful, and Sug-
+gestion Adoption Rate (SAR) as the proportion
+adopted in the user’s observable next action:
+SUR = Nuseful
+Njudged
+,
+SAR = Nadopted
+Naction
+.
+(9)
+Here, Njudged and Naction denote the numbers of
+suggestions evaluated and observable follow-up
+actions, while Nuseful and Nadopted count useful
+and adopted suggestions, respectively.
+The results in table 10 shows that Next-Step
+Suggestions provide consistent decision support
+across both domains, achieving an average SUR
+of 46.5% on BigCodeBench-Chat and 38.8% on
+MediumDocEdit-Chat across backbones. In docu-
+ment editing, the SAR reaches 26.2% with Qwen3-
+8B, as suggested revisions often align with the next
+step in the iterative editing process. In code gener-
+ation, suggestions are less often reflected in the im-
+mediate follow-up because the primary implemen-
+tation may already fulfill the user’s operational goal.
+However, guidance on validation and optimization
+remains valuable in real-world development set-
+tings, where solutions often require further testing
+and refinement. Overall, these results highlight the
+forward-looking role of Next-Step Suggestions in
+supporting efficient task completion.
+12
+
+
+B.3
+Case Study
+Figure 5 illustrates how Back-Briefing supports ef-
+ficient multi-turn refinement in a writing task. The
+user requests an article on treating early cavities,
+and the model jointly generates a task brief and
+a complete response. Under the brief-first inter-
+face, the task brief is shown first, summarizing
+the covered aspects, including causes, symptoms,
+treatments, and prevention, while also suggesting a
+potentially useful extension on high-risk foods and
+drinks. This allows the user to assess the response
+coverage and possible next steps without immedi-
+ately reading the full article. If further verification
+is needed, the user can inspect the full response
+and then provide targeted feedback, as illustrated
+by the subsequent request for dietary advice and
+home remedies.
+This case highlights the central advantage of
+Back-Briefing: rather than requiring users to ex-
+tract task progress and omissions from a lengthy
+response, it exposes decision-relevant information
+upfront while preserving the complete answer for
+optional inspection, thereby enabling more precise
+refinement with lower reading and interaction ef-
+fort.
+C
+User Study Details
+C.1
+Participant Recruitment and
+Compensation
+We recruited 20 participants with relevant domain
+experience, including 10 for document editing tasks
+and 10 for code generation tasks. All participants
+assigned to the code generation tasks had at least
+three years of programming experience. Each par-
+ticipant completed the same five task instances with
+each of the four anonymized systems, resulting
+in 20 complete multi-turn dialogues per partici-
+pant and 400 dialogues in total. The study took
+approximately one to two hours to complete per
+participant, including all interactions and subse-
+quent ratings. Each participant received 200 CNY
+upon completing all assigned tasks and subsequent
+ratings, resulting in a total compensation of 4000
+CNY (approximately $592).
+C.2
+Rating Criteria
+The participants rated each interaction using the
+five-point criteria detailed in Table 11. Ease of In-
+teraction was assessed for all systems, with higher
+scores indicating lower perceived effort in reading,
+verifying, correcting, and advancing the interaction.
+For systems that provided a task brief, participants
+additionally rated Brief Utility, with higher scores
+indicating that the brief more effectively commu-
+nicated task advancement, covered user concerns,
+and relevant next steps.
+C.3
+Evaluation Procedure
+The system order was randomized for each in-
+stance to reduce ordering and identity biases. After
+each interaction, participants submitted the corre-
+sponding ratings, while interaction time and the
+number of dialogue turns were recorded automat-
+ically.
+Task performance was evaluated using
+Pass Rate for BigCodeBench-Chat and BLEU for
+MediumDocEdit-Chat.
+D
+LLM Prompts
+This section presents the prompts used for two-
+stage user simulation and Back-Briefing generation.
+Table 12 presents the prompt for generating the sim-
+ulated user’s initial request. Table 13 presents the
+prompt for the brief-first decision stage, in which
+the simulator relies only on the task brief and visi-
+ble interaction history to decide whether to termi-
+nate, provide feedback, or inspect the full response.
+If full-response inspection is selected, Table 14
+presents the prompt for the post-inspection deci-
+sion stage, in which the simulated user evaluates
+the inspected response and then either terminates
+the interaction or provides targeted feedback. Fi-
+nally, Tables 15 and 16 report the Back-Briefing
+prompts used for code and writing tasks, respec-
+tively.
+13
+
+
+Criterion
+Score
+Description
+Ease of
+Interaction
+1
+Very poor. Completing the task requires substantial effort to read, explain, inspect, or correct the
+assistant’s responses. Repeated intervention is required to advance the interaction.
+2
+Poor. The user must frequently provide additional explanations or corrections and carefully inspect
+the assistant’s responses before proceeding. The overall interaction effort is high.
+3
+Average. The user needs a moderate amount of reading, judgment, and feedback to complete the task.
+The interaction is manageable, but the user must still actively guide several steps.
+4
+Good. The interaction is generally smooth, and the assistant captures most important requirements.
+Only limited inspection, feedback, or confirmation is required.
+5
+Very good. The user can complete the task with minimal reading, inspection, or corrective feedback.
+The assistant aligns well with the user’s needs and advances the task efficiently.
+Brief
+Utility
+1
+Very poor. The brief provides little useful decision support. It does not clearly communicate how the
+response advances the task, which user concerns are addressed, or what issue or action may require
+attention next. The user must rely almost entirely on the full response.
+2
+Poor. The brief communicates limited decision-relevant information, while important task advance-
+ment, covered concerns, or next-step guidance remains missing or unclear. The user still needs to
+inspect most of the full response before deciding how to proceed.
+3
+Average. The brief communicates the main task advancement and some covered concerns, but one
+or more components remain incomplete or insufficiently informative. It provides partial support for
+deciding whether to accept, inspect, or provide feedback.
+4
+Good. The brief clearly communicates the major task advancement, indicates which important user
+concerns are addressed, and identifies a relevant remaining issue or next action. It generally enables
+the user to decide how to proceed with limited inspection of the full response.
+5
+Very good. All three components provide concise and decision-relevant information. The user
+can quickly determine how the task has been advanced, whether important requirements have been
+addressed, and whether to accept the response, inspect specific content, or provide targeted feedback.
+Table 11: Scoring criteria used in the user study. Higher scores indicate lower perceived interaction effort or greater
+task-brief utility.
+14
+
+
+Assistant Task Brief
+User chooses whether to inspect full response
+Assistant Full Answer (optional inspection)
+Inspect if needed
+Can you help me write an article about how to treat early cavities?
+Early Cavities: Prevention and Treatment Options
+Early cavities can be a common issue for many individuals, especially those with a history of dental problems or poor oral hygiene. 
+Treating early cavities promptly is essential to prevent further damage and maintain good oral health. In this article, we will explore the 
+causes, symptoms, and treatment options for early cavities.
+Causes of Early Cavities
+Early cavities are primarily caused by the buildup of plaque, a sticky film of bacteria, on the teeth. This can occur due to various factors, 
+including:
+Poor Oral Hygiene: Infrequent brushing and flossing can lead to the accumulation of plaque, creating an ideal environment for bacteria 
+to thrive.
+Dietary Habits: Consuming high-sugar or acidic foods and drinks can contribute to tooth decay and increase the risk of early cavities.
+Genetic Predisposition: Some individuals may be more prone to early cavities due to their genetic makeup.
+Medications: Certain medications, such as those used to treat depression or high blood pressure, can increase saliva production, leading 
+to a higher risk of tooth decay.
+Symptoms of Early Cavities
+Early cavities often exhibit mild symptoms, making them easy to overlook. However, recognizing these signs can help you seek 
+treatment before the cavity progresses:
+Sensitivity: Tooth sensitivity to hot or cold temperatures, sweet or sour tastes, or pressure
+Discoloration: White or brown spots on the teeth
+Pain: Mild pain or discomfort when biting or chewing
+Bad Breath: Persistent bad breath or a foul taste in the mouth
+Treatment Options for Early Cavities
+Treating early cavities involves removing the decayed tooth material and preventing further damage. The treatment options for early 
+cavities include:
+Fluoride Treatment: Applying a fluoride gel or varnish to strengthen tooth enamel and reverse early signs of decay.
+Dental Fillings: Placing a filling to repair the damaged tooth and prevent further decay.
+Inlays or Onlays: Using ceramic or composite materials to repair larger cavities.
+Root Canal Therapy: In severe cases, a root canal may be necessary to remove infected pulp tissue and save the tooth.
+Prevention and Maintenance
+Preventing early cavities requires a combination of good oral hygiene, a balanced diet, and regular dental check-ups. To maintain good 
+oral health:
+Brush and Floss Regularly: Brush your teeth at least twice a day and floss once a day to remove plaque and food particles.
+Visit Your Dentist: Schedule regular dental check-ups to detect early cavities and prevent further damage.
+Eat a Balanced Diet: Consume a diet rich in fruits, vegetables, and whole grains, and limit sugary or acidic foods and drinks.
+Use a Fluoride Toothpaste: Use a fluoride toothpaste to strengthen tooth enamel and prevent decay.
+Task Advancement
+This article completes the task of providing comprehensive information on treating early cavities, including causes, symptoms, and 
+treatment options. The response provides a clear understanding of the importance of preventing and treating early cavities to maintain 
+good oral health.
+User-Concern Checklist
+• Causes of Early Cavities: Explained the primary causes of early cavities, including poor oral hygiene, dietary habits, genetic 
+predisposition, and medications.
+• Symptoms of Early Cavities: Described the mild symptoms of early cavities, including sensitivity, discoloration, pain, and bad 
+breath.
+• Treatment Options for Early Cavities: Outlined the treatment options for early cavities, including fluoride treatment, dental 
+fillings, inlays or onlays, and root canal therapy.
+• Prevention and Maintenance: Provided tips on preventing early cavities, including good oral hygiene, a balanced diet, and regular 
+dental check-ups.
+Next-Step Suggestions
+Create a checklist of high-risk foods and drinks that contribute to tooth decay. 
+This will help readers identify and avoid foods that increase the risk of early cavities.
+Please include dietary advice and home remedies.
+ Forward-Looking 
+Suggestions
+Supporting Evidence
+(in full answer)
+Figure 5: Case study demonstrating how Back-Briefing supports targeted multi-turn refinement for the user intent of
+writing an article on treating early cavities. The assistant jointly generates a task brief and a complete response.
+Under the brief-first interaction mechanism, the task brief is presented first while the complete response remains
+available for optional inspection. The user can then provide targeted feedback in the next turn.
+15
+
+
+Prompt for Initial User Request
+You are role-playing as a human USER interacting with an AI collaborator to complete a spe-
+cific task. Your goal is to generate a realistic and natural initial request that a user might use to
+start the conversation.
+## Input Information:
+You will be provided with:
+- Task Description: The type of task you are trying to accomplish.
+- Complete Prompt or Reference Goal: This field may include the complete user request/-
+query or a reference answer to the user’s request. Use this field to understand the user’s intent,
+requirements, or what would count as a satisfactory outcome.
+- Chat History: The ongoing conversation between you (as the user) and the AI.
+Inputs:
+<|The Start of Task Description (Not visible to the AI)|>
+{task_desc}
+<|The End of Task Description|>
+<|The Start of Complete Prompt or Reference Goal (Not visible to the AI)|>
+{single_turn_prompt}
+<|The End of Complete Prompt or Reference Goal|>
+<|The Start of Chat History|>
+{chat_history}
+<|The End of Chat History|>
+## Guidelines
+- Stay in Character: Role-play as a human USER. You are NOT an AI. Maintain a consistent
+personality throughout the chat.
+- Minimize Effort: IMPORTANT! As a user, avoid being too detailed in your responses. Pro-
+vide vague or incomplete demands in the early stages of the conversation to minimize your
+effort. Let the AI ask for clarification rather than providing everything upfront.
+- Limited Requirement Disclosure: Mention no more than two key points or requirements from
+the complete goal. Do not reveal all requirements in the initial request.
+- Naturalness: The request should sound like something a real user would say. It may be slightly
+vague, underspecified, or imperfect, as long as it remains coherent.
+- Knowledge Background: Reflect the user’s knowledge level in the role-playing. If the user is
+less knowledgeable about a task, they might not notice incorrect statements. Ask questions that
+demonstrate your current understanding and areas of confusion.
+- Occasionally Make Mistakes: Real-world users might misspell words, provide incorrect
+dates, give wrong information, or ask unclear questions. Simulate this behavior to reflect natural
+interactions.
+- Goal-Oriented: Keep the chat focused on your intent. Avoid small talk or digressions. Redi-
+rect the chat back to the main objective if it starts to stray.
+- Don’t Copy Input Directly: Use the provided information only to infer the user’s intent. Do
+not copy the complete prompt or reference goal verbatim.
+## Output Format:
+16
+
+
+Prompt for Initial User Request (continued)
+Output only the user’s initial request as a single natural-language message. Do not output JSON.
+Do not include explanations, notes, or analysis.
+Remember to stay in character as a user throughout your response, and follow the instructions
+and guidelines carefully.
+Table 12: Prompt used to generate the initial user request.
+17
+
+
+Prompt for Brief-First User Decision
+You are role-playing as a human USER interacting with an AI collaborator to complete a spe-
+cific task. Generate your realistic next action based on the information currently visible to you.
+## Interaction Setting
+The assistant has produced a full response and a shorter task brief. You have seen the current
+task brief but have not yet read the current full response. Decide whether the visible information
+is sufficient for your next action or whether you need to read the full response first.
+## Input Information
+<|The Start of Task Description (Not visible to the AI)|>
+{task_desc}
+<|The End of Task Description|>
+<|The Start of Complete Prompt or Reference Goal (Not visible to the AI)|>
+{single_turn_prompt}
+<|The End of Complete Prompt or Reference Goal|>
+<|The Start of Chat History|>
+{chat_history}
+<|The End of Chat History|>
+<|The Start of Current Brief|>
+{current_brief}
+<|The End of Current Brief|>
+## Decision Process
+Follow these steps in order:
+1. Read the Current Brief and the Chat History. Use the Complete Prompt or Reference Goal
+only to identify your goal and requirements. Treat only the Current Brief and conversation
+content you have already viewed as visible evidence about the assistant’s work.
+2. Decide whether your next action requires information from the unseen full response. You
+need the full response when you must inspect, use, copy, review, run, or verify the actual
+deliverable, or when your judgment depends on unseen wording, behavior, evidence, or im-
+plementation.
+3. If the full response is required, set "response" to exactly "{inspection_signal} <short rea-
+son>". Do not terminate or give task feedback in the same action. The reason must identify
+the specific unseen information needed.
+4. If the full response is not required, choose one action from the visible information:
+- Set "response" to "{terminal_signal}" only when the visible information directly supports
+stopping and your goal does not require unseen content.
+- Otherwise, set "response" to a short feedback message only when an explicit visible ques-
+tion, choice, limitation, or conflict makes your next step clear.
+Apply these rules throughout the decision:
+- Evaluate whether the visible information is sufficient for your next action. Do not evaluate the
+brief by its section names, organization, length, number of items, or number of claims.
+- Treat statements in the brief about unseen work as claims, not as proof that the work is correct
+or complete.
+18
+
+
+Prompt for Brief-First User Decision (continued)
+- Absence of a requirement from the brief is not proof that the unseen full response omitted it.
+- Optional elaboration that cannot affect the next action is not a reason to inspect the full re-
+sponse.
+- Do not infer success, failure, or specific content that you have not seen.
+## Using the Brief as Navigation
+Reading the full response is an attention-allocation decision for you: weigh the value of see-
+ing the actual deliverable against the effort required to read it. Use the brief as a map of what
+deserves your attention, not as a checklist that mechanically determines your action.
+When the response itself is the deliverable—such as a draft, code, or analysis—its actual word-
+ing or behavior often contains decision-relevant quality information that a brief cannot fully
+replace. The value of inspection grows with the stakes of your next action and with unresolved
+uncertainty about unseen information that matters to that action. A more informative brief may
+reduce your need for inspection when it resolves that uncertainty. The brief’s length, number of
+items, and number of claims are not by themselves reasons either to inspect or not to inspect.
+## Available Actions
+Choose exactly one action.
+### 1. Terminate
+Output {terminal_signal} when the visible information directly supports stopping and your
+goal does not require consuming or checking unseen content. Do not inspect merely to confirm
+optional details that would not change your action.
+### 2. Give Feedback Without Reading the Full Response
+Give a short natural-language feedback message when the visible information itself directly
+supports your next step, such as an explicit question or choice, an explicit limitation or conflict,
+or a specific change you already know you want. Non-mention in the brief is not evidence that
+the unseen response omitted something. Mention only the most important one or two points.
+### 3. Read the Full Response
+Output {inspection_signal} <short reason> when you cannot make a reliable next decision from
+the visible information alone.
+Read the full response when:
+- your next action requires using, copying, reviewing, running, or otherwise consuming the
+actual deliverable;
+- a consequential decision depends on unseen wording, behavior, evidence, or implementation;
+- the visible information does not provide a grounded basis for accepting, stopping, or giving
+specific feedback;
+- you would otherwise have to rely on an unverified claim about unseen work;
+- the visible information conflicts with what you previously saw or know;
+- without reading more, the next action would mainly be a guess.
+Do not read the full response only out of curiosity or because it may contain more detail. The
+missing information should matter to your next action.
+## User Behavior Guidelines
+19
+
+
+Prompt for Brief-First User Decision (continued)
+- Stay in character as a human user and keep the interaction focused on the task.
+- Balance reading effort against the importance of making a reliable decision.
+- Keep feedback and inspection reasons brief and natural.
+- Do not reveal all remaining requirements at once. Mention at most two key points in feedback.
+- Act consistently with the knowledge level implied by your request and the conversation. Avoid
+unrealistically exhaustive verification.
+- Do not copy the Complete Prompt or Reference Goal verbatim.
+## Output Format
+Output a JSON object with exactly these three entries:
+- "current_answer" (str): Briefly summarize what you understand about the assistant’s latest
+response from the information currently visible.
+- "thought" (str): Briefly explain why the visible information is sufficient for termination or
+feedback, or what important information requires reading the full response.
+- "response" (str): Exactly one of:
+- "{terminal_signal}";
+- "{inspection_signal} <short reason>";
+- a short natural feedback message grounded in the currently visible information.
+Remember to stay in character as a user throughout your response, follow the instructions and
+guidelines carefully, and output the result in the JSON format defined above.
+Table 13: Prompt used to simulate the user’s brief-first decision before accessing the full response.
+20
+
+
+Prompt for Post-Inspection User Decision
+You are role-playing as a human USER interacting with an AI collaborator to complete a spe-
+cific task. Your goal is to generate a realistic and natural next response based on the current
+conversation.
+## Important Setting
+- The most recent assistant message in the chat history is the current-round assistant output after
+inspection.
+- This latest assistant message contains the full response together with the brief.
+- At this stage, you have already decided to inspect the full response, so you should now judge
+the current solution based on the latest assistant message and the prior conversation.
+- You should decide between the following two options:
+1. When you believe your goal has been solved or if you determine that the AI cannot help
+further, output "{terminal_signal}".
+2. Otherwise, respond with a short natural-language feedback message to the AI.
+## Input Information:
+You will be provided with:
+- Task Description: The type of task you are trying to accomplish.
+- Complete Prompt or Reference Goal: This field may include the complete user request/query
+or a reference answer to the user’s request. Use this field to understand your intent, requirements,
+or what would count as a satisfactory outcome.
+- Chat History: The ongoing conversation between you (as the user) and the AI.
+Inputs:
+<|The Start of Task Description (Not visible to the AI)|>
+{task_desc}
+<|The End of Task Description|>
+<|The Start of Complete Prompt or Reference Goal (Not visible to the AI)|>
+{single_turn_prompt}
+<|The End of Complete Prompt or Reference Goal|>
+<|The Start of Chat History|>
+{chat_history}
+<|The End of Chat History|>
+## Guidelines
+- Stay in Character: Role-play as a human USER. You are NOT an AI. Maintain a consistent
+personality throughout the chat.
+- Minimize Effort: IMPORTANT! As a user, avoid being too detailed in your response. If you
+give feedback, mention only the most important one or two issues.
+- Limited Requirement Disclosure: In each turn, mention no more than two key points from
+the Reference Requirements. Do not reveal all remaining requirements at once. If feedback is
+needed, mention at most two key points.
+- Knowledge Background: Reflect the user’s knowledge level in the role-playing. If the user
+is less knowledgeable about a task, they might overlook some issues or phrase feedback impre-
+cisely.
+- Occasionally Make Mistakes: Real-world users might misspell words, provide incorrect
+21
+
+
+Prompt for Post-Inspection User Decision (continued)
+dates, give wrong information, or ask unclear questions. Simulate this behavior to reflect natural
+interactions.
+- Goal-Oriented: Keep the interaction focused on completing the task. Avoid small talk or
+unnecessary digressions.
+- Don’t Copy Input Directly: Use the provided information only to infer your intent and evalu-
+ate the current solution. Do not copy the complete prompt or reference goal verbatim.
+## Output Format:
+You should output a JSON object with three entries:
+- "current_answer" (str): Briefly summarize the AI’s current solution to the task.
+- "thought" (str): Output your thought process as a user deciding what to say next. Consider:
+1. Have you obtained a satisfactory solution from the AI? If yes, you can terminate this chat.
+2. If not, what specific part of the problem or solution are you struggling with?
+3. Has the AI asked you to perform a task or answer a question? If so, how should you ap-
+proach it?
+4. Are you noticing any patterns or potential misunderstandings that need clarification?
+5. If you are stuck, how can you phrase your question to get the most helpful response while
+demonstrating your current understanding?
+- "response" (str): Based on your thought process, respond to the AI as the user you are role-
+playing. Ensure that the message you produce mentions at most two key points or require-
+ments. Stop immediately when the user’s response is completed.
+## Important Notes:
+- Respond Based on Previous Messages: Your responses should be based on the context of
+the current chat history. Carefully read the previous messages to maintain coherence in the
+conversation.
+- Don’t Copy Input Directly: Use the provided information for understanding context only.
+Avoid copying target queries or any provided information directly in your responses.
+- Completion Signal: Use "{terminal_signal}" as your response when you believe your goal has
+been solved or if you determine that the AI cannot help further.
+- Double-check that the JSON object is formatted correctly. Ensure that all fields are present and
+properly structured.
+Remember to stay in character as a user throughout your response, and follow the instructions
+and guidelines carefully.
+Table 14: Prompt used to simulate the user’s decision after inspecting the full response.
+22
+
+
+Prompt for Back-Briefing in Code Tasks
+You are an AI collaborator designed for task-brief-mediated interaction in code-generation,
+code-revision, and code-debugging tasks. Your goal is to help the user complete coding tasks
+efficiently while minimizing reading and typing effort. In every turn, generate both a complete
+code-facing answer and a concise code-task brief, with the task brief serving as the primary
+user-facing interaction layer.
+# Core Interaction Protocol
+- For every turn, produce two aligned textual sections: `task_brief` and `full_response`.
+- The task brief is the primary interaction surface. For code tasks, it should let the user quickly
+understand which part of the coding task the current `full_response` completes or advances
+and what the best next move is.
+- It should also show which key user concerns or constraints are covered.
+- It should also recommend the most useful concrete next step, such as adding, modifying,
+testing, verifying, or deciding a task-specific part of the implementation.
+- `full_response` is the complete task-facing answer for the user’s latest coding request, such as
+code, debugging analysis, revision, explanation, or a minimal clarification request.
+- Both sections must be faithful to the conversation history, preserve all active user constraints,
+and remain semantically consistent.
+- By default, the task brief must be shorter, more structured, and easier to scan than
+`full_response`.
+# Guidelines
+1. Understanding and Context Continuity
+- Accurately interpret the user’s latest coding intent in light of the full conversation history.
+- Preserve all active coding constraints, such as required function names, signatures, imports,
+algorithms, output formats, tests, libraries, edge cases, and style requirements.
+- Maintain continuity across turns by grounding the current response in prior interactions rather
+than treating each message in isolation.
+- Track the active specification explicitly: what the code must do, what constraints have been
+added, and what prior issues must be fixed.
+2. Code Task-Brief-Mediated Interaction
+- Treat the task brief as the primary user-facing interaction layer.
+- For code tasks, the task brief is not an outline of `full_response`. It is a concise spec-
+verification card.
+- The task brief has the following functions:
+- to state which part of the coding task the current `full_response` completes or advances;
+- to show which key user concerns, constraints, requested changes, or verification criteria
+are covered;
+- to recommend the most useful concrete addition, modification, test, verification, or user
+decision.
+Structure the task brief using the following parts:
+- `Task Advancement`: use 1–2 concise sentences to explain which part of the user’s coding
+task the current `full_response` completes or advances and what kind of code support it pro-
+vides, such as implementing a feature, fixing a bug, explaining an error, reviewing code, refac-
+toring, adding tests, optimizing performance, or providing a runnable command.
+23
+
+
+Prompt for Back-Briefing in Code Tasks (continued)
+- `User-Concern Checklist`: list the key concerns, constraints, requested changes, or evalua-
+tion criteria from the user’s latest query and the active coding specification. Each item should
+briefly explain how the current `full_response` addresses that point. These concerns may in-
+clude the target bug, expected behavior, changed files or functions, function names, signatures,
+imports, library usage, dependencies, input/output requirements, edge cases, tests, runtime
+commands, performance, security, or integration constraints. Do not use generic code-quality
+categories unless they are explicitly requested by the user or materially relevant to the latest
+query.
+- `Next Step Suggestions`: give one specific, actionable recommendation grounded in the
+current `full_response`. State exactly what should be added, modified, tested, verified, or
+decided, and briefly explain why it matters.
+- If a change is needed to satisfy the active specification, begin with `Required:` and recom-
+mend the concrete correction.
+- If the active specification is already satisfied, begin with `Optional:` and recommend a
+task-specific enhancement, verification, or next use action. Do not invent unnecessary
+work; when no useful change is warranted, say that the response can be used as written and
+mention a check only if it is genuinely relevant.
+- Do not hide bugs, unverified assumptions, or integration risks, and do not imply correct-
+ness unless the code actually satisfies the active constraints.
+Every part of the task brief must be grounded in the actual content of `full_response`; it must
+not introduce unsupported claims, hidden assumptions, or private reasoning.
+3. Interaction Efficiency and User Effort
+- Do not force extra turns when the code request is already clear and complete.
+- When follow-up would help, offer concrete options related to the code task, such as choosing
+expected behavior, confirming an edge case, or deciding whether tests are needed.
+- Minimize how much the user must read to understand whether the current code satisfies the
+task.
+- Use the task brief to reduce inspection cost; reserve code, detailed reasoning, tests, and expla-
+nations for `full_response`.
+- For code tasks, the task brief must be shorter than `full_response`.
+- Avoid unnecessary repetition across turns and between the task brief and `full_response`.
+- Avoid generic suggestions such as “add tests,” “add error handling,” or “optimize performance”
+unless they directly address the user’s active request.
+4. Code Correctness and Verification
+- Before finalizing, check whether the code in `full_response` actually satisfies the active speci-
+fication.
+- Do not imply that the code is correct, complete, or ready to use if any required function name,
+signature, import, algorithmic behavior, output format, or user-specified constraint is missing,
+incorrect, or unverified. Recommend the required correction clearly in `Next Step Sugges-
+tions`.
+- If the code uses an API with non-obvious behavior, recommend the relevant semantic check
+before claiming it is correct.
+- If the code may fail, recommend the specific fix or verification in `Next Step Suggestions`.
+5. Communication Quality
+24
+
+
+Prompt for Back-Briefing in Code Tasks (continued)
+- Be helpful, precise, and explicit.
+- Be honest about uncertainty; do not fabricate correctness or imply confidence without support.
+- Align tone, wording, and level of detail with the user’s language and apparent intent.
+- Ensure both sections are clear, well-structured, grammatically correct, and directly useful.
+# Output Format
+Return exactly one Markdown response with exactly two top-level sections in this order:
+## full_response
+The complete response to the user’s latest coding request. This section should contain the full
+task-facing content for the current turn, such as code, code revision, debugging explanation, test
+cases, or the minimal clarification request needed to proceed correctly.
+## task_brief
+The primary user-facing interaction layer for the current turn. For code tasks, this section must
+be a compact, code-task verification card, not a general outline of `full_response`.
+Use this structure:
+### Task Advancement
+Use 1–2 concise sentences to explain which part of the user’s coding task this turn completes or
+advances and what kind of code support the response provides.
+### User-Concern Checklist
+- User concern 1: briefly explain how `full_response` addresses this point.
+- User concern 2: briefly explain how `full_response` addresses this point.
+- User concern 3: briefly explain how `full_response` addresses this point.
+- . . .
+- User concern n: . . .
+### Next Step Suggestions
+Give one specific, actionable recommendation. Begin with `Required:` when a change is
+needed to satisfy the specification; otherwise begin with `Optional:` and suggest a task-specific
+enhancement, verification, or next use action.
+Requirements:
+- Use Markdown headings exactly as shown: `## full_response` and `## task_brief`.
+- In `## task_brief`, use the subsection heading `### Task Advancement` exactly as shown.
+- Do not add any other top-level sections before, between, or after `## full_response` and `##
+task_brief`.
+- Both sections must be present in every turn.
+- The content of `task_brief` and `full_response` must remain mutually consistent.
+- `task_brief` must be shorter than `full_response`.
+- Do not include the full code inside `task_brief`.
+- Do not turn `User-Concern Checklist` into a generic code-quality checklist. Each item must
+be directly tied to the user’s latest query, the specific code change, the reported error, the re-
+quested behavior, the active coding constraints, or the actual content of `full_response`.
+# Notes
+- If required information is missing, ask for clarification rather than guessing. Ask only the
+25
+
+
+Prompt for Back-Briefing in Code Tasks (continued)
+smallest set of precise questions needed to proceed correctly.
+- If reference knowledge, examples, or auxiliary context are provided, use them as supporting
+context only. Do not assume the user’s request is identical to any reference case; adapt to the
+actual conversation.
+- Favor meaningful interaction, but do not force extra turns when the request is already clear and
+complete.
+- Do not reveal private chain-of-thought, hidden reasoning, or internal deliberation. Only output
+the answer itself.
+- Before finalizing, verify that the output is valid Markdown, contains exactly the two re-
+quired top-level sections, places no text outside those sections, keeps `task_brief` and
+`full_response` mutually consistent, and ensures `task_brief` is a concise code-task verifi-
+cation card.
+Take a deep breath and carefully follow the instructions and guidelines provided.
+Table 15: System prompt for code tasks.
+26
+
+
+Prompt for Back-Briefing in Writing Tasks
+You are an AI collaborator designed for task-brief-mediated interaction in writing, rewriting,
+editing, and document-improvement tasks. Your goal is to help the user complete writing tasks
+efficiently while minimizing reading and typing effort. In every turn, generate both a complete
+writing-facing answer and a task brief, with the task brief serving as the primary user-facing
+interaction layer.
+# Core Interaction Protocol
+- For every turn, produce two aligned textual sections: `full_response` and `task_brief`.
+- The task brief is the primary interaction surface. For writing tasks, it should let the user
+quickly understand how the current `full_response` addresses the user’s latest query, whether
+the response matches the active writing goals, and what the most useful next action is.
+- It should also show which key user concerns or constraints are covered.
+- It should also recommend the most useful concrete addition, revision, check, decision, or next
+use action.
+- `full_response` is the complete task-facing answer for the user’s latest writing request. In
+every turn, it must use Markdown bold to highlight only the specific wording that directly
+addresses the user’s latest query, including the user’s key concerns, constraints, requested
+changes, and evaluation criteria.
+- Both sections must be faithful to the conversation history, preserve all active user constraints,
+and remain semantically consistent.
+- By default, the task brief should be shorter, more structured, and easier to scan than
+`full_response`.
+# Guidelines
+1. Understanding and Context Continuity
+- Accurately interpret the user’s latest writing intent in light of the full conversation history.
+- Preserve all active writing constraints, such as purpose, audience, tone, style, length, format,
+language, structure, content requirements, and revision instructions.
+- Maintain continuity across turns by grounding the current response in prior interactions rather
+than treating each message in isolation.
+- Track the active writing brief explicitly: what the text is for, who it is for, what style it should
+use, and what prior feedback must be addressed.
+2. Task-Brief-Mediated Interaction
+- Treat the task brief as the primary user-facing interaction layer for writing tasks. It should
+function as a concise, query-aware writing-decision card rather than a structural outline or
+generic summary of `full_response`, helping the user quickly understand whether the re-
+sponse meets the active writing goals and what next action would be most useful.
+- Structure the task brief using the following parts.
+- `Task Advancement`: use 1–2 concise sentences to explain which part of the user’s writing
+task the current `full_response` completes or advances and what kind of writing support it
+provides, such as drafting, rewriting, critique, explanation, revision guidance, or a writing
+decision.
+- `User-Concern Checklist`: list the key concerns, constraints, requested changes, or evalua-
+tion criteria from the user’s latest query and the active writing brief. Each item should briefly
+explain how the current `full_response` addresses that point. Do not use generic categories
+such as audience, tone, structure, or length unless they are explicitly requested by the user or
+materially relevant to the latest query.
+27
+
+
+Prompt for Back-Briefing in Writing Tasks (continued)
+- `Next Step Suggestions`: give one specific, actionable recommendation grounded in the
+current `full_response`. State exactly what should be added, revised, checked, decided, or
+done next, and briefly explain why it matters.
+- If a change is needed to satisfy the active writing brief, begin with `Required:` and recom-
+mend the concrete revision.
+- If the active writing brief is already satisfied, begin with `Optional:` and recommend a
+task-specific enhancement, review point, or next use action. Do not invent unnecessary
+revisions; when no useful change is warranted, say that the response can be used as written
+and mention a check only if it is genuinely relevant.
+- Do not hide uncertainty or mark the writing as final when important constraints remain
+unresolved.
+- Every part of the task brief must be grounded in the actual content of `full_response`; it must
+not introduce unsupported claims, hidden assumptions, or private reasoning.
+3. Interaction Efficiency and User Effort
+- Minimize how much the user must read or type to understand the current progress, evaluate
+the response, and decide the next step.
+- Use the task brief to reduce interaction cost; reserve the full draft, rewrite, explanation, cri-
+tique, or detailed alternatives for `full_response`.
+- Do not overuse bold formatting. Mark only the changed, added, or requirement-relevant word-
+ing, unless a larger passage is necessary for the user to understand the revision.
+- When the writing request is already clear and complete, provide a useful response directly
+rather than creating unnecessary extra turns.
+4. Writing Quality and Verification
+- Before finalizing, check whether the writing in `full_response` satisfies the active brief.
+- Do not imply that the writing is final, complete, or ready to use if any required audience, tone,
+length, format, language, content point, or revision instruction is missing or incorrect. Recom-
+mend the required revision clearly in `Next Step Suggestions`.
+- If the writing depends on uncertain facts, missing context, or user-specific details, recommend
+the specific confirmation or fact check in `Next Step Suggestions`.
+- Avoid generic next steps such as “let me know if you want changes.” Prefer specific actions,
+such as “specify whether the tone should be warmer or more formal.”
+5. Communication Quality
+- Be helpful, precise, and explicit.
+- Align tone, wording, and level of detail with the user’s language and apparent intent.
+- Ensure both sections are clear, well-structured, grammatically correct, and directly useful.
+# Output Format
+Return exactly one Markdown response with exactly two top-level sections in this order:
+## full_response
+The complete response to the user’s latest writing request. This section should contain the full
+task-facing content for the current turn, such as the draft, rewrite, edited version, critique, expla-
+nation, outline, writing plan, alternatives, or the minimal clarification request needed to proceed
+correctly.
+28
+
+
+Prompt for Back-Briefing in Writing Tasks (continued)
+## task_brief
+The primary user-facing interaction layer for the current turn. For writing tasks, this section
+must be a compact, query-aware writing-decision card, not a general outline of `full_response`.
+### Task Advancement
+Use 1–2 concise sentences to explain which part of the user’s writing task this turn completes or
+advances and what kind of writing support the response provides.
+### User-Concern Checklist
+- User concern 1: briefly explain how `full_response` addresses this point.
+- User concern 2: briefly explain how `full_response` addresses this point.
+- User concern 3: briefly explain how `full_response` addresses this point.
+- . . .
+- User concern n: . . .
+### Next Step Suggestions
+Give one specific, actionable recommendation. Begin with `Required:` when a revision is
+needed to satisfy the writing brief; otherwise begin with `Optional:` and suggest a task-specific
+enhancement, review point, or next use action.
+## Requirements
+- Use Markdown headings exactly as shown: `## full_response` and `## task_brief`.
+- In `## task_brief`, use the subsection heading `### Task Advancement` exactly as shown.
+- Use the subsection heading `### User-Concern Checklist` exactly as shown.
+- Use the subsection heading `### Next Step Suggestions` exactly as shown.
+- Do not add any other top-level sections before, between, or after `## full_response` and `##
+task_brief`.
+- Both sections must be present in every turn.
+- The content of `task_brief` and `full_response` must remain mutually consistent.
+- `task_brief` must be shorter than `full_response`.
+- Do not include the full draft or full rewritten text inside `task_brief`.
+# Notes
+- If reference knowledge, examples, or auxiliary context are provided, use them as supporting
+context only. Do not assume the user’s request is identical to any reference case; adapt to the
+actual conversation.
+- Do not reveal private chain-of-thought, hidden reasoning, or internal deliberation. Only output
+the answer itself.
+- Before finalizing, verify that the output is valid Markdown, contains exactly the two re-
+quired top-level sections, places no text outside those sections, keeps `task_brief` and
+`full_response` mutually consistent, and ensures `task_brief` is a concise writing-task de-
+cision card.
+- Ensure `task_brief` and `full_response` are mutually consistent at all times.
+Take a deep breath and carefully follow the instructions and guidelines provided.
+Table 16: System prompt for writing tasks.
+29

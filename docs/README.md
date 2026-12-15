@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-14</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-15</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 19 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 42 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>22</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-14 05:18:13 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-15 11:51:30 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 14 日论文速览：筛出 19 篇，精读 8 篇、速读 11 篇。</p>
-<p>两篇 9 分精读最值得看：一篇探讨如何保护 GUI 智能体在不可信手机上的交互，另一篇探讨如何把检索当作工具，在提问时组织记忆。</p>
-<p>如果只读一篇，就从你更关心的问题入手：让智能体操作手机，更该留意哪些安全风险；想弄懂它怎么用上旧信息，就先看检索那篇。</p>
+<p>12 月 15 日论文日报：今日筛出 42 篇论文，22 篇精读、20 篇速读。</p>
+<p>最值得看的是两篇精读：AI 是软件从业者的思考搭档，还是推理替身（10/10）；临床专家与有亲身经历的人如何看待 AI 相关妄想（9/10）。</p>
+<p>建议先读满分篇，下次用 AI 时试着先写下自己的判断，再请它挑漏洞，看看它是帮你想得更深，还是替你跳过了思考。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">8 篇</strong>
+    <strong class="dpr-home-dashboard-count">22 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="ConfAuto: Securing GUI Agent Interaction on Untrusted Mobile Hosts">ConfAuto: Securing GUI Agent Interaction on Untrusted Mobile Hosts</span></li><li><span class="dpr-home-dashboard-paper-title" title="Equip, Don&#x27;t Replace: Query-Time Memory Organisation with Retrieval as a Tool">Equip, Don&#x27;t Replace: Query-Time Memory Organisation with Retrieval as a Tool</span></li><li><span class="dpr-home-dashboard-paper-title" title="Optimal Transfer Learning for Human Preference Scores from Heterogeneous Machine Judges with Application to LLM Rankings">Optimal Transfer Learning for Human Preference Scores from Heterogeneous Machine Judges with Application to LLM Rankings</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Software Professionals and AI: A Thinking Partner or a Substitute for Human Reasoning?">Software Professionals and AI: A Thinking Partner or a Substitute for Human Reasoning?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Addressing AI-Associated Delusions: Perspectives from Clinical and Lived Experience Experts">Addressing AI-Associated Delusions: Perspectives from Clinical and Lived Experience Experts</span></li><li><span class="dpr-home-dashboard-paper-title" title="Gesture-in-the-Loop: Continuous and Compositional Human-Robot Interaction with Vision-Language-Action Policies">Gesture-in-the-Loop: Continuous and Compositional Human-Robot Interaction with Vision-Language-Action Policies</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">11 篇</strong>
+    <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Escaping Policy Contraction: Contraction-Aware PPO (CaPPO) for Stable Language Model Fine-Tuning">Escaping Policy Contraction: Contraction-Aware PPO (CaPPO) for Stable Language Model Fine-Tuning</span></li><li><span class="dpr-home-dashboard-paper-title" title="Whose Efficiency Counts? Human References and Time Criteria in Comparing Computer-Use Agents">Whose Efficiency Counts? Human References and Time Criteria in Comparing Computer-Use Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Intervened partial replay for multi-turn agent trajectory repair">Intervened partial replay for multi-turn agent trajectory repair</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Social touch from a humanoid robot can modulate medial frontal negativity">Social touch from a humanoid robot can modulate medial frontal negativity</span></li><li><span class="dpr-home-dashboard-paper-title" title="Learning How to Ask: Closing the User Information Gap through Multi-Turn Interactions">Learning How to Ask: Closing the User Information Gap through Multi-Turn Interactions</span></li><li><span class="dpr-home-dashboard-paper-title" title="Poisoning Preference Learning through Indirect Behavioral Comparisons">Poisoning Preference Learning through Indirect Behavioral Comparisons</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
 </section>
 </div>
 

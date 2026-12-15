@@ -1,0 +1,3106 @@
+When the Base Model Disbelieves the User:
+The Authenticity Gap in LLM Personalization
+Amir Eskandari, Farhana Zulkernine
+Queen’s University, Kingston, Ontario, Canada
+{amir.eskandari, farhana.zulkernine}@queensu.ca
+Abstract
+Large language models (LLMs) produce generic responses
+by default, while personalization aims to adapt the outputs to
+an individual user’s preferences. A user’s preferred style is
+difficult to articulate explicitly but easier to express through
+preferences over candidate responses, making Direct Prefer-
+ence Optimization (DPO) a natural approach. However, we
+show that standard per-user DPO underperforms supervised
+fine-tuning (SFT) on four of six tasks measured by two metrics
+each. We trace this failure to the base model, which serves both
+as the policy initialization and as the frozen reference model
+during DPO training. The base model assigns higher likelihood
+to generic responses than to users’ authentic responses, creating
+what we call the Authenticity Gap. We hypothesize that DPO
+can improve its implicit reward by suppressing generic text
+without moving toward the target user. The limited per-user
+training signal is then spent there rather than on making the
+response more personal. Using a model fine-tuned on data
+pooled from other users for both initialization and reference
+addresses task mismatch but pulls each personalized model
+toward a shared average. We therefore propose DPO-Soup,
+which uses a weight-space interpolation of the two in both roles.
+A middle setting fits the task without pulling every user toward
+that average. With a fixed interpolation coefficient, DPO-Soup
+outperforms plain DPO on 9 of 12 task-metric evaluations and
+SFT on 7 of 12. It also outperforms HyPO, ORPO, and SimPO
+in nearly all cases. Gradient analysis and ablations explain the
+mechanism. The finding also holds on Llama-3 and Gemma-2.
+Introduction
+Large language models (LLMs) (Brown et al. 2020; Achiam
+et al. 2023; Touvron et al. 2023a; Grattafiori et al. 2024) pro-
+duce coherent but generic text, the same answer for everyone.
+Conversational agents are increasingly deployed for individual
+users, who differ in the style and content they expect (Zhang
+et al. 2024). For example, a researcher writing a paper and
+an older adult writing an email are both poorly served by the
+same default. A common approach to personalization trains a
+small per-user low-rank adaptation (LoRA) adapter (Hu et al.
+2022; Tan et al. 2024) on top of a frozen base model. This
+encodes the user in parameters rather than re-supplying their
+history in every prompt. Each user gives a small profile of
+past input–output pairs. Personalized LLMs then generate
+Copyright © 2027, Association for the Advancement of Artificial
+Intelligence (www.aaai.org). All rights reserved.
+Figure 1: The Authenticity Gap (schematic). The three
+references are the base model (plain DPO, α=0), a pooled
+task-SFT model (DPO-WS, α=1), and their interpolation
+(DPO-Soup, α=0.25). Plain DPO is rewarded for any move
+that lowers the generic response, so it stays off the shaded
+band of task-adapted models. DPO-WS (dashed) stays near
+the pooled centroid. DPO-Soup (solid) moves toward this
+user.
+held-out responses in their style (Salemi et al. 2024; Kumar
+et al. 2024). For instance, in LaMP-5 title generation the
+model writes a paper’s title from its abstract in the author’s
+own style. A user cannot easily state what makes a title theirs,
+but can pick their own from a set of candidates (Christiano
+et al. 2017). This data is naturally preference-shaped, which
+makes Direct Preference Optimization (DPO) (Rafailov et al.
+2023) the natural approach. DPO trains on preference pairs:
+here the user’s authentic response is the preferred (chosen)
+response and a style-agnostic generation is the dispreferred
+(rejected) one. We show this choice fails, explain why, and
+propose a fix that follows from the explanation.
+Across six tasks from the LaMP and LongLaMP datasets,
+plain per-user DPO performs significantly worse than per-user
+supervised fine-tuning (SFT) on four of them. The chosen
+response is the user’s own answer (the gold response). Since
+SFT trains directly on the gold response, a preference method
+given the same input signal should at least match SFT. We
+therefore consider per-user SFT as a diagnostic floor and try
+to optimize the response further by targeting the preference
+setting. Deployment supplies only implicit signal, such as
+clicks or edits, with no user-written target to imitate, so SFT
+on the user’s own text is not possible there. The standard
+remedy, warm-starting the reference from a pooled task-SFT
+model (DPO-WS, the usual SFT-then-DPO pipeline (Rafailov
+et al. 2023)), helps on short tasks but collapses on long-form
+arXiv:2612.19334v1  [cs.LG]  11 Dec 2026
+
+
+ones. Therefore, both standard reference choices fall short:
+plain DPO on most tasks, DPO-WS on long-form.
+Three lines of work touch this problem but miss its core.
+Likelihood-displacement approaches show DPO can lower the
+chosen response’s probability, and treat this as a property of the
+loss to fix (Pal et al. 2024; Feng et al. 2024; Razin et al. 2025).
+Reference-side approaches change the reference itself, by
+varying its strength, averaging several policies, or refreshing
+it during training (Liu, Liu, and Cohan 2025; Chegini et al.
+2024; Gorbatovski et al. 2025). All of this assumes a data-rich
+global alignment regime, where a stronger reference only
+helps. Model-merging approaches interpolate the weights of
+the model being tuned (Wortsman et al. 2022; Ilharco et al.
+2022; Rame et al. 2023). Our setting is different: per-user
+and data-scarce. We instead interpolate the model used for
+initialization and reference.
+Present work.
+The base model has never seen the user
+and therefore prefers generic text, which is expected. What
+that preference does to the per-user update is not obvious.
+Measured before any training, the base model scores a generic
+response higher than the user’s authentic one. DPO is therefore
+asked to promote exactly the response that the reference ranks
+lower. We call this the Authenticity Gap. The consequence is
+subtle: DPO can improve by making the adapter sound less
+generic rather than more like this user. We hypothesize that
+the limited per-user signal is then spent on what not to sound
+like (Fig. 1). The bottleneck is the base model, which serves
+as both the adapter’s initialization and its frozen reference. A
+modified loss can rescale the adapter’s update, but it cannot
+move where the adapter starts. Adding more negatives does
+not help either: we test generic responses from three different
+LLMs, and the reference prefers every one of them to the
+user’s own text (Fig. 5).
+If the base model is the cause, the cure is to start from a
+model that already knows the task. The same model does two
+jobs in DPO: the adapter’s starting point and the reference
+it follows. The base is wrong for both jobs. The pooled
+SFT model (DPO-WS) has the opposite problem. It pulls
+every user toward an average of everyone else’s style. We
+therefore build the model that sits between them, θsoup =
+(1−α) θbase + α θsft, where α slides the model from plain
+DPO (α=0) to DPO-WS (α=1). A setting in the middle starts
+the adapter on the task and lifts DPO to the SFT floor. Our
+contributions are as follows.
+• We name and measure the Authenticity Gap: a base refer-
+ence spends the per-user signal on the generic response,
+and a fully task-adapted one collapses on long-form. Both
+failures arise from the model used for initialization and
+reference.
+• We propose DPO-Soup, which interpolates between the
+base and task-SFT models by a single weight α and uses
+the result for both initialization and reference. The interior
+of that range dominates both endpoints and lifts DPO
+above the SFT floor. At a fixed task-agnostic α=0.25,
+DPO-Soup beats plain DPO on 9 of 12 task-metric cells
+and the SFT floor on 7 of 12. It also outperforms HyPO,
+ORPO, and SimPO.
+• We test the finding on a second Llama base and a cross-
+family Gemma-2 base, and the broad claim transfers. In
+the deployment case with only implicit signal and no
+user-written response, DPO-Soup beats plain per-user
+DPO.
+Related Work
+LaMP (Salemi et al. 2024) defines a profile-based protocol.
+We adopt its user-based split. LongLaMP (Kumar et al. 2024)
+extends it to long-form generation, where output-level style
+is harder to capture. Other work personalizes through the
+prompt (Liu et al. 2025) or at the decoding stage (Bu et al.
+2025). Some methods actively query users to compare re-
+sponses and learn their preferences (Oh, Lee, and Ok 2025).
+We instead attach a per-user LoRA adapter (Hu et al. 2022;
+Zhong et al. 2021) and train it with DPO.
+The DPO reference policy.
+DPO (Rafailov et al. 2023)
+scores every response against a frozen reference model πref.
+In practice, the reference is simply the model available before
+DPO begins. Liu, Liu, and Cohan (2025) find that a stronger
+reference helps only when it stays close to the model being
+tuned. SALSA (Chegini et al. 2024) instead sets πref to a soup
+of fine-tuned policies and shows it helps global alignment.
+Trust-region DPO (Gorbatovski et al. 2025) and Pre-DPO (Pan
+et al. 2026) refresh or reuse the reference during training.
+Hybrid-DPO (Yuan et al. 2026) clips the reference margin at
+zero: on pairs where the reference prefers the rejected response,
+it drops the reference and optimizes the absolute margin. In
+our setting that is most pairs, so it is nearly reference-free.
+Reference-free objectives (Hong, Lee, and Thorne 2024;
+Meng, Xia, and Chen 2024) remove the reference outright.
+Neither rescues per-user DPO: both change how pairs are
+scored, not where the adapter starts.
+Weight-space interpolation and merging.
+Linear interpo-
+lating of fine-tuned weights is a simple mechanism. Model
+soups (Wortsman et al. 2022) average the weights of models
+fine-tuned from the same initialization, and task arithmetic (Il-
+harco et al. 2022) adds or negates the weight change from
+a fine-tune to edit model behavior. Rewarded soups (Rame
+et al. 2023) and Personalized Soups (Jang et al. 2023) merge
+reward- or personality-conditioned policies. For personaliza-
+tion, HYDRA (Zhuang et al. 2024) splits user behavior into
+shared and personal components. Adaptive preference arith-
+metic (Nie et al. 2026) combines preference-specific weight
+changes to track a user’s shifting preferences. In all of these
+the merged weights become the policy. We interpolate the
+model that serves as both the initialization and the reference.
+Method
+Setup.
+Each user i has a profile Pi = {(xk
+i , yk
+i )}ni
+k=1 of ni
+past input–output pairs and a held-out test input x⋆
+i . The goal
+is to predict y⋆
+i in the user’s style. We attach a per-user LoRA
+adapter (Hu et al. 2022) ϕi to a frozen language model and
+train it only on Pi. Profiles are small and heavy-tailed, so
+each adapter is trained on very little data.
+
+
+1
+Preference Pair
+yw
+yl
+≻
+2
+Same DPO loss
+Plain DPO (α = 0)
+θinit = θref = θbase
+DPO-Soup (interior α)
+x : "Generate a headline for the following article: Here are 5 tips
+for what you can you do to take care of yourself and make
+feeling blue from a sense of loss of control more manageable?"
+Positive Sample
+(User)
+Negative Sample
+(GPT-generated)
+LoRA Layers
+Same DPO Loss; only initialization and reference
+change.
+θsoup = (1−α) θbase + α θsft
+θinit = θref = θsoup
+Llama 2
+(Generic Model)
+Personalized Model
+Figure 2: DPO-Soup overview. From a preference pair (the user’s authentic response over a generic one), a per-user LoRA
+adapter is trained with the same DPO loss (Eq. 1). Only the reference and initialization change, and they are always the same
+model: the base θbase for plain DPO (α=0), the soup θsoup for DPO-Soup (Eq. 2).
+DPO recap.
+DPO (Rafailov et al. 2023) learns from prefer-
+ences without a separate reward model unlike PPO-style rein-
+forcement learning from human feedback (RLHF) (Ouyang
+et al. 2022). It scores each response by how much more likely
+it is under the model being trained than under the frozen ref-
+erence πref. Training then pushes the chosen response’s score
+above the rejected one’s. For a chosen/rejected pair (yw, yl)
+(subscripts w and l for the winning and losing response,
+respectively) at prompt x, the loss is
+LDPO =−log σ
+(︂
+β log πϕ(yw|x)
+πref(yw|x) −β log πϕ(yl|x)
+πref(yl|x)
+)︂
+.
+(1)
+Here σ is the logistic sigmoid and β is the temperature that
+scales the implicit reward (the strength of the KL pull toward
+πref). We unpack the gradient structure of this loss in the
+Analysis section. In the per-user setting we follow standard
+practice (Li et al. 2024): for each (xk
+i , yk
+i ) ∈Pi the chosen
+response is the user’s authentic yk
+i and the rejected response
+¯yk
+i is a style-agnostic generation for xk
+i produced once by a
+frozen instruction model. The learned policy πϕ attaches the
+per-user adapter ϕi to a frozen model. In plain per-user DPO
+that model and the reference are both the base (πref=πbase).
+DPO-Soup changes exactly that.
+DPO-Soup.
+We set both the DPO reference and the per-user
+initialization to a weight-space interpolation between the base
+LLM and a pooled task-SFT model:
+θsoup = (1 −α) θbase + α θsft,
+α ∈[0, 1].
+(2)
+Here θbase is the base model and θsft is a pooled task-SFT
+model. The pooled model is trained once per task on a sepa-
+rate cohort of train-split users, disjoint from the evaluation
+cohort by the user-based split. Figure 2 shows the pipeline.
+This follows the standard SFT-then-DPO pipeline (Rafailov
+et al. 2023). At step 0 the policy therefore equals its refer-
+ence, so the pull toward the reference is a pull toward the
+adapter’s own starting point. The change is one line: replace
+the reference and initialization with θsoup.
+α semantics.
+At α=0, θsoup=θbase and DPO-Soup is plain
+per-user DPO. At α=1, θsoup=θsft and it is DPO-WS. α thus
+lets us turn each reference failure mode on and off and locate
+it on one axis. Interior α sets how much task knowledge the
+reference carries. Small α leaves the adapter free to move
+toward the user but makes it relearn the task. Large α delivers
+the task but pulls every user toward a shared style.
+Why linear interpolation?
+θsft is a fine-tune version of
+θbase. Averaging weights can give a broken model. We sweep
+α and find no such failure on any task (Appendix F). A linear
+merge therefore already gives coherent models (Wortsman
+et al. 2022; Ilharco et al. 2022). It also keeps α a single
+interpretable mixing weight.
+Experiments
+Tasks.
+We evaluate on three short-form LaMP tasks (Salemi
+et al. 2024) (LaMP-4 news headlines, LaMP-5 scholarly titles,
+LaMP-7 tweet paraphrasing) and three long-form LongLaMP
+tasks (Kumar et al. 2024): abstract, topic, and review genera-
+tion. We use the official user-based split of each benchmark
+(LaMP dev; LongLaMP test), which partitions users across
+train/test so no user is shared. Each held-out user contributes
+one query and gold target, with their remaining items as pro-
+file. We sample Neval=200 users per task with seed 42. The
+same cohort is reused across every method in our primary
+comparison, so wins are not driven by user-mix variance.
+Median per-user profile sizes are 105/72/12 on LaMP-4/5/7
+and 49/96/120 on LongLaMP abstract/topic/review.
+Baselines.
+We compare against (i) non-personalized prompt-
+ing of the base model, (ii) two retrieval-augmented baselines
+(BM25 (Robertson and Zaragoza 2009) and Contriever (Izac-
+ard et al. 2021), k=2 as in Salemi et al. 2024), (iii) StyleVec-
+tor (Zhang et al. 2025) activation steering, (iv) per-user SFT
+LoRA, (v) plain per-user DPO, (vi) HyPO (Yuan et al. 2026),
+plain per-user DPO with their clipped reference margin at its
+
+
+released settings (γ=0, τ=0.1), (vii) ORPO (Hong, Lee, and
+Thorne 2024) and (viii) SimPO (Meng, Xia, and Chen 2024),
+reference-free objectives at their released settings for our base
+family (λ=0.2; β=2.5, γ=1.375), and (ix) DPO-WS (DPO
+with a pooled task-SFT reference and initialization, α=1).
+DPO-Soup is evaluated at α ∈{0.10, 0.25, 0.50, 0.75, 0.90}.
+The α=0.10/0.75/0.90 cells use Neval=50 users (the first
+50 of the same seed-42 cohort) to keep compute tractable
+(a sweep extension, not part of the primary 200-user com-
+parison). All headline comparisons and confidence intervals
+(CIs) fix a single task-agnostic α=0.25, untuned per task, so
+the reported DPO-Soup numbers are a conservative lower
+bound on a tuned deployment. A disjoint held-out protocol
+for choosing α supports this (Appendix R).
+Training details.
+The base model is Llama-2-7B-chat (Tou-
+vron et al. 2023b) in 8-bit with greedy decoding throughout
+(per-task generation caps in Appendix I). Per-user adapters
+are LoRA rank-8 (scaling factor 16, dropout 0.05) on Wq, Wv.
+The pooled SFT model θsft uses rank-16 (scaling factor 32).
+Per-user DPO and SFT both use 3 epochs at learning rate
+5×10−5 and 2×10−4 respectively, batch 1 with gradient ac-
+cumulation 4. DPO uses β=0.1. The rejected response ¯y is
+generated once per profile pair by gpt-3.5-turbo with a fixed
+style-agnostic prompt and cached. The pooled SFT model θsft
+is trained per task on Npool=200 users drawn from a disjoint
+cohort (we ablate Npool ∈{50, 200, 1000} in the Analysis
+section). Outputs are scored with ROUGE-L (Lin 2004) and
+METEOR (Banerjee and Lavie 2005).
+Main results.
+Table 1 shows three things. First, plain DPO
+does not reach the SFT floor: it is significantly below per-user
+SFT on 4/6 tasks (user-level paired bootstrap, B=10,000)
+and never significantly above it on ROUGE-L. The loss-side
+variant HyPO tracks plain DPO and is significantly below
+SFT on 9 of 12 cells, so the deficit is not repaired in the loss.
+Four other loss-side fixes, DPOP (Pal et al. 2024), SPPO (Wu
+et al. 2025), APO (D’Oosterlinck et al. 2025), and RPO (Pang
+et al. 2024), do not consistently improve on plain DPO either
+(Appendix S). This under-performance, even against SFT, is
+consistent with a base model that disbelieves the user, which
+we analyze in the Analysis section. Second, DPO-WS helps
+short tasks but collapses on long-form. On short-form LaMP-
+7 it gains +11% ROUGE-L (.318 vs. .285). On long-form
+it drops −25% METEOR on abstract (.207 vs. .275) and
+−40% on topic (.104 vs. .173). Third, an interior reference
+dominates both endpoints: an intermediate α closes both
+failures and lifts DPO above the floor. At fixed α=0.25, DPO-
+Soup beats or ties both endpoints on 5/6 ROUGE-L cells
+(all but LaMP-4, Table 2). DPO-Soup also beats HyPO and
+SimPO on all 12 task-metric cells and ORPO on 10 out of 12.
+Statistical significance.
+Table 2 reports user-level paired
+bootstrap (B=10,000) 95% CIs for the differences underly-
+ing Table 1, for DPO-Soup α=0.25 against each standard
+endpoint and the SFT floor. Against plain DPO, DPO-Soup
+has a CI strictly above zero on 9 of 12 task×metric cells and
+is never significantly worse (the three ties are LaMP-4 ME-
+TEOR, abstract METEOR, and review ROUGE-L). Against
+DPO-WS, DPO-Soup wins on all six LongLaMP cells and on
+0.0
+0.5
+1.0
+α
+0.09
+0.10
+0.11
+Test ROUGE-L
+LaMP-4
+0.0
+0.5
+1.0
+α
+0.20
+0.25
+0.30
+Test ROUGE-L
+LaMP-5
+0.0
+0.5
+1.0
+α
+0.275
+0.300
+0.325
+0.350
+Test ROUGE-L
+LaMP-7
+0.0
+0.5
+1.0
+α
+0.19
+0.20
+0.21
+Test ROUGE-L
+LongLaMP-abstract
+0.0
+0.5
+1.0
+α
+0.12
+0.13
+0.14
+Test ROUGE-L
+LongLaMP-topic
+0.0
+0.5
+1.0
+α
+0.150
+0.155
+0.160
+Test ROUGE-L
+LongLaMP-review
+−1.0
+−0.5
+0.0
+final reward(chosen)
+0.0
+0.5
+final reward(chosen)
+0.00
+0.25
+0.50
+0.75
+final reward(chosen)
+0
+1
+2
+final reward(chosen)
+0.5
+1.0
+1.5
+final reward(chosen)
+1.0
+1.5
+2.0
+final reward(chosen)
+Figure 3: α-sweep across the six tasks (50-user slice, seven
+α values; α=0 is plain DPO, α=1 is DPO-WS). Blue (left
+axis): test ROUGE-L. Red (right axis): the final training-time
+reward on the chosen response. All six tasks peak at an interior
+α. This reward broadly shrinks in α in every panel.
+LaMP-5 ROUGE-L (CI-significant). It loses only on LaMP-4
+METEOR. Against the SFT floor itself, DPO-Soup is signifi-
+cantly above on 7 of 12 cells and at parity on both Review
+cells. It stays significantly below only on LaMP-4 and on
+LaMP-5 METEOR.
+Not a β artefact.
+Re-tuning plain DPO’s β does not close
+the gap: sweeping β ∈{0.01, 0.05, 0.1, 0.5} on the two worst-
+gap tasks, the best DPO row still trails DPO-Soup on both
+(Appendix B).
+α regime: the optimum is interior.
+On the four α ∈
+{0, 0.25, 0.5, 1} evaluated at full Neval=200 (Table 1), the
+per-task best-performing α⋆lies significantly between the end-
+points on all five tasks that separate from the non-personalized
+baseline (LaMP-5/7 and the three LongLaMP tasks). Both
+standard references, plain DPO (α=0) and DPO-WS (α=1),
+are dominated. The exception is LaMP-4, where SFT domi-
+nates the DPO family and the curve is flat. A finer α-sweep
+on a 50-user slice (Figure 3) shows the same pattern: all six
+tasks peak at an interior α. A high training reward does not
+mean better personalization: it marks a weak reference, and is
+largest where ROUGE-L is lowest. This is because the reward
+is measured against the reference, β log[πϕ(yw)/πref(yw)],
+so a stronger reference raises the denominator and leaves less
+reward as α grows. METEOR follows the same pattern.
+Pool-size robustness.
+DPO-Soup’s gains over DPO-WS
+are stable across Npool ∈{50, 200, 1000} and widen as DPO-
+WS over-constrains with larger pools (Table 3). DPO-WS
+degrades on Topic and Review as the pool grows and its
+pooled reference becomes more generic. DPO-Soup stays flat
+to within ±.01 METEOR.
+Analysis
+Mechanism overview.
+DPO improves the model one step
+at a time. Each step has a direction (which way it moves the
+model) and a strength (how hard it pushes). In the DPO loss
+function, the reference term controls only the strength of each
+step. The direction is set by where the policy starts, and in
+
+
+LaMP-4
+LaMP-5
+LaMP-7
+Abstract
+Topic
+Review
+Method
+R-L
+MET
+R-L
+MET
+R-L
+MET
+R-L
+MET
+R-L
+MET
+R-L
+MET
+Non-personalized
+.091
+.082
+.220
+.274
+.274
+.249
+.203
+.268
+.133
+.169
+.151
+.175
+BM25 RAG
+.097
+.098
+.192
+.290
+.246
+.256
+.202
+.273
+.128
+.171
+.150
+.176
+Contriever RAG
+.101
+.100
+.196
+.281
+.247
+.255
+.195
+.272
+.130
+.171
+.153
+.178
+StyleVector
+.095
+.085
+.215
+.272
+.273
+.247
+.203
+.272
+.130
+.166
+.153
+.174
+SFT LoRA
+.113
+.118
+.223
+.299
+.305
+.286
+.205
+.253
+.131
+.165
+.158
+.179
+DPO (plain, α=0)
+.090
+.074
+.189
+.226
+.285
+.267
+.204
+.275
+.132
+.173
+.155
+.176
+HyPO
+.090
+.074
+.182
+.209
+.289
+.267
+.186
+.248
+.132
+.172
+.151
+.174
+ORPO
+.101
+.098
+.212
+.258
+.286
+.265
+.207
+.268
+.133
+.172
+.152
+.174
+SimPO
+.090
+.068
+.185
+.215
+.284
+.266
+.198
+.263
+.135
+.170
+.152
+.176
+DPO-WS (α=1)
+.103
+.114
+.210
+.267
+.318
+.310
+.185
+.207
+.119
+.104
+.145
+.137
+DPO-Soup α=0.25
+.101
+.082
+.278
+.263
+.318
+.302
+.213
+.274
+.139
+.184
+.157
+.180
+DPO-Soup α=0.50
+.102
+.114
+.252
+.270
+.338
+.308
+.203
+.241
+.133
+.155
+.160
+.167
+Table 1: Main results on the same Neval=200 cohort (seed 42). Top block: non-DPO baselines; bottom block: the DPO family.
+R-L = ROUGE-L, MET = METEOR; bold/underline = best/second-best per column. SFT LoRA is the diagnostic floor.
+vs. DPO
+vs. DPO-WS
+vs. SFT
+Task
+∆R-L
+∆MET
+∆R-L
+∆MET
+∆R-L
+∆MET
+LaMP-4 +.011⋆
++.008
+−.003
+−.032⋆
+−.012⋆
+−.037⋆
+LaMP-5 +.089⋆
++.037⋆
++.068⋆
+−.004
++.055⋆
+−.036⋆
+LaMP-7 +.033⋆
++.035⋆
++.000
+−.008
++.013⋆
++.017⋆
+Abstract +.009⋆
+−.001
++.028⋆
++.067⋆
++.008⋆
++.021⋆
+Topic
++.006⋆
++.011⋆
++.020⋆
++.079⋆
++.008⋆
++.019⋆
+Review
++.002
++.004⋆
++.012⋆
++.043⋆
+−.002
++.001
+Table 2: User-level paired bootstrap (B=10,000) of DPO-
+Soup α=0.25 minus each endpoint and the SFT floor,
+Neval=200. ⋆= 95% CI excludes 0 (positive = significant win,
+negative = significant loss).
+Abstract
+Topic
+Review
+Npool
+WS
+Soup
+WS
+Soup
+WS
+Soup
+50
+.204
+.275
+.128
+.193
+.169
+.182
+200
+.207
+.274
+.104
+.194
+.137
+.180
+1000
+.203
+.268
+.105
+.190
+.123
+.180
+Table 3: METEOR on LongLaMP for DPO-Soup and DPO-
+WS across pool sizes. DPO-WS degrades on long-form tasks
+as Npool grows. DPO-Soup stays flat.
+our setup the reference is also the initialization, so choosing
+a reference chooses the starting point too. The reference
+therefore matters through two things: where the first step
+starts and how long the steps keep helping. We show this with
+two equations, then trace it across α and measure it directly.
+Gradient and curvature.
+The quantity inside the sig-
+moid of Eq. 1 is the usual DPO reward margin m =
+β
+[︁
+log πϕ(yw|x)
+πref(yw|x) −log πϕ(yl|x)
+πref(yl|x)
+]︁
+. It is positive when the policy
+ranks the chosen response above the rejected one relative
+to the reference and 0 when the policy equals its reference.
+Differentiating the DPO loss LDPO = −log σ(m) (reference
+0
+50
+training step
+0.5
+1.0
+¾(^rµ(x; yw) ¡ ^rµ(x; yl))
+LaMP 4
+0
+100
+training step
+LaMP 5
+0
+20
+training step
+LaMP 7
+0
+10
+20
+30
+training step
+0.5
+1.0
+¾(^rµ(x; yw) ¡ ^rµ(x; yl))
+LongLaMP abstract
+0
+20
+40
+training step
+LongLaMP topic
+0
+20
+40
+training step
+LongLaMP review
+DPO (β=0.1)
+DPO-Soup α=0.25
+Figure 4: Margin sigmoid σ(m) vs. per-user training step
+(median across users; band = 25–75% IQR; steps with ≥5
+contributing users). Plain DPO leaves the high-curvature band
+σ(m)∈[0.3, 0.7] within about ten steps on four of six tasks
+and saturates at σ(m)≈1. DPO-Soup (α=0.25) stays in the
+band longer on five of six.
+frozen) gives:
+∇ϕLDPO = −σ(−m)
+⏞⏟⏟⏞
+gate
+β ∇ϕhϕ,
+hϕ = log πϕ(yw)
+πϕ(yl) .
+(3)
+The direction comes from ∇ϕhϕ. It raises the user’s answer
+relative to the generic one. The reference shows up only in
+the term σ(−m). It scales each pair’s step without turning it.
+How sharply a step focuses on the user-vs-generic contrast
+g = β[∇ϕ log πϕ(yw) −∇ϕ log πϕ(yl)] is set by the second
+derivative,
+∇2
+ϕLDPO = σ(m)
+(︁
+1 −σ(m)
+)︁
+⏞
+⏟⏟
+⏞
+concentration factor
+g g⊤−σ(−m) β ∇2
+ϕhϕ,
+(4)
+where the coefficient on g g⊤, the concentration factor
+σ(m)(1−σ(m)), acts as a window. It is the slope of the
+sigmoid. This is largest in the middle (at m=0, value 1
+4) and
+
+
+−200
+−150
+−100
+−50
+0
+50
+100
+base reward gap g0 = ¯[logp(ychosen) ¡ logp(yneg)]
+0
+20
+40
+60
+count (pairs)
+g0 = 0
+(max gradient)
+Every negative is far from g0 = 0
+gpt-3.5 (generic)
+gemini (generic)
+haiku (generic)
+other-user (hard)
+Figure 5: Base reward gap g0 (5) per rejected-response type
+(378 profile pairs, 50 LongLaMP-review users). The three
+generic negatives pile up at g0 ≪0 (the Authenticity Gap).
+The other-user “hard” negative sits above zero. Per token, g0
+stays negative for 91 to 100% of pairs on five of six tasks
+(Appendix J).
+shrinks to zero at the ends. So the window is widest at the
+start and closes as training grows the margin |m|. While it
+is open, each step lifts the user’s answer further above the
+generic one. Once the margin separates, the window shuts and
+later steps stop helping. A good reference then differs from a
+bad one in two ways: where it starts the adapter (the sign of
+g0, Eq. 5) and how long the window stays open. Appendix Q
+derives and discusses both terms.
+The base reward gap is backwards.
+DPO rewards raising
+the user’s answer and lowering the generic one relative to the
+reference. But at the first step the model is the reference, so
+the margin starts at m=0. What matters instead is where that
+model already places its probability, which we measure with
+the base reward gap
+g0 = β
+[︁
+log πbase(yw | x) −log πbase(yneg | x)
+]︁
+.
+(5)
+This is a fact about the base model. A margin of m=0 only
+means the window is fully open. Although g0 appears nowhere
+in Eq. 3 and does not turn the gradient, it locates the start
+where ∇ϕhϕ is evaluated. With g0 ≪0 the starting model
+puts its probability on the generic response. Our hypothesis
+is that the margin then grows cheapest by pushing that mass
+down, and nothing in the loss forces movement toward the
+user.
+Measured for four kinds of rejected response (Figure 5),
+g0 is backwards. All three generic answers sit far below
+zero (g0 from −50 to −78): the base model rates a generic
+answer as more likely than the user’s own, the Authenticity
+Gap. Only another user’s answer sits above zero, and such
+a pair saturates within a few steps and stops contributing
+(Appendix Q). Training then takes the cheap route. On four
+of six tasks it pushes the generic response down further
+than it moves the user’s own (Appendix H). This is why the
+starting model (not the loss) is the problem, and why adding
+more generic answers does not help. They all share the same
+backwards g0. The fix is a reference that already knows the
+task, which is the same as changing where the model starts.
+Why a middle α works.
+Every reference starts at m=0,
+where the window in Eq. 4 is fully open. What α changes is
+0.00
+0.25
+0.50
+0.75
+1.00
+anchor interpolation ®
+4
+5
+6
+7
+8
+integrated concentration
+Z
+¾(m)(1¡¾(m))dt
+plain DPO (® = 0):
+lowest integrated concentration
+(3/3 tasks)
+(a) Plain DPO fails: too little signal
+LongLaMP-review
+LongLaMP-topic
+LongLaMP-abstract
+LongLaMP-
+review
+LongLaMP-
+topic
+LongLaMP-
+abstract
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+user-direction share
+of the DPO gradient
+¤
+¤
+¤
+(b) DPO-WS fails: wrong direction
+interpolated (® = 0:25)
+DPO-WS (® = 1)
+Figure 6: The two standard references fail for opposite gradient
+reasons. (a) Concentration σ(m)(1−σ(m)) summed over
+training steps t vs. α: plain DPO (α=0) is lowest on all
+three long-form tasks. (b) User-direction share of the update,
+α=0.25 vs. DPO-WS: DPO-WS is significantly lower.
+the model that step starts from and how fast the window then
+closes. At α=0 the base model prefers the generic answer to
+the user’s (g0 < 0). The model can then improve simply by
+pushing the generic answer down, without ever moving toward
+the user. Pushing a response down is cheaper than learning to
+produce one (Feng et al. 2024). The window shuts inside the
+first ten steps on most tasks, a small fraction of training (Fig. 4).
+Later steps then stop helping, so what signal there was went
+into suppressing the generic answer. At α=1 the reference
+already carries the task and what the users share. The adapter
+barely moves the user’s text above it. The margin stays small
+and the window stays open longest, but its outputs become
+similar across users. A middle α gets both right. It starts
+the adapter on the task and keeps the window open longer
+than the base does. This is the interior optimum reported
+in the Experiments section (Table 1, Fig. 3). It also fits the
+length pattern, where the best α falls as outputs get longer.
+DPO-Soup is a one-shot trust-region DPO (Gorbatovski et al.
+2025). One good reference picked up front keeps the window
+open without moving the reference during training.
+How the two endpoints fail.
+The two standard references
+waste the limited per-user signal for opposite reasons, both
+visible on real training runs (Fig. 6). Plain DPO (α=0) has the
+lowest total window area on all three long-form tasks (panel
+a), leaving too little signal to learn the user. DPO-WS (α=1)
+keeps the window open but spends less of each update on the
+user. To show this we ask how much of each step actually
+moves toward the user. We split the update δ = ∇ϕLDPO into
+a part along the user direction ˆu ∝∇ϕ log πϕ(yw) and a part
+along the generic direction ˆv ∝∇ϕ log πϕ(yl) from (3). The
+user share is the fraction along ˆu, |⟨δ, ˆu⟩|/(|⟨δ, ˆu⟩| + |⟨δ, ˆv⟩|)
+(Appendix H). DPO-WS has a significantly lower user share
+on every task (panel b). Its outputs are also similar across
+users (Appendix K). At the end of training, the user’s own
+text is more likely under DPO-Soup than under plain DPO
+on every task. Plain DPO still ends with the larger margin on
+five of six tasks. It wins the DPO objective and loses the user.
+In short: the base reference pushes too weakly, the pooled
+reference pulls every user toward similar text, and a middle
+one avoids both.
+Initialization vs. reference.
+DPO-Soup uses θsoup for both
+jobs: where the model starts and what it is kept close to. We test
+
+
+LaMP-7
+LongLaMP-topic
+Setting (init, ref)
+R-L
+MET
+R-L
+MET
+DPO
+(base, base)
+.285
+.267
+.132
+.173
+refonly (base, θsoup)
+.297
+.272
+.135
+.175
+initonly (θsoup, base)
+.319
+.301
+.138
+.182
+DPO-Soup (θsoup, θsoup)
+.318
+.302
+.139
+.184
+Table 4: Decoupling the two roles of θsoup at α=0.25,
+Neval=200. The initialization axis carries more than the refer-
+ence axis.
+Task
+Metric DPO DPO-Soup
+∆[95% CI]
+Topic
+R-L
+.1327
+.1390
++.0063⋆[+.0041, +.0086]
+MET
+.1691
+.1808
++.0117⋆[+.0074, +.0161]
+Review R-L
+.1525
+.1566
++.0041⋆[+.0017, +.0066]
+MET
+.1743
+.1764
++.0021 [−.0014, +.0056]
+Table 5: Implicit-feedback regime (Neval=200, seed 42): DPO-
+Soup (α=0.25) vs. plain DPO when both responses are base-
+model candidates ranked by an authorship embedding, with
+no user-written target. ∆is DPO-Soup−DPO with user-
+level paired bootstrap (B=10,000); ⋆= CI excludes 0. Full
+construction in Appendix P.
+which one matters by splitting them at α=0.25, Neval=200:
+initonly starts from θsoup but keeps the base as reference.
+Refonly does the reverse. Table 4 shows the initialization
+matters more than the reference: initonly matches full DPO-
+Soup to within ±.001 ROUGE-L, while refonly recovers
+about 30%. So the soup mainly helps by starting the model
+on the task. We still use θsoup for both, because splitting
+them re-opens a gap at step 0 that DPO assumes is closed.
+Appendix T tests what per-user DPO adds beyond this start,
+against per-user SFT from the same checkpoint.
+Deployment: learning from implicit feedback.
+In practice
+the most common setting has a preference signal (clicks, edits,
+thumbs) but no text written by the user. Per-user SFT could
+then only imitate a preferred candidate, not the user’s own
+writing, while DPO uses the preference directly. We test
+this with a stylometric proxy: on the two long-form tasks
+we build preference pairs in which both chosen and rejected
+are base-model candidates, ranked only by how much each
+sounds like the user (a LUAR authorship embedding over
+the user’s past writing (Rivera-Soto et al. 2021)). Table 5
+shows DPO-Soup (α=0.25) still beats plain DPO on all
+four task×metric cells, significantly on three. So the interior-
+reference advantage holds even when the chosen response is
+a model output picked by such a proxy rather than the user’s
+gold text. DPO-Soup helps precisely in the regime where no
+user-written target exists.
+Generalization across base families.
+To test whether DPO-
+Soup’s advantage holds beyond Llama-2, we evaluate on a
+different-family base. On Gemma-2-9B-it (Team et al. 2024),
+we run the full five-method comparison across the three
+long-form tasks at Neval=200. The interior-optimum pattern
+Method
+Abstract
+Topic
+Review
+SFT (floor)
+.245
+.118
+.142
+DPO (α=0)
+.212
+.131
+.146
+DPO-WS (α=1)
+.221
+.117
+.147
+DPO-Soup α=0.25
+.242
+.137
+.153
+DPO-Soup α=0.5
+.236
+.122
+.155
+Table 6: Cross-family check on Gemma-2-9B-it (ROUGE-
+L, Neval=200). Bold/underline = best/second-best per task.
+The interior DPO-Soup reference beats both endpoints on
+all three tasks. DPO-WS collapses to worst on topic (.117).
+Single-seed point estimates, read as direction.
+repeats (Table 6). On a second same-family base (Llama-
+3.1-8B-Instruct, Appendix N) the interior optimum wins on
+review and holds on topic.
+Robustness.
+The ranking is stable across training seeds
+(three seeds on the two main long-form tasks with σ≤.002
+presented in Appendix D), pool sizes (Table 3), and the
+rejected-response source (Appendix I). An embedding-based
+metric reproduces the long-form ranking. It scores DPO-
+Soup ahead of DPO-WS by .04 to .14 cosine similarity
+(Appendix M). Two further results test the over-constraining
+claim directly. For the users it handles worst (the bottom
+10%), DPO-WS has the lowest ROUGE-L on every long-form
+task, while DPO-Soup wins a per-user majority (Appendix E).
+The gain is therefore not a few large wins masking losses. A
+second check measures variety without gold text, as the share
+of distinct word pairs. DPO-WS has the lowest share on every
+task. Its outputs collapse into near-identical templates across
+users (Appendix K).
+Conclusion
+We documented the Authenticity Gap in per-user preference
+optimization: the base policy prefers generic responses to
+users’ authentic ones. Our hypothesis is that, starting from
+this model, DPO grows its margin cheapest by suppressing the
+generic response. The bottleneck is the model used for both
+initialization and reference. DPO-Soup interpolates between
+the base and task-SFT models by one scalar α and uses the
+result for both jobs. The initialization carries more of the
+gain than the reference (Table 4). The interior of that range is
+where per-user DPO works. It lifts DPO above the SFT floor:
+from significantly below on 4/6 tasks to significantly above on
+7 of 12 task×metric cells at fixed α=0.25. It also outperforms
+the HyPO, ORPO, and SimPO baselines. In practice, a fixed
+interior α=0.25 is a strong task-agnostic default.
+Limitations and future work.
+The best interior α varies
+with the base model and task, so we report a single fixed
+default. Our metrics are automatic proxies (n-gram overlap and
+embedding similarity), and the implicit-feedback experiment
+uses a stylometric proxy for preferences. Our comparison to
+SFT is diagnostic rather than competitive. Where gold targets
+exist, per-user SFT is a simpler option. As future work, we
+plan a user study in which people supply real preferences and
+judge whether outputs sound like their own writing.
+
+
+Acknowledgement
+This work was undertaken thanks in part to funding from the
+Connected Minds program, supported by the Canada First
+Research Excellence Fund, grant #CFREF-2022-00010, and
+the New Frontiers in Research Fund, grant #NFRFE-2022-
+00197.
+References
+Achiam, J.; Adler, S.; Agarwal, S.; Ahmad, L.; Akkaya, I.;
+Aleman, F. L.; Almeida, D.; Altenschmidt, J.; Altman, S.;
+Anadkat, S.; et al. 2023. Gpt-4 technical report. arXiv preprint
+arXiv:2303.08774.
+Banerjee, S.; and Lavie, A. 2005. METEOR: An automatic
+metric for MT evaluation with improved correlation with
+human judgments.
+In Proceedings of the acl workshop
+on intrinsic and extrinsic evaluation measures for machine
+translation and/or summarization, 65–72.
+Brown, T.; Mann, B.; Ryder, N.; Subbiah, M.; Kaplan, J. D.;
+Dhariwal, P.; Neelakantan, A.; Shyam, P.; Sastry, G.; Askell,
+A.; et al. 2020. Language models are few-shot learners.
+Advances in neural information processing systems, 33: 1877–
+1901.
+Bu, H.; Jung, C.; Kang, M.; and Kim, J. 2025. Personalized llm
+decoding via contrasting personal preference. In Proceedings
+of the 2025 Conference on Empirical Methods in Natural
+Language Processing, 33946–33966.
+Chegini, A.; Kazemi, H.; Mirzadeh, I.; Yin, D.; Horton, M.;
+Nabi, M.; Farajtabar, M.; and Alizadeh, K. 2024. Salsa:
+Soup-based alignment learning for stronger adaptation in rlhf.
+arXiv preprint arXiv:2411.01798.
+Christiano, P. F.; Leike, J.; Brown, T.; Martic, M.; Legg,
+S.; and Amodei, D. 2017.
+Deep reinforcement learning
+from human preferences. Advances in neural information
+processing systems, 30.
+D’Oosterlinck, K.; Xu, W.; Develder, C.; Demeester, T.; Singh,
+A.; Potts, C.; Kiela, D.; and Mehri, S. 2025. Anchored pref-
+erence optimization and contrastive revisions: Addressing
+underspecification in alignment. Transactions of the Associa-
+tion for Computational Linguistics, 13: 442–460.
+Feng, D.; Qin, B.; Huang, C.; Zhang, Z.; and Lei, W. 2024.
+Towards analyzing and understanding the limitations of dpo:
+A theoretical perspective.
+Gorbatovski, A.; Shaposhnikov, B.; Malakhov, A.; Surnachev,
+N.; Aksenov, Y.; Maksimov, I.; Balagansky, N.; and Gavrilov,
+D. 2025. Learn your reference model for real good alignment.
+In International Conference on Learning Representations,
+volume 2025, 59414–59451.
+Grattafiori, A.; Dubey, A.; Jauhri, A.; Pandey, A.; Kadian, A.;
+Al-Dahle, A.; Letman, A.; Mathur, A.; Schelten, A.; Vaughan,
+A.; et al. 2024. The llama 3 herd of models. arXiv preprint
+arXiv:2407.21783.
+Hong, J.; Lee, N.; and Thorne, J. 2024. ORPO: Monolithic
+preference optimization without reference model. In Proceed-
+ings of the 2024 Conference on Empirical Methods in Natural
+Language Processing, 11170–11189.
+Hu, E. J.; Shen, Y.; Wallis, P.; Allen-Zhu, Z.; Li, Y.; Wang, S.;
+Wang, L.; Chen, W.; et al. 2022. Lora: Low-rank adaptation
+of large language models. volume 1, 3.
+Ilharco, G.; Ribeiro, M. T.; Wortsman, M.; Gururangan, S.;
+Schmidt, L.; Hajishirzi, H.; and Farhadi, A. 2022. Editing
+models with task arithmetic.
+Izacard, G.; Caron, M.; Hosseini, L.; Riedel, S.; Bojanowski,
+P.; Joulin, A.; and Grave, E. 2021. Unsupervised dense
+information retrieval with contrastive learning. arXiv preprint
+arXiv:2112.09118.
+Jang, J.; Kim, S.; Lin, B. Y.; Wang, Y.; Hessel, J.; Zettle-
+moyer, L.; Hajishirzi, H.; Choi, Y.; and Ammanabrolu, P.
+2023. Personalized soups: Personalized large language model
+alignment via post-hoc parameter merging. arXiv preprint
+arXiv:2310.11564.
+Kumar, I.; Viswanathan, S.; Yerra, S.; Salemi, A.; Rossi, R. A.;
+Dernoncourt, F.; Deilamsalehy, H.; Chen, X.; Zhang, R.; Agar-
+wal, S.; et al. 2024. Longlamp: A benchmark for personalized
+long-form text generation. arXiv preprint arXiv:2407.11016.
+Li, X.; Zhou, R.; Lipton, Z. C.; and Leqi, L. 2024. Personalized
+language modeling from personalized human feedback.
+Lin, C.-Y. 2004. Rouge: A package for automatic evaluation
+of summaries. In Text summarization branches out, 74–81.
+Liu, J.; Zhu, Y.; Wang, S.; Wei, X.; Min, E.; Lu, Y.; Wang, S.;
+Yin, D.; and Dou, Z. 2025. Llms+ persona-plug= personalized
+llms. In Proceedings of the 63rd Annual Meeting of the
+Association for Computational Linguistics (Volume 1: Long
+Papers), 9373–9385.
+Liu, Y.; Liu, P.; and Cohan, A. 2025. Understanding reference
+policies in direct preference optimization. In Findings of
+the Association for Computational Linguistics: NAACL 2025,
+8022–8037.
+Meng, Y.; Xia, M.; and Chen, D. 2024. SimPO: Simple prefer-
+ence optimization with a reference-free reward. Advances in
+Neural Information Processing Systems, 37: 124198–124235.
+Nie, H.; Wang, Y.; Zhou, M.; Pan, F.; Yao, Q.; and Wang, Z.
+2026. Adaptive Preference Arithmetic: A Personalized Agent
+with Adaptive Preference Arithmetic for Dynamic Prefer-
+ence Modeling. Advances in Neural Information Processing
+Systems, 38: 104064–104089.
+Oh, M.; Lee, S.; and Ok, J. 2025. Comparison-based Active
+Preference Learning for Multi-dimensional Personalization.
+33145–33166.
+Ouyang, L.; Wu, J.; Jiang, X.; Almeida, D.; Wainwright, C.;
+Mishkin, P.; Zhang, C.; Agarwal, S.; Slama, K.; Ray, A.; et al.
+2022. Training language models to follow instructions with
+human feedback. volume 35, 27730–27744.
+Pal, A.; Karkhanis, D.; Dooley, S.; Roberts, M.; Naidu, S.; and
+White, C. 2024. Smaug: Fixing failure modes of preference
+optimisation with dpo-positive.
+Pan, J.; Shen, W.; Huang, S.; Zhou, Q.; and Zhang, Y. 2026.
+Pre-dpo: Improving data utilization in direct preference op-
+timization using a guiding reference model. 40(38): 32646–
+32654.
+
+
+Pang, R. Y.; Yuan, W.; Cho, K.; He, H.; Sukhbaatar, S.; and
+Weston, J. 2024. Iterative reasoning preference optimization.
+volume 37, 116617–116637.
+Rafailov, R.; Sharma, A.; Mitchell, E.; Manning, C. D.;
+Ermon, S.; and Finn, C. 2023. Direct preference optimization:
+Your language model is secretly a reward model. volume 36,
+53728–53741.
+Rame, A.; Couairon, G.; Dancette, C.; Gaya, J.-B.; Shukor,
+M.; Soulier, L.; and Cord, M. 2023. Rewarded soups: towards
+pareto-optimal alignment by interpolating weights fine-tuned
+on diverse rewards. volume 36, 71095–71134.
+Razin, N.; Malladi, S.; Bhaskar, A.; Chen, D.; Arora, S.;
+and Hanin, B. 2025. Unintentional unalignment: Likelihood
+displacement in direct preference optimization. In Interna-
+tional Conference on Learning Representations, volume 2025,
+24791–24834.
+Reimers, N.; and Gurevych, I. 2019. Sentence-bert: Sentence
+embeddings using siamese bert-networks. In Proceedings of
+the 2019 conference on empirical methods in natural language
+processing and the 9th international joint conference on
+natural language processing (EMNLP-IJCNLP), 3982–3992.
+Rivera-Soto, R. A.; Miano, O. E.; Ordonez, J.; Chen, B. Y.;
+Khan, A.; Bishop, M.; and Andrews, N. 2021. Learning
+universal authorship representations. In Proceedings of the
+2021 Conference on Empirical Methods in Natural Language
+Processing, 913–919.
+Robertson, S.; and Zaragoza, H. 2009. The probabilistic
+relevance framework: BM25 and beyond. 4.
+Salemi, A.; Mysore, S.; Bendersky, M.; and Zamani, H. 2024.
+Lamp: When large language models meet personalization.
+7370–7392.
+Song, K.; Tan, X.; Qin, T.; Lu, J.; and Liu, T.-Y. 2020. Mpnet:
+Masked and permuted pre-training for language understand-
+ing. volume 33, 16857–16867.
+Tan, Z.; Zeng, Q.; Tian, Y.; Liu, Z.; Yin, B.; and Jiang, M.
+2024. Democratizing large language models via personal-
+ized parameter-efficient fine-tuning. In Proceedings of the
+2024 Conference on Empirical Methods in Natural Language
+Processing, 6476–6491.
+Team, G.; Riviere, M.; Pathak, S.; Sessa, P. G.; Hardin, C.;
+Bhupatiraju, S.; Hussenot, L.; Mesnard, T.; Shahriari, B.;
+Ramé, A.; et al. 2024. Gemma 2: Improving open language
+models at a practical size. arXiv preprint arXiv:2408.00118.
+Touvron, H.; Lavril, T.; Izacard, G.; Martinet, X.; Lachaux,
+M.-A.; Lacroix, T.; Rozière, B.; Goyal, N.; Hambro, E.; Azhar,
+F.; Rodriguez, A.; Joulin, A.; Grave, E.; and Lample, G. 2023a.
+LLaMA: Open and Efficient Foundation Language Models.
+arXiv:2302.13971.
+Touvron, H.; Martin, L.; Stone, K.; Albert, P.; Almahairi, A.;
+Babaei, Y.; Bashlykov, N.; Batra, S.; Bhargava, P.; Bhosale,
+S.; et al. 2023b. Llama 2: Open foundation and fine-tuned
+chat models. arXiv preprint arXiv:2307.09288.
+Wang, W.; Wei, F.; Dong, L.; Bao, H.; Yang, N.; and Zhou,
+M. 2020. Minilm: Deep self-attention distillation for task-
+agnostic compression of pre-trained transformers. volume 33,
+5776–5788.
+Wortsman, M.; Ilharco, G.; Gadre, S. Y.; Roelofs, R.; Gontijo-
+Lopes, R.; Morcos, A. S.; Namkoong, H.; Farhadi, A.; Carmon,
+Y.; Kornblith, S.; et al. 2022. Model soups: averaging weights
+of multiple fine-tuned models improves accuracy without
+increasing inference time. In International conference on
+machine learning, 23965–23998. PMLR.
+Wu, Y.; Sun, Z.; Hughes, R.; Ji, K.; Yang, Y.; and Gu,
+Q. 2025. Self-play preference optimization for language
+model alignment. In International Conference on Learning
+Representations, volume 2025, 91558–91582.
+Yuan, S.; Yu, X.; Zheng, J.; Feng, L.; Wang, D.; Tsang, I.; and
+Liu, T. 2026. Mitigating Mismatch within Reference-based
+Preference Optimization. In The Fourteenth International
+Conference on Learning Representations.
+Zhang, J.; Liu, Y.; Wang, W.; Liu, Q.; Wu, S.; Wang, L.;
+and Chua, T.-S. 2025. Personalized text generation with
+contrastive activation steering.
+Zhang, Z.; Rossi, R. A.; Kveton, B.; Shao, Y.; Yang, D.;
+Zamani, H.; Dernoncourt, F.; Barrow, J.; Yu, T.; Kim, S.; et al.
+2024. Personalization of large language models: A survey.
+arXiv preprint arXiv:2411.00027.
+Zhong, W.; Tang, D.; Wang, J.; Yin, J.; and Duan, N. 2021.
+UserAdapter: Few-shot user learning in sentiment analysis.
+In Findings of the Association for Computational Linguistics:
+ACL-IJCNLP 2021, 1484–1488.
+Zhuang, Y.; Sun, H.; Yu, Y.; Qiang, R.; Wang, Q.; Zhang,
+C.; and Dai, B. 2024. Hydra: Model factorization frame-
+work for black-box llm personalization. Advances in Neural
+Information Processing Systems, 37: 100783–100815.
+
+
+Technical Appendix
+Guide to the appendices.
+A Per-User Profile Sizes . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 10
+B β Sweep . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 10
+C Statistical Significance . . . . . . . . . . . . . . . . . . . . . . . . . . . . 10
+D Multi-Seed Robustness . . . . . . . . . . . . . . . . . . . . . . . . . . . . 10
+E Performance on the Hardest Users . . . . . . . . . . . . . . . . . . 10
+F Linear-Mode Connectivity . . . . . . . . . . . . . . . . . . . . . . . . . 11
+G Concentration Dynamics across α . . . . . . . . . . . . . . . . . . 11
+H DPO Training Dynamics . . . . . . . . . . . . . . . . . . . . . . . . . . 12
+I Robustness to the Rejected-Response Source . . . . . . . . . 13
+J The Authenticity Gap Across All Tasks . . . . . . . . . . . . . . 13
+K Output Diversity. . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . .13
+L A Cross-Family LLM-Judge Probe . . . . . . . . . . . . . . . . . 14
+M The Long-Form Ranking Under a Semantic Metric . . 14
+N Second Base Model: Llama-3.1-8B-Instruct . . . . . . . . . 15
+O Cross-Family Base: Gemma-2-9B-it . . . . . . . . . . . . . . . . 15
+P Implicit-Feedback Regime . . . . . . . . . . . . . . . . . . . . . . . . . 16
+Q Full Derivation of the σ(−m) Gradient Gate . . . . . . . . 16
+R Held-Out Selection of α . . . . . . . . . . . . . . . . . . . . . . . . . . . 18
+S Additional Preference Objectives . . . . . . . . . . . . . . . . . . . 18
+T Matched Controls on LongLaMP . . . . . . . . . . . . . . . . . . . 19
+Three carry the central claim: Appendix Q (why the reference
+is the bottleneck), N (not a single-base artefact), and P (the
+deployment regime).
+Compute and software.
+Each experiment runs on a single
+NVIDIA GPU (Linux, Python 3.11). The primary Llama-2
+experiments run on an A100 (80 GB) and load the base model
+in 8-bit under PyTorch 2.5.1 (CUDA 12.4). The second-base
+checks (Appendices N and O) run on an RTX PRO 6000
+(Blackwell, 96 GB) and load the base in half precision, iden-
+tical across all methods on that base, under PyTorch 2.8.0
+(CUDA 12.8). All runs use the same pinned libraries: Trans-
+formers 4.46.3, PEFT 0.18.1, TRL 0.12.2, bitsandbytes 0.49.2,
+rouge_score 0.1.2, and NLTK 3.9.1.
+A
+Per-User Profile Sizes
+Figure A1 shows the per-user profile-size distribution for our
+N=200 cohort. Profiles are small and heavy-tailed, which is
+what makes the per-user signal tight and the reference choice
+matters.
+B
+β Sweep
+Re-tuning plain DPO’s β does not close the gap to DPO-Soup.
+Here β is the temperature that scales the implicit reward in the
+DPO loss (Eq. 1). Table A1 sweeps β ∈{0.01, 0.05, 0.1, 0.5}
+at Neval=200 on the two worst-gap tasks. Even at its best β,
+plain DPO falls short of DPO-Soup on both.
+C
+Statistical Significance
+The full per-task confidence intervals (CI) table for DPO-Soup
+α=0.25 against each standard endpoint and the SFT floor
+(user-level paired bootstrap, B=10,000, Neval=200) appears
+in the main text. We summarize it here. Against plain DPO,
+DPO-Soup has a CI strictly above zero on 9 of 12 task×metric
+0
+200
+400
+600
+# profile pairs per user
+0
+20
+40
+60
+users
+ median=105
+LaMP-4: Headlines
+(n=200; range 7–634)
+0
+100
+200
+# profile pairs per user
+0
+20
+40
+ median=72
+LaMP-5: Titles
+(n=200; range 49–340)
+0
+20
+40
+# profile pairs per user
+0
+20
+40
+ median=12
+LaMP-7: Tweets
+(n=200; range 9–139)
+Figure A1: Per-user profile-size distribution for our N=200
+cohort (seed 42) on LaMP-4/5/7. Under the LaMP user-based
+split, one of each user’s input–output pairs is held out as
+the test query and gold target, and the rest form their profile.
+Median profile size ranges from 12 to 105 pairs across the
+three tasks. Each reported task score is a mean over 200 such
+per-user evaluations.
+LaMP-5
+LongLaMP-topic
+β
+R-L
+MET
+R-L
+MET
+0.01
+.163
+.189
+.134
+.171
+0.05
+.183
+.213
+.134
+.172
+0.10
+.189
+.226
+.132
+.173
+0.50
+.203
+.245
+.133
+.171
+DPO-WS
+.210
+.267
+.119
+.104
+DPO-Soup α=0.25
+.278
+.263
+.139
+.184
+SFT
+.223
+.299
+.131
+.165
+Table A1: Plain DPO β sweep at Neval=200 (top block) against
+reference methods at default β=0.1 (bottom block), on the
+two worst-gap tasks. R-L = ROUGE-L, MET = METEOR.
+No β lifts plain DPO to DPO-Soup’s level on either.
+cells and is never significantly worse (inconclusive on LaMP-4
+METEOR, LongLaMP-abstract METEOR, and LongLaMP-
+review ROUGE-L). Against DPO-WS, all six long-form cells
+are significant in DPO-Soup’s favor, plus LaMP-5 ROUGE-L.
+The sole significant loss is on LaMP-4 METEOR. Against the
+SFT floor, DPO-Soup is significantly above on 7 of 12 cells,
+at parity on both Review cells, and below only on LaMP-4
+and on LaMP-5 METEOR. Under the same protocol HyPO
+is significantly below the SFT floor on 9 of 12 cells. It is
+significantly above on one (LongLaMP-topic METEOR) and
+inconclusive on the remaining two.
+D
+Multi-Seed Robustness
+Across three training seeds (42/7/123) on the two main long-
+form tasks at Neval=200, the DPO-Soup > DPO > DPO-WS
+ordering holds on every seed for both metrics, with across-seed
+std ≤.002, far smaller than the gap to DPO-WS (Figures A2
+and A3). DPO-WS is the worst regime on both tasks regardless
+of seed, and collapses hardest on METEOR (Topic .104 vs.
+DPO-Soup .183).
+E
+Performance on the Hardest Users
+The means in Table 1 average over heterogeneous users.
+Table A2 reports the worst-decile (10th-percentile) per-user
+ROUGE-L on LongLaMP. DPO-WS is worst at the tail on
+every long-form task; DPO-Soup matches or beats every
+
+
+DPO
+(® = 0)
+DPO-WS
+(® = 1)
+Soup
+(® = : 25)
+Soup
+(® = : 5)
+0.11
+0.12
+0.13
+0.14
+ROUGE-L (mean§std, 3 seeds)
+0.133
+0.119
+0.139
+0.133
+LongLaMP-topic
+DPO
+(® = 0)
+DPO-WS
+(® = 1)
+Soup
+(® = : 25)
+Soup
+(® = : 5)
+0.14
+0.15
+0.16
+0.152
+0.145
+0.157
+0.160
+LongLaMP-review
+Figure A2: Multi-seed ROUGE-L (mean±std over seeds
+42/7/123, Neval=200) on the two main long-form tasks. The
+DPO-Soup > plain DPO > DPO-WS ranking holds on every
+seed. The across-seed std (≤0.002) is far smaller than the
+Soup-over-WS gap.
+DPO
+(® = 0)
+DPO-WS
+(® = 1)
+Soup
+(® = : 25)
+Soup
+(® = : 5)
+0.10
+0.12
+0.14
+0.16
+0.18
+METEOR (mean§std, 3 seeds)
+0.173
+0.104
+0.183
+0.154
+LongLaMP-topic
+DPO
+(® = 0)
+DPO-WS
+(® = 1)
+Soup
+(® = : 25)
+Soup
+(® = : 5)
+0.14
+0.16
+0.18
+0.176
+0.136
+0.180
+0.168
+LongLaMP-review
+Figure A3: Multi-seed METEOR (mean±std over seeds
+42/7/123, Neval=200) on the two main long-form tasks. The
+DPO-Soup (α=0.25) > plain DPO > DPO-WS ranking holds
+on every seed. The α=0.5 bar falls below plain DPO on both
+tasks on this metric, which is why the fixed setting is 0.25.
+method. Head-to-head (Fig. A4), DPO-Soup beats DPO-WS
+on a majority of users on every long-form task (152/200,
+134/200, 122/200 on abstract/topic/review), so the gain is not
+a few large wins masking losses.
+Abstract
+Topic
+Review
+Method (ROUGE-L p10)
+DPO
+.165
+.097
+.125
+DPO-WS
+.128
+.055
+.105
+SFT
+.155
+.091
+.129
+DPO-Soup α=0.25
+.167
+.103
+.131
+Table A2: Worst-decile (10th-percentile) per-user ROUGE-L
+on LongLaMP, Neval=200: the score below which the hardest
+10% of users fall. DPO-WS is lowest in every column. DPO-
+Soup (bold) is highest.
+F
+Linear-Mode Connectivity
+Why this check is needed.
+DPO-Soup builds its reference
+by averaging two models’ weights, θsoup = (1−α)θbase +
+αθsft. Averaging weights is not guaranteed to give a usable
+model. In general, the straight line between two networks can
+pass through a region of high loss (a barrier). A model at an
+intermediate α could then be much worse than either endpoint
+and would make a poor reference. Two models are linearly
+mode-connected (LMC) when no such barrier exists, i.e. the
+−100
+−50
+0
+50
+100
+150
+users (of 200) with higher per-user ROUGE-L
+Abstract
+Topic
+Review
+152
+48
+134
+66
+122
+78
+DPO-Soup better
+DPO-WS better
+Figure A4: Per-user head-to-head, DPO-Soup (α=0.25) vs.
+DPO-WS on the three LongLaMP tasks (Neval=200): number
+of users with higher per-user ROUGE-L under each method.
+DPO-Soup wins a majority on every long-form task.
+whole segment between them stays low-loss and the interior
+points are coherent models. We therefore verify that θbase
+(α=0) and θsft (α=1) are linearly mode-connected before
+using any interior α as a reference.
+Result: no barrier on any task.
+Fig. A5 plots the per-token
+negative log-likelihood (NLL) that θsoup(α) assigns to the
+users’ held-out responses, with no per-user adapter attached,
+for α ∈{0, 0.1, . . . , 1}. Conditioning on each test prompt,
+we sum −log p over the tokens of every user’s gold response
+and divide by the total number of those tokens. Lower means
+the model finds the user’s own text more likely. On every task
+the curve is smooth with no barrier between the endpoints,
+so every interpolated reference is a coherent model, not a
+broken average. This is expected here because θsft is the base
+θbase plus a single SFT fine-tune, so the two endpoints stay
+in the same low-loss region. This is the property that justifies
+the plain linear interpolation used in the Method section.
+Reading the curves.
+Short-form tasks have an interior
+NLL minimum, while long-form tasks descend monotonically
+toward α=1. Note that lowest NLL is not the same as best task
+output. Long-form NLL favours α=1, yet long-form ROUGE-
+L prefers α=0.25 (Table 1). As α→1 the per-user step stays
+close to the pooled model and the hard-to-personalize tail
+collapses (Appendix E). LMC guarantees the interior is usable.
+Which interior α is best is the separate question the rest of
+the paper answers.
+G
+Concentration Dynamics across α
+Fig.
+A6
+tracks
+σ(m)
+and
+the
+concentration
+factor
+σ(m)(1−σ(m)) over training for α ∈{0, 0.5, 1} on a short-
+and a long-form task. Plain DPO (α=0) saturates fastest. We
+hypothesize that the inverted base reward gap (Fig. 5) lets it
+open a large margin by pushing the generic response down, so
+the integrated concentration factor is lowest. DPO-WS (α=1)
+keeps σ(m) low longest but its outputs become similar across
+users (Appendix K). DPO-Soup sits between, keeping the
+factor alive and aimed at the user. Integrated median concen-
+tration is 6.27/10.73/10.85 on LaMP-5 and 3.74/6.43/8.35
+on LongLaMP-review for α=0, 0.5, 1. More concentration
+is not better when the outputs become similar across users
+(Fig. 6, Appendix K).
+
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+®
+1.5
+2.0
+2.5
+3.0
+3.5
+NLL / token (held-out)
+Short-form (LaMP)
+LaMP-4
+LaMP-5
+LaMP-7
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+®
+2.1
+2.2
+2.3
+2.4
+2.5
+2.6
+NLL / token (held-out)
+Long-form (LongLaMP)
+LongLaMP-abstract
+LongLaMP-topic
+LongLaMP-review
+Figure A5: Held-out NLL per token of authentic user
+responses under θsoup(α) = (1−α)θbase + αθsft, α ∈
+{0, 0.1, . . . , 1}, Neval=200 users/task. No task shows a loss
+barrier between the endpoints. Short-form tasks have an inte-
+rior minimum, and long-form tasks descend monotonically
+toward α=1.
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+margin sigmoid ¾(m)
+LaMP-5 (short-form)
+reference regime
+® = 0:0 (plain DPO)
+® = 0:5 (Soup-DPO)
+® = 1:0 (DPO-WS)
+0.5
+0.6
+0.7
+0.8
+0.9
+1.0
+LongLaMP-review (long-form)
+0
+5
+10
+15
+20
+25
+30
+training step
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+concentration factor ¾(m)(1¡¾(m))
+0
+5
+10
+15
+20
+25
+30
+training step
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+Figure A6: Per-step DPO logit dynamics for three reference
+regimes (α=0: plain DPO; 0.5: DPO-Soup; 1: DPO-WS) on
+a short-form (LaMP-5) and a long-form (LongLaMP-review)
+task. Top: median σ(m). Bottom: median concentration fac-
+tor σ(m)(1−σ(m)). Bands are across-user IQR. Lower α
+saturates faster.
+H
+DPO Training Dynamics
+User-direction share (Fig. 6, panel b).
+We measure how
+much of each update points at the user rather than at the
+generic response by a direct gradient projection in LoRA
+parameter space. Per step we take three gradients: the DPO
+update δ = ∇θLDPO, the user direction u = ∇θ log πθ(yw),
+and the generic direction v = ∇θ log πθ(yl). Writing ˆu, ˆv for
+their unit vectors, the share is
+share =
+|⟨δ, ˆu⟩|
+|⟨δ, ˆu⟩| + |⟨δ, ˆv⟩| ,
+(A1)
+the fraction of the update’s pull along the user axis versus
+the generic axis. We take the median over steps and users
+at each α, and bootstrap (B=10,000) both the median and
+the interior−DPO-WS difference for the CIs in panel (b) of
+Fig. 6.
+Our hypothesis is that plain DPO’s base reference lets the
+margin grow by pushing the generic response down rather
+than moving toward this user, so less of its update points along
+the user axis. DPO-Soup’s reference has already absorbed
+the generic-to-task gap, so the cheapest remaining margin
+gain is to become the user. The margin it reaches is smaller
+than plain DPO’s, but its update points where the test sample
+rewards.
+What training does to the chosen and rejected likelihoods.
+For every task we score the chosen and rejected responses
+before and after training. We use the first four preference pairs
+of each Neval=200 user under seed-42 cohort. Scores are per
+completion token, since yw and yl differ in length. These are
+the training pairs, so the tables show how the optimizer spent
+its updates.
+Table A3 reports where the two methods end. The user’s
+own response is more likely under DPO-Soup on every task,
+by 0.16 to 1.93 per token, with every paired bootstrap CI
+(B=4,000) excluding zero. Most of that lead predates training:
+the soup model starts ahead, and per-user DPO closes at most
+18% of that initial lead (on LaMP-5 the gap widens instead;
+Table A4). Plain DPO nonetheless ends with the larger margin
+m on five of six tasks. It wins the quantity the loss maximizes
+and loses the one the test sample rewards (Fig. A7). Table A4
+reports what training itself changed. On four of six tasks the
+generic response falls faster per token than the user’s own
+rises. LaMP-5 is clearest: under plain DPO the user’s text
+ends marginally less likely than it began while the generic
+loses most of its probability. Under DPO-Soup the user’s text
+gains and the generic loses about half as much. Elsewhere
+DPO-Soup moves less because it already starts higher.
+∆log π(yw): DPO-Soup −DPO margin m reached
+Task
+per token
+95% CI
+DPO
+Soup
+LaMP-4
++1.46
+[1.40, 1.53]
+3.75
+3.79
+LaMP-5
++1.93
+[1.85, 2.02]
+4.15
+3.06
+LaMP-7
++1.05
+[1.01, 1.10]
+1.08
+0.74
+Abstract
++0.26
+[0.25, 0.27]
+7.38
+6.07
+Topic
++0.20
+[0.19, 0.21]
+1.52
+0.99
+Review
++0.16
+[0.15, 0.16]
+2.18
+1.64
+Table A3: End of training on the same cohort. Left: per-token
+log π(yw) under DPO-Soup minus plain DPO, with a paired
+bootstrap CI over users. Right: the reward margin m each
+method reaches.
+plain DPO
+DPO-Soup α=0.25
+Task
+yw
+yl
+yw
+yl
+LaMP-4
++0.28
+−1.66
++0.15
+−1.81
+LaMP-5
+−0.02
+−1.82
++0.50
+−1.01
+LaMP-7
++0.23
+−0.16
++0.01
+−0.27
+Abstract
++0.12
+−0.56
++0.10
+−0.46
+Topic
++0.04
+−0.03
++0.03
+−0.03
+Review
++0.05
+−0.07
++0.03
+−0.08
+Table A4: Per-token change ∆log π of the user’s response
+yw and the generic response yl, from initialization to end of
+training (Neval=200, four pairs per user). Negative means the
+model made that response less likely.
+
+
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward margin (chosen − rejected)
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Reward (chosen)
+−0.25
+−0.20
+−0.15
+−0.10
+−0.05
+0.00
+Reward (rejected)
+2
+4
+6
+8
+training step
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Accuracy (margin > 0)
+2
+4
+6
+8
+training step
+0.4
+0.5
+0.6
+0.7
+DPO loss
+DPO (plain)  (n=50)
+DPO-Soup (α=0.25)  (n=50)
+DPO-Soup (α=0.50)  (n=50)
+DPO-WS  (n=50)
+DPO training dynamics on LongLaMP-topic  (mean ± IQR over users)
+Figure A7: Full five-panel DPO training dynamics on
+LongLaMP-topic (50 users; mean ± IQR): reward margin,
+chosen/rejected rewards, preference accuracy, and DPO loss.
+Plain DPO (α=0) opens the largest margin and lowest loss
+yet generates worse test outputs. Its per-user signal went into
+separating chosen from rejected rather than matching the
+held-out target.
+I
+Robustness to the Rejected-Response Source
+Each DPO pair contrasts the user’s authentic response (chosen)
+against a style-agnostic generation (rejected). The default
+rejected response is produced once per profile pair by gpt-3.5-
+turbo (temperature 0, at most 300 tokens). The task input is
+prepended with a fixed instruction: “Respond to the following
+in a completely neutral, generic style with no distinctive
+formatting, punctuation patterns, or personal voice. Be direct
+and factual.” To check that the result does not depend on
+which model produces those rejected responses, we regenerate
+them with Llama-2-7B-chat in place of gpt-3.5-turbo, using
+the same neutral-style instruction and greedy decoding. We
+then retrain all three reference regimes at N=200. Table A5
+gives the full comparison.
+Evaluation decoding everywhere in the paper is greedy, with
+per-task generation caps of 50 new tokens on the three LaMP
+tasks and 350/400/350 on LongLaMP abstract/topic/review.
+DPO-Soup (α=0.25) remains the best DPO-family method
+and beats plain DPO on every cell under both sources. Ab-
+solute scores shift only mildly. So the effect comes from the
+reference, not from the model that generated the rejected
+LaMP-5
+Review
+Rej.
+Method (α)
+R-L
+MET
+R-L
+MET
+GPT
+DPO (0)
+.189
+.226
+.155
+.176
+DPO-Soup (0.25)
+.278
+.263
+.157
+.180
+DPO-WS (1)
+.163† .214† .146† .127†
+Llama
+DPO (0)
+.204
+.245
+.153
+.176
+DPO-Soup (0.25)
+.309
+.290
+.158
+.177
+DPO-WS (1)
+.221
+.291
+.141
+.114
+Table A5: Rejected-response robustness ablation at N=200.
+The method ranking is preserved across both rejected sources.
+Absolute scores shift only mildly. †: N=50 in the original
+paper run.
+responses.
+J
+The Authenticity Gap Across All Tasks
+The main text shows the base reward gap g0
+=
+β[log πbase(yw | x) −log πbase(yneg | x)] is inverted on
+LongLaMP-review (Fig. 5). Here we verify this across all
+six tasks. We also rule out a simpler explanation: that the
+authentic response is just longer than the generic one.
+For each task we take the (x, yw, yneg) triples used in
+training (user’s authentic response vs. a gpt-3.5-turbo style-
+agnostic generation) and compute g0 under the base Llama-
+2-7B-chat model for every profile pair (3.7k–32k pairs per
+task, 200 users). We report g0 two ways (Table A6). The
+raw version uses each completion’s total log-probability. The
+per-token version divides by token count first, so a length
+difference cannot drive the gap.
+raw g0
+per-token g0
+Task
+% < 0
+median
+% < 0
+median
+LaMP-4
+96%
+−4.2
+91%
+−0.19
+LaMP-5
+87%
+−2.0
+98%
+−0.22
+LaMP-7
+11%
++1.9
+7%
++0.10
+LongLaMP-abstract
+99%
+−40.1
+100%
+−0.12
+LongLaMP-topic
+100%
+−59.9
+98%
+−0.12
+LongLaMP-review
+100%
+−82.8
+91%
+−0.10
+Table A6: Base reward gap g0 across all six tasks. % < 0 is
+the fraction of user profile pairs where the base model prefers
+the generic response. The gap holds on five of six tasks under
+both raw and per-token g0, so it is not an artifact of response
+length. LaMP-7 (tweet paraphrase) is the exception.
+On five of the six tasks the base model prefers the generic
+response for the large majority of user pairs (87–100% raw,
+91–100% per-token; Fig. A8), so the Authenticity Gap is a
+general property of the setting rather than an anomaly of one
+task or of response length.
+K
+Output Diversity: DPO-WS Produces
+Repetitive Text
+ROUGE-L and METEOR compare each output to the gold
+reference. Therefore, DPO-WS’s low scores could mean
+
+
+LaMP-4
+LaMP-5
+LaMP-7
+LongLaMP-
+abstract
+LongLaMP-
+topic
+LongLaMP-
+review
+0
+25
+50
+75
+100
+% of user pairs with g0 < 0
+chance
+96
+87
+11
+99
+100
+100
+91
+98
+7
+100
+98
+91
+Base model prefers the generic answer to the user's own (the Authenticity Gap)
+raw g0
+per-token g0 (length-normalized)
+Figure A8: Fraction of user pairs with g0 < 0 per task, raw
+vs. per-token. Both bars sit near 100% on five of six tasks.
+LaMP-7 alone falls below chance.
+its text is merely different. We check this without the gold
+reference, by looking at the text itself. For the same Neval=200
+long-form outputs we measure two things: distinct-2, the
+fraction of word-pairs that are unique (lower means the
+model repeats itself), and self-BLEU, how similar one user’s
+output is to other users’ outputs (higher means everyone gets
+near-identical text). The four methods produce similar-length
+outputs (227–266 words), so any gap is not a length effect.
+Table A7 reports both metrics across the three long-form
+tasks.
+Abstract
+Topic
+Review
+Method
+D2 sBLEU D2 sBLEU D2 sBLEU
+SFT
+.281
+.100
+.569
+.063
+.527
+.073
+DPO (α=0)
+.465
+.093
+.597
+.057
+.565
+.080
+DPO-WS (α=1)
+.199
+.094
+.174
+.084
+.255
+.094
+DPO-Soup α=0.25 .433
+.097
+.570
+.058
+.547
+.078
+Table A7: Reference-free output diversity on LongLaMP,
+Neval=200. D2 = distinct-2 (higher is more varied). sBLEU
+= self-BLEU (lower is less templated across users). Bold
+marks the most repetitive cell per metric–task. This is DPO-
+WS in all but abstract self-BLEU, where the four methods fall
+within .007.
+DPO-WS is the most repetitive method on every task (∼2–
+3× fewer unique word-pairs), while DPO-Soup, DPO, and
+SFT stay in a healthy band. This is independent evidence
+for the over-constraining we describe in the Analysis section:
+DPO-WS does not just match the user’s text less well, it
+generates repetitive, templated outputs that look the same
+across users (distinct-2 .174 on Topic vs. .570 for DPO-Soup).
+The metric separates only DPO-WS. DPO-Soup and SFT are
+equally diverse, so diversity does not explain DPO-Soup’s
+edge over SFT (Table 1).
+L
+A Cross-Family LLM-Judge Probe of Style
+Fidelity
+ROUGE-L and METEOR measure overlap with a single
+reference. They do not directly measure whether an output
+matches this user’s style. We measured this with a pairwise
+LLM judge comparing DPO-Soup (α=0.25) against per-user
+SFT on the two long-form tasks, and repeated it with three
+independent judge models to check whether the result depends
+on which judge is used. Each test case gives the judge two
+candidates: the DPO-Soup output and the per-user SFT output.
+It also gives a style reference, up to four samples of that user’s
+own past writing drawn from their profile. The gold test target
+is never shown, to avoid re-measuring reference overlap. The
+judge is asked which candidate better reproduces the user’s
+writing style. We control position bias by scoring each pair in
+both A/B orders and counting a win only when the verdict
+is order-consistent. We also require the judge to name two
+specific stylistic features and attribute each to a candidate.
+This suppresses generic “conversational tone” responses.
+Judge (family)
+Task
+Soup
+SFT
+Tie/flip
+gpt-4o-mini (OpenAI)
+Review
+.36
+.18
+.46
+gpt-4o-mini (OpenAI)
+Topic
+.44
+.18
+.39
+Llama-3.3-70B (Meta)†
+Review
+.20
+.20
+.60
+Claude-Opus (Anthropic)†
+Review
+.25
+.25
+.50
+Table A8: Pairwise style-fidelity judgments, DPO-Soup
+α=0.25 vs. per-user SFT, fraction of users (order-consistent).
+gpt-4o-mini rows are Neval=200. † marks small-N spot-
+checks with the other two judges. The pro-DPO-Soup lean
+under gpt-4o-mini does not reproduce under either of them.
+Under gpt-4o-mini (Table A8), DPO-Soup is judged more
+style-faithful than SFT on roughly two-thirds of the decided
+pairs. However, this lean is judge-dependent: two other judge
+models (Llama-3.3-70B, Claude-Opus) rate DPO-Soup and
+SFT as statistically indistinguishable on style (≈25% each
+way, with half or more of pairs order-inconsistent ties). The
+large tie fraction under every judge reflects that the two
+methods produce near-identical outputs on many users. We
+therefore treat the comparison as inconclusive and do not
+claim a style-fidelity advantage for DPO-Soup over SFT.
+The headline claims rest on the mechanism and on ROUGE-
+L/METEOR with user-level bootstrap CIs (Tables 1 and 2
+of the main text), neither of which uses an LLM judge. A
+single LLM judge is not reliable enough here, so we require
+agreement across judges before making a style claim.
+M
+The Long-Form Ranking Under a
+Semantic Metric
+ROUGE-L and METEOR count only n-gram overlap (Limi-
+tations). The long-form ranking might therefore reflect that
+overlap on single samples rather than content quality. We
+re-score the same Neval=200 long-form predictions with a
+reference-based semantic metric: sentence-embedding cosine
+similarity between each prediction and its gold reference.
+Unlike the LLM judge (Appendix L), this metric is determin-
+istic, offline, and free of any dependence on the choice of
+judge. As a robustness check we report two Sentence-BERT
+embedders (Reimers and Gurevych 2019): a strong one (all-
+mpnet-base-v2, 768-d (Song et al. 2020)) and a lightweight
+one (all-MiniLM-L6-v2, 384-d (Wang et al. 2020)).
+The embedding metric gives the same ordering as the
+headline results, DPO-Soup > SFT > DPO-WS, on all
+
+
+mpnet
+MiniLM
+Method
+Abs.
+Top.
+Rev.
+Abs.
+Top.
+Rev.
+SFT
+.827
+.464
+.632
+.777
+.452
+.578
+DPO (α=0)
+.833
+.469
+.630
+.795
+.463
+.581
+DPO-WS (α=1)
+.797
+.403
+.590
+.732
+.341
+.498
+DPO-Soup α=0.25
+.838
+.488
+.642
+.795
+.476
+.590
+Table A9: Embedding-cosine similarity to the gold ref-
+erence on LongLaMP, Neval=200 (Abs./Top./Rev. = ab-
+stract/topic/review). DPO-Soup is best or tied-best and DPO-
+WS worst on every task under both embedders, matching the
+ROUGE-L/METEOR ordering (Table 1).
+three long-form tasks and under both embedders (Table A9).
+DPO-Soup beats SFT by .009–.025 cosine and DPO-WS by
+.042–.135. The DPO-WS long-form collapse looks if anything
+worse here than under ROUGE-L. The absolute gaps are small,
+so we do not read a large quality difference into them. The
+point is only that the ranking stays the same when we switch
+from a word-overlap metric to a meaning-based one. Cosine
+to the gold reference measures how close an output is to the
+target answer, not how well it matches the user’s own style.
+That question is the one the LLM judge (Appendix L) leaves
+open. This result speaks only to whether the ranking is robust.
+N
+Second Base Model: Llama-3.1-8B-Instruct
+All experiments in the main text use Llama-2-7B-chat. This
+raises a question: does DPO-Soup’s advantage over plain
+DPO and DPO-WS hold beyond that one model? To find out,
+we rerun the DPO-family comparison on a second base model,
+Llama-3.1-8B-Instruct (the Llama-3 counterpart of Llama-
+2-chat). We use the two main long-form tasks, Neval=200,
+and the same hyperparameters as before. The pooled-SFT
+reference θsft is retrained on the new base. The per-user
+preference pairs (chosen = authentic, rejected = gpt-3.5-
+turbo style-agnostic) are unchanged.
+LongLaMP-topic
+LongLaMP-review
+Method
+Llama-2 Llama-3 Llama-2 Llama-3
+DPO (α=0)
+.132
+.135
+.155
+.155
+DPO-WS (α=1)
+.119
+.116
+.145
+.145
+DPO-Soup α=0.25
+.139
+.135
+.157
+.163
+DPO-Soup α=0.5
+.133
+.122
+.160
+.159
+Table A10: Second-base check (ROUGE-L, Neval=200,
+higher is better). Bold marks the best method per base–task.
+DPO-WS is the worst in every column on both bases, so
+DPO-WS’s failure is not special to Llama-2. The interior
+optimum wins on review and holds on topic.
+The check is partial but useful (Table A10), and it splits
+into two parts. The first part holds up across both models, and
+it answers the question we started with. The fully task-adapted
+reference (DPO-WS, α=1) is the worst regime on long-form
+generation under the second base as well, and at a similar
+magnitude. On LongLaMP-topic it sits at .116 ROUGE-L
+while every other method stays at ≥.122, mirroring the
+Llama-2 ordering (.119 vs. ≥.132). So the over-constraining
+effect from the Analysis section carries over to the new base.
+The second part depends on the base. It concerns exactly
+where the best interior point sits. DPO-Soup at α=0.25 beats
+both endpoints on review (as it did on Llama-2), but only ties
+plain DPO on topic. This matches the Limitations note: the
+best α⋆and the size of the DPO-Soup-over-DPO gap can shift
+with a stronger base, but the α=1 endpoint is still the wrong
+choice for long-form personalization. The Llama-3 numbers
+are single-seed Neval=200 estimates, so we read the topic tie
+and the review win as a direction, not as precise effect sizes.
+O
+Cross-Family Base: Gemma-2-9B-it
+Llama-2 and Llama-3.1 come from the same model family and
+share a tokenizer and training recipe, so a Llama-only check
+still leaves one question open: does this advantage hold beyond
+that family? To check, we run the full five-method comparison
+on a base from a different family, Gemma-2-9B-it (Team
+et al. 2024). We use all three long-form LongLaMP tasks,
+Neval=200, and the same per-user hyperparameters. The DPO
+sequence length is capped at 768 rather than 1024 for memory.
+The cap applies to all five methods, so it cannot explain the
+differences between them. The pooled-SFT reference θsft is
+retrained on Gemma-2. The per-user preference pairs are
+unchanged, and every cell uses the full 200-user set with no
+skipped users.
+Method
+Abstract
+Topic
+Review
+SFT (floor)
+.245
+.118
+.142
+DPO (α=0)
+.212
+.131
+.146
+DPO-WS (α=1)
+.221
+.117
+.147
+DPO-Soup α=0.25
+.242
+.137
+.153
+DPO-Soup α=0.5
+.236
+.122
+.155
+Table A11: Cross-family check on Gemma-2-9B-it (ROUGE-
+L, Neval=200). Bold/underline = best/second-best per task.
+The interior DPO-Soup reference beats both endpoints on
+all three tasks. DPO-WS collapses to worst on topic (.117).
+Single-seed point estimates, read as direction.
+What transfers.
+The interior reference beats both endpoints
+on every Gemma task (Table A11): at its better interior α,
+DPO-Soup tops both plain DPO and DPO-WS on all three.
+This is the main claim of the paper (that neither the base nor
+the fully task-adapted endpoint is the right reference), and it
+holds on a non-Llama base too.
+What depends on the base and task.
+How big the DPO-
+WS collapse is does not carry over evenly. On topic, where the
+per-output user signal is weakest, DPO-WS collapses cleanly
+to the worst row (.117, below the .118 SFT floor), matching
+what we saw on Llama. On abstract the collapse is smaller
+(DPO-WS .221 is below the SFT floor but above plain DPO),
+and on review it does not happen at all (DPO-WS .147 sits near
+the top, and the best reference is the slightly higher-α θsoup at
+α=0.5). This is the same split as on Llama-3 (Appendix N).
+
+
+Which endpoint fails hardest, and the exact interior α⋆, are
+base- and task-specific and must be tuned per setting.
+P
+Implicit-Feedback Regime: Testing the
+Deployment Claim
+Throughout the main text the chosen response is the user’s
+authentic text, so we can train SFT on that target and per-
+user SFT is a meaningful baseline. The deployment case
+we argue is most common, however, is the opposite one: a
+preference signal exists (implicit feedback such as clicks,
+edits, or thumbs) but no text written by the user does. SFT
+could then only imitate a preferred candidate, not the user’s
+own writing, so the natural baseline is plain per-user DPO.
+The main results do not directly test that setting. We test it
+here.
+Constructing implicit-feedback pairs.
+We build prefer-
+ence pairs in which both the chosen and the rejected response
+are model-generated. For each profile input xk
+i , we sample
+K=4 candidate responses from the base model and score
+each one by how much it sounds like the user. The scorer
+is LUAR-MUD (Rivera-Soto et al. 2021), an authorship-
+embedding model trained to tell authors apart from writing
+style alone. It can therefore rank candidates by “does this
+sound like this user?” without a gold answer. We build one
+style vector for user i from the user’s profile outputs (their
+real past writing, never the held-out test target) and rank the
+K candidates by cosine similarity to it. The chosen response
+is the highest-scoring candidate (“implicit thumbs-up”) and
+the rejected is the lowest (“implicit thumbs-down”).
+The profile provides a style reference for ranking, a stand-
+in for the real clicks or edits a deployed system would see.
+It is never an imitation target, so this experiment does not
+reintroduce SFT. The signal is deliberately weak: the gap
+between chosen and rejected is real but modest (median
+LUAR margin ≈0.10 cosine), as expected for a preference-
+only signal. Evaluation is not circular: LUAR only builds the
+pairs. All reported scores are ROUGE-L/METEOR against
+the gold reference, which is never seen in training. We run
+the two main long-form tasks (LongLaMP-topic and -review)
+on the full Neval=200 set of users, seed 42, with every other
+hyperparameter identical to the main DPO runs.
+Result: the soup reference helps under implicit feedback.
+Table A12 compares plain per-user DPO (α=0) against DPO-
+Soup (α=0.25) on the implicit-feedback pairs, with user-level
+paired-bootstrap (B=10,000) 95% CIs. DPO-Soup beats
+plain DPO on all four task×metric cells and the gain is CI-
+significant on three of four (both metrics on topic, ROUGE-L
+on review). The fourth (review METEOR, +.0021) is positive
+but not significant. The effect sizes match the long-form
+gains from the gold-target experiments in Table 1 (e.g. topic
++.0063/+.0117 here vs. +.006/+.011 there). The advantage
+of an interior reference therefore still holds when the chosen
+response is picked by implicit feedback rather than being the
+user’s own authentic response (the gold text). This directly
+supports the deployment argument in the Limitations: in the
+implicit-feedback regime, DPO-Soup is an improvement over
+the plain per-user DPO that practitioners would otherwise
+use.
+Task
+Metric DPO DPO-Soup
+∆[95% CI]
+Topic
+R-L
+.1327
+.1390
++.0063⋆[+.0041, +.0086]
+MET
+.1691
+.1808
++.0117⋆[+.0074, +.0161]
+Review R-L
+.1525
+.1566
++.0041⋆[+.0017, +.0066]
+MET
+.1743
+.1764
++.0021 [−.0014, +.0056]
+Table A12: Implicit-feedback regime (Neval=200, seed 42):
+DPO-Soup (α=0.25) vs. plain DPO when both chosen and
+rejected are base-model candidates ranked by a LUAR au-
+thorship embedding, with no user-written target. ∆is DPO-
+Soup−DPO with user-level paired bootstrap (B=10,000) 95%
+CI. ⋆= CI excludes 0.
+Q
+Full Derivation of the σ(−m) Gradient
+Gate
+The Analysis section states that the per-user DPO gradient and
+Hessian are pre-multiplied by σ(−m) and σ(m)(1−σ(m))
+respectively. We derive both here. The algebra establishes
+two things: those gate and curvature factors, and that DPO
+is not stuck in a dead-gradient state at initialization. It does
+not show that, starting from the base reference, pushing the
+generic response down is the cheaper route. We treat this as a
+hypothesis: the measurements in Table A4 support it, but the
+algebra does not prove it.
+Setup and notation.
+For a prompt x with chosen response
+yw (the user’s authentic output) and rejected response yl
+(the style-agnostic generation), define the per-token-summed
+log-ratios
+hϕ = log πϕ(yw | x)
+πϕ(yl | x) ,
+href = log πref(yw | x)
+πref(yl | x) .
+(A2)
+Here the policy πϕ is the base model with the per-user adapter
+ϕ attached. The reference πref is the frozen model it is scored
+against. The DPO loss simplifies to a single argument under
+these definitions. Starting from Eq. 1 and grouping the four
+log terms by model:
+LDPO = −log σ
+(︂
+β log πϕ(yw|x)
+πref(yw|x) −β log πϕ(yl|x)
+πref(yl|x)
+)︂
+= −log σ
+(︂
+β
+[︁
+log πϕ(yw|x)
+πϕ(yl|x) −log πref(yw|x)
+πref(yl|x)
+]︁)︂
+= −log σ
+(︁
+β(hϕ −href)
+)︁
+,
+(A3)
+where the middle step regroups the chosen/rejected log-
+probabilities of each model into the policy and reference
+log-ratios hϕ and href. The argument of the sigmoid is the
+usual DPO reward margin (as in the Analysis section of the
+main text):
+m = β (hϕ −href)
+= β log πϕ(yw)
+πϕ(yl) −β log πref(yw)
+πref(yl) ,
+(A4)
+positive when the policy ranks the chosen response above the
+rejected one relative to the reference. In terms of it the loss is
+LDPO = −log σ(m).
+
+
+The margin at step 0.
+At initialization the adapter con-
+tributes nothing, since standard LoRA initialization zeroes its
+output matrix. The policy is therefore the untouched starting
+model, πϕ = πinit, and we write ϕ=0 for this point. The
+margin then reduces to the gap between where the policy
+starts and what it is kept close to:
+m0 ≡m(ϕ=0) = β
+(︁
+hinit −href
+)︁
+,
+where
+hinit = log πinit(yw)
+πinit(yl) .
+(A5)
+Two cases follow:
+m0 =
+{︄
+0,
+if πinit = πref,̸
+= 0,
+otherwise.
+(A6)
+In the first case the gate is half-open, σ(−m0) = σ(0) = 0.5,
+so there is no preference yet and the update is unblocked.
+This is exactly why DPO-Soup ties the initialization and the
+reference to the same θsoup (the Method section): it forces the
+first row of (A6) and puts the gate at m=0 on the first step. In
+the second case (e.g. init-only or ref-only) the gap is nonzero,
+so m0̸ = 0 and the step-0 gradient is already off-center.
+Gradient.
+First we differentiate m itself. Since m = β(hϕ−
+href) and the reference is frozen (href does not depend on ϕ,
+so ∇ϕhref = 0), only the policy term survives:
+∇ϕm = β ∇ϕhϕ = β
+[︁
+∇ϕ log πϕ(yw | x)
+−∇ϕ log πϕ(yl | x)
+]︁
+.
+(A7)
+The reference has already dropped out of the direction
+here, because the gradient of a frozen quantity is zero.
+Now using
+d
+du log σ(u) = σ(−u) and the chain rule on
+LDPO = −log σ(m),
+∇ϕLDPO = −σ(−m) ∇ϕm
+= −σ(−m) β
+[︁
+∇ϕ log πϕ(yw | x)
+−∇ϕ log πϕ(yl | x)
+]︁
+,
+(A8)
+substituting (A7) in the last line. Expanding m inside the gate,
+the full update reads
+∇ϕLDPO = −
+σ
+(︁
+−β(hϕ −href)
+)︁
+⏞
+⏟⏟
+⏞
+gate: the only place href appears
+β ∇ϕhϕ.
+(A9)
+The direction ∇ϕhϕ = ∇ϕ log πϕ(yw | x) −∇ϕ log πϕ(yl |
+x) is the supervised-style move (push up the chosen, push
+down the rejected) and depends on the policy only; href appears
+nowhere except inside the gate. So, holding the initialization
+fixed, the reference acts only on the step size, not on the
+step direction. This is a statement about how href enters, not
+about DPO-Soup as a whole: changing α also moves the
+initialization (where ϕ=0 sits), so it can change ∇ϕhϕ and
+hence the effective direction of adaptation. This is exactly the
+separate lever Table 4 isolates, and the one we argue carries
+the gain.
+Hessian.
+Differentiating (A8) once more, with σ′(u) =
+σ(u)(1 −σ(u)), the symmetry σ(−m)(1 −σ(−m)) =
+σ(m)(1 −σ(m)),
+and
+writing
+g
+=
+∇ϕm
+=
+β[∇ϕ log πϕ(yw)−∇ϕ log πϕ(yl)] for the per-pair preference-
+contrast direction,
+∇2
+ϕLDPO = σ(m)
+(︁
+1 −σ(m)
+)︁
+⏞
+⏟⏟
+⏞
+concentration factor
+g g⊤−σ(−m) β ∇2
+ϕ
+[︁
+hϕ
+]︁
+.
+(A10)
+The Hessian has two terms, and they play very different roles.
+The first term is the one we care about. It has the form
+σ(m)(1 −σ(m)) g g⊤, the outer-product curvature term.
+Being a rank-one outer product g g⊤, it has no component
+in any direction but g: it shows that the curvature this term
+contributes is concentrated along the preference-contrast
+direction g, the user-vs-generic direction. (This is a statement
+about curvature, i.e. second-order sensitivity. The first-order
+step itself is −σ(−m)β∇ϕhϕ.) The concentration factor
+σ(m)(1 −σ(m)) sets how strong this curvature is. It is
+largest at m=0 (where it equals 1
+4) and falls to 0 as m moves
+away from 0 in either direction. So the curvature along g is
+sharpest while m is near 0 and vanishes once m has moved
+away.
+The second term does not distinguish references. The
+second term, ∇2
+ϕhϕ = ∇2
+ϕlog πϕ(yw) −∇2
+ϕlog πϕ(yl), is
+the curvature of the model’s own log-probabilities: how
+log πϕ(yw) and log πϕ(yl) bend as functions of the parameters
+ϕ. Unlike the first term, which the preference (sigmoid)
+structure builds along g, this term comes purely from the
+network’s parameterization and would appear under any loss
+on log πϕ. We do not drop this term, and we do not claim
+it is small or that it vanishes (as m →−∞its prefactor
+σ(−m) →1, so it stays present). It does not affect our
+argument because ∇2
+ϕhϕ depends on the policy alone, so the
+reference enters it only through the positive scalar σ(−m),
+which rescales the term without changing its structure. So
+whether or not the second term is there, and whatever its own
+directional structure, it cannot change which reference keeps
+the per-user direction.
+Two scalars not to confuse.
+The argument turns on keeping
+apart two scalars. The first is the DPO training margin
+m = β(hϕ −href), which scales the update. It is 0 at step 0
+for every reference (init = ref makes hϕ −href cancel), so
+all variants start at the gate σ(−m)= 1
+2, the open center,
+with no dead zone. The second is the base reward gap
+g0 = β[log πbase(yw | x) −log πbase(yneg | x)], the base
+model’s log-likelihood difference between the authentic and
+the generic response (yl above, written yneg here to match the
+main text; Figure 5). It is defined on the base model because
+at step 0 the plain-DPO reference is the base (πref=πbase), so
+the base’s ranking is the reference’s ranking. Writing it on
+the base makes it a fixed property of the starting model, the
+same for every reference choice rather than something that
+moves with α. It is therefore not the step-0 value of m. The
+Authenticity Gap is the statement g0 <0: the base model, and
+hence the plain-DPO reference, scores generic text above the
+user’s own (the base model disbelieving the user, as in our
+title).
+Why the base reference fails: a bad start with an open gate.
+At step 0 every reference sits at m=0, where the concentration
+
+
+Direct checkpoint
+Soup-initialized adapter
+∆= DPO-Soup −control [95% CI]
+Task
+Metric
+Soup
+Pooled SFT
+WS-SFT
+DPO-Soup
+vs. WS-SFT
+vs. soup
+Abstract
+R-L
+.209
+.189
+.202
+.213
++.0110⋆[+.0068, +.0153]
++.0039 [−.0000, +.0078]
+MET
+.268
+.223
+.248
+.274
++.0261⋆[+.0200, +.0322]
++.0057⋆[+.0001, +.0113]
+Topic
+R-L
+.138
+.120
+.137
+.139
++.0018 [−.0011, +.0046]
++.0005 [−.0009, +.0019]
+MET
+.182
+.106
+.169
+.184
++.0144⋆[+.0088, +.0204]
++.0016 [−.0009, +.0041]
+Review
+R-L
+.155
+.148
+.162
+.157
+−.0051⋆[−.0079, −.0023]
++.0014 [−.0003, +.0030]
+MET
+.176
+.140
+.175
+.180
++.0052⋆[+.0009, +.0096]
++.0042⋆[+.0017, +.0070]
+Table A15: Matched controls on LongLaMP (Llama-2-7B-chat, Neval=200, seed 42). Direct checkpoints generate without a
+per-user adapter. WS-SFT and DPO-Soup train one from the same soup (α=0.25). Bold marks the higher score within each pair.
+∆is DPO-Soup minus each control with a user-level paired bootstrap 95% CI. ⋆= CI excludes 0.
+factor σ(m)(1 −σ(m)) is at its largest. So every method
+starts with full learning strength. None is stuck or frozen
+at the first step. They differ in the model that step is taken
+from. The gradient always raises hϕ and always promotes yw
+relative to yl. The loss does not care which side of the ratio
+moves. With the base reference (g0 <0) the starting model
+piles its probability on the generic response. We hypothesize
+that the margin then grows most cheaply by pushing that
+mass down, rather than by raising the user’s own text. The
+algebra above does not prove this, but our measurements are
+consistent with it (Table A4): on four of six tasks the generic
+response falls faster per token than the user’s own rises, and
+on LaMP-5 the user’s own text ends less likely than it began.
+Under the base reference the update is also less user-directed
+(panel b of Fig. 6) and leaves the productive band (where
+the concentration factor is large) first, with the margin rising
+fastest yet test quality worst (Fig. A7 and Fig. 4). The soup
+reference starts the adapter from a model that already rates
+the user’s text far higher. Training barely moves that head start
+and the user’s text ends 0.16 to 1.93 per token more likely
+than under plain DPO (Table A3). Table 4 attributes more of
+the gain to this initialization role than to the reference role.
+The opposite endpoint (α=1) keeps the concentration factor
+high longest (panel a of Fig. 6) but spends it pulling every
+user toward similar text (Appendix K). So the two standard
+references fail for opposite reasons, and an interior α avoids
+both.
+Corollary: easy negatives add nothing.
+The same mech-
+anism explains why adding more or more-diverse negatives
+does not help unless they sit near the decision boundary. A re-
+jected yl with |g0| far from 0 drives m into a tail within the first
+few steps, where the concentration factor σ(m)(1−σ(m))≈0,
+so that pair stops contributing regardless of how many you
+stack. This covers generic text the base ranks above the user
+(g0 ≪0) and off-topic text the policy already beats (g0 ≫0).
+Figure 5 shows every candidate negative we tried (a generic
+generation, or another user’s response as a hard negative) has
+|g0|≫0, so none sits near the boundary. This is a statement
+about g0, a base-model property. The step-0 margin m is zero
+for all of them.
+R
+Held-Out Selection of α
+The main text recommends a fixed interior α=0.25 as a task-
+agnostic default. Here we test whether tuning α on a small
+held-out slice improves on that, using the primary base. For
+each task we pick ˆα by mean ROUGE-L over the first 50 users
+of the seed-42 cohort, among the four α ∈{0, 0.25, 0.5, 1}
+evaluated at full Neval=200. We then score that pick on
+the remaining 150 users, disjoint from the selection slice
+(Table A13).
+test-150 ROUGE-L
+Task
+ˆα50
+picked
+fixed .25
+oracle
+α⋆
+150
+LaMP-4
+0.5
+.100
+.101
+.108
+1
+LaMP-5
+0.25
+.269
+.269
+.269
+0.25
+LaMP-7
+0.5
+.337⋆
+.315
+.337
+0.5
+LongLaMP-abstract
+0.25
+.213
+.213
+.213
+0.25
+LongLaMP-topic
+0.25
+.136
+.136
+.136
+0.25
+LongLaMP-review
+0.5
+.159
+.156
+.159
+0.5
+Table A13: Held-out α selection: ˆα50 is picked by ROUGE-L
+on the first 50 users. Scores are on the disjoint remaining
+150. ⋆= picked vs. fixed 0.25, 95% CI excludes 0 (user-level
+paired bootstrap, B=10,000). α⋆
+150 is the test-150 oracle.
+Three outcomes. First, the 50-user slice picks an interior
+α (0.25 or 0.5) on all six tasks, never an endpoint. Second,
+the pick coincides with the 150-user oracle on five of six
+tasks (zero regret). The exception is LaMP-4, where SFT
+dominates the DPO family and the α-curve is flat. On that task
+the pick is statistically indistinguishable from fixed α=0.25
+(∆=−.001, 95% CI [−.012, +.010]). Third, tuning never
+significantly loses to the fixed task-agnostic α=0.25, and it
+significantly gains on LaMP-7 (+.021, [+.013, +.029]). The
+fixed-α headline is therefore a conservative lower bound. Two
+scope notes: the candidate set is restricted to the four α values
+with full-cohort predictions, and selection uses ROUGE-L
+only.
+S
+Additional Preference Objectives
+Several methods change the DPO loss to counter the failure
+mode we study. We test four of them on the three LongLaMP
+tasks: DPOP (Pal et al. 2024) at λ ∈{5, 50}, SPPO (Wu et al.
+2025), APO-zero (D’Oosterlinck et al. 2025), and RPO (Pang
+
+
+et al. 2024). RPO adds a negative log-likelihood term on the
+chosen response with weight 1. In all four, the base model
+is both the initialization and the reference. We use the same
+200 evaluation users and training hyperparameters as plain
+DPO. None consistently improves on plain DPO (Table A14).
+DPO-Soup has the highest score in five of six columns. The
+exception is Abstract METEOR, where DPOP (λ=5) leads
+by .003.
+Abstract
+Topic
+Review
+Method
+R-L
+MET
+R-L
+MET
+R-L
+MET
+DPO
+.204
+.275
+.132
+.173
+.155
+.176
+DPOP (λ=50)
+.206
+.274
+.133
+.170
+.153
+.176
+DPOP (λ=5)
+.204
+.277
+.133
+.169
+.153
+.176
+SPPO
+.202
+.267
+.133
+.170
+.151
+.176
+APO-zero
+.202
+.273
+.132
+.172
+.153
+.176
+RPO (NLL weight 1)
+.209
+.270
+.133
+.170
+.152
+.174
+DPO-Soup α=0.25
+.213
+.274
+.139
+.184
+.157
+.180
+Table A14: Preference objectives on LongLaMP (Llama-2-
+7B-chat, 200 evaluation users per task). R-L and MET denote
+ROUGE-L and METEOR. Bold marks the highest mean in
+each column.
+T
+Matched Controls on LongLaMP
+Table 4 shows that most of DPO-Soup’s gain comes from
+starting at the soup checkpoint. Here we test what the per-user
+DPO step adds on top of that start. Table A15 compares four
+models. Two are direct checkpoints that generate without a
+per-user adapter: the soup θsoup (α=0.25) and the pooled SFT
+model θsft. Two are per-user adapters trained from the same
+soup: per-user SFT (WS-SFT) and per-user DPO (DPO-Soup).
+All four use the same 200 evaluation users (seed 42), and every
+difference is paired over users with a bootstrap (B=10,000).
+At matched initialization, DPO-Soup significantly beats WS-
+SFT on four of six task–metric cells. DPO-Soup is never
+significantly below the soup checkpoint and is significantly
+above it in METEOR on LongLaMP-abstract and LongLaMP-
+review.
