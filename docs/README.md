@@ -51,14 +51,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-16</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 45 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>19</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>26</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-16 07:11:24 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-16 23:09:01 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>2026年12月16日｜论文日报已完成：共筛读35篇，精读15篇、速读20篇。</p>
-<p>两篇9.0分精读最值得看：一篇探索如何减少大模型对用户的迎合，同时保留原有能力；另一篇研究如何结合社交媒体中的多模态信息，及早识别抑郁迹象。</p>
-<p>建议先读两篇的摘要和局限，重点看“模型能力没下降”是怎么衡量的，以及“识别抑郁迹象”与临床诊断有什么区别。</p>
+<p>12 月 16 日论文日报：成功筛读 45 篇论文，精读 19 篇、速读 26 篇。</p>
+<p>两篇 9 分精读最值得看：一篇探究新闻推荐中的反事实解释与用户控制，另一篇用 MITI 评估大语言模型开展动机式访谈的表现。</p>
+<p>建议先读新闻推荐那篇的摘要，带着一个日常问题看：知道「为什么推给我」，和能改变「接下来推什么」，是一回事吗？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">19 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Sparse-Probe Activation Steering for Capability-Preserving Sycophancy Mitigation in LLMs">Sparse-Probe Activation Steering for Capability-Preserving Sycophancy Mitigation in LLMs</span></li><li><span class="dpr-home-dashboard-paper-title" title="STREAM: Sentiment-Enhanced Dynamic Policy Optimization for Multimodal Early Depression Detection in Social Media Streams">STREAM: Sentiment-Enhanced Dynamic Policy Optimization for Multimodal Early Depression Detection in Social Media Streams</span></li><li><span class="dpr-home-dashboard-paper-title" title="LinkAgent 1.0: Bridging Continuous Human-Robot Interaction and Long-Horizon Embodied Task Execution">LinkAgent 1.0: Bridging Continuous Human-Robot Interaction and Long-Horizon Embodied Task Execution</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Is it Explanation or Control? An Experimental Study of Counterfactual Explanations and User Control in News Recommender Systems">Is it Explanation or Control? An Experimental Study of Counterfactual Explanations and User Control in News Recommender Systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="Towards Empathetic AI: MITI-Guided Evaluation of Large Language Models for Motivational Interviewing">Towards Empathetic AI: MITI-Guided Evaluation of Large Language Models for Motivational Interviewing</span></li><li><span class="dpr-home-dashboard-paper-title" title="Intelligent Dialog Agent Modeling in Human-Centered Artificial Intelligence Applications">Intelligent Dialog Agent Modeling in Human-Centered Artificial Intelligence Applications</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">20 篇</strong>
+    <strong class="dpr-home-dashboard-count">26 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning">Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="MSFC: Learning Utility-Aware Context Selection for Tool Calling in Large Language Models">MSFC: Learning Utility-Aware Context Selection for Tool Calling in Large Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Training Health Agents for Proactive User Understanding">Training Health Agents for Proactive User Understanding</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning">Mapless Asynchronous Coordination of Heterogeneous Robot Teams via Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="Robust Advice from Artificial Intelligence">Robust Advice from Artificial Intelligence</span></li><li><span class="dpr-home-dashboard-paper-title" title="WorkMem: Evolving Workspace Memory for Long-Horizon Agents">WorkMem: Evolving Workspace Memory for Long-Horizon Agents</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>10</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span></div>
 </section>
 </div>
 
