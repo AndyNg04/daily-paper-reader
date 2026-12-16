@@ -1,0 +1,499 @@
+Title: Build on Recall: Query-reusable Just-in-Time Construction for On-Device Agent Memory
+
+URL Source: https://arxiv.org/pdf/2612.21580v1
+
+Published Time: Tue, 15 Dec 2026 04:59:49 GMT
+
+Number of Pages: 18
+
+Markdown Content:
+# Build on Recall: Query-reusable Just-in-Time Construction for On-Device Agent Memory 
+
+# Kuai Yu 1,2 , Shengwen Liang 1∗
+
+> 1
+
+State Key Lab of Processors, Institute of Computing Technology, Chinese Academy of Sciences 
+
+> 2
+
+University of Chinese Academy of Sciences {yukuai25e, liangshengwen}@ict.ac.cn 
+
+Abstract 
+
+Agent memory is a key component of modern agentic systems. Existing agent memory typically involves three parts: memory construction, retrieval, and answer generation. Among them, memory construction often relies on multiple LLM calls to organize memory histories, introducing substantial time and token overhead. While this design can leverage powerful serv-ing models to maintain high-quality long-term memories, it becomes costly when deployed on-device. On edge devices, token computation directly translates into repeated forward passes on local accelerators such as NPUs, increasing energy consumption and occupying limited system resources. To address these issues, we propose a just-in-time construc-tion framework for agent memory. Instead of eagerly con-structing memories when they are written into the memory store, we store raw memory regions with zero LLM cost to preserve the original information. Memory construction is performed on demand only after the query triggers memory regions, and the constructed long-term memory is retained for future reuse. This design exploits the locality and reusabil-ity of memory access. In addition, we introduce a prefix-aligned construction-answering pipeline that decouples an-swering and memory construction, and moves construction out of the end-to-end critical path. By organizing the con-texts of the two LLM calls with a shared prefix, the construc-tion task can reuse the KV cache generated during answer-ing, substantially reducing its prefill computation cost and user-visible latency. Experiments across six datasets from three long-term memory benchmarks demonstrate that our approach generalizes across diverse workloads and scales, substantially reducing construction cost and response latency while maintaining strong answer accuracy. Code is available at https://github.com/N-E-E/Build-On-Recall. 
+
+# 1 Introduction 
+
+As LLM agents evolve into long-running personal systems, privacy, latency, and personalization requirements are in-creasingly driving agentic workloads toward on-device de-ployment. These devices continuously accumulate hetero-geneous user traces, such as conversations, schedules, and application activities, whose volume quickly exceeds the fi-nite context window of an LLM. Agent memory is therefore 
+
+> ∗
+
+Corresponding author. Copyright © 2027, Association for the Advancement of Artificial Intelligence (www.aaai.org). All rights reserved. 0.75 12510 Build tokens (M, log scale) 48 51 54 57 60 Judge accuracy (%) MemoryOS Mem0 LightMem RecMem SimpleMem Ours-Sync Ours-Async 0.2 s 2 s 6 s User-visible latency Better Better 
+
+Figure 1: Accuracy, Token-efficiency and Time-efficiency of different methods measured on LoCoMo dataset(Maharana et al. 2024). essential for preserving and retrieving relevant information across long-term interactions. Existing Agent Memory Systems (AMSs), such as Mem0(Chhikara et al. 2025), MemoryOS(Kang et al. 2025), and A-Mem(Xu et al. 2025a), use LLMs to transform raw interaction histories into compact and continuously updated memories. A typical AMS consists of three stages: construc-tion, retrieval, and answering. Construction eagerly processes incoming records through operations like extraction, consol-idation, and updating, often involving multiple LLM calls. Retrieval selects relevant memory entries for an incoming query, and answering generates the final response from the retrieved context, typically with one additional LLM call. With powerful cloud-hosted models and abundant compute resources, this pipeline can maintain high-quality long-term memory. Deploying the same pipeline on personal devices, how-ever, introduces three challenges. First , on-device agents commonly rely on small models, whose limited reasoning power may degrade the quality of complex memory construc-tion, whose quality highly depends on LLM capability. Sec-ond , memory construction becomes a first-order system cost on end devices. Transforming a continuously growing inter-action history into persistent memory introduces additional LLM prefill and generation beyond answer inference. Even when each region is constructed with a single LLM call, this arXiv:2612.21580v1 [cs.AI] 14 Dec 2026 cost accumulates with the amount of history processed, con-suming local accelerator time and energy while competing with other on-device AI workloads. Third , user-visible re-sponse latency, measured from query arrival to answer com-pletion, directly affects interactivity. Therefore, construction overhead cannot simply be shifted onto the query critical path. These challenges call for an efficiency-first on-device AMS that substantially reduce token and latency overhead while preserving memory accuracy. Existing AMS(Chhikara et al. 2025; Kang et al. 2025; Xu et al. 2025a), primarily focus on how memories should be represented, organized to maximize long-term memory quality. However, they eagerly process incoming interac-tion, resulting in substantial construction-token overhead. Recent studies have begun to improve AMS efficiency. Sev-eral works(Fang et al. 2026; Liu et al. 2026; Dai et al. 2026) reduce token cost through compression, aggregation, or se-lective consolidation. Nevertheless, their decisions are made before downstream queries are observed, relying on con-tent feature or recurrence for future utility. Such signals may not align with actual access demand, and their savings can vary significantly across workloads. Other works(Zhang et al. 2026b; Yin and Tang 2026) instead construct query-conditioned memory. While this tailors memory to the cur-rent request, the constructed representation is transient and must be regenerated for each query, placing additional mem-ory processing on the response critical path. Consequently, existing approaches still struggle to jointly preserve mem-ory quality while achieving low construction token cost and low response latency, limiting their suitability for on-device deployment. To address the challenges mentioned above, we propose 
+
+Build on Recall , a just-in-time memory construction frame-work that reduces token and latency overhead while pre-serving memory accuracy. Our key insight is that memory access in on-device agent workloads is both selective and reusable: each query typically accesses only a portion of the accumulated history, while different queries often revisit overlapping memory regions. Eager construction ignores this access pattern and processes all incoming interactions before their future utility is known. 
+
+Build on Recall consists of two key designs. First, just-in-time construction retains incoming interactions as raw records and defers expensive LLM-based construction until query access reveals their actual utility. This avoids unnec-essary construction while amortizing its cost through future reuse. Second, a prefix-aligned answer–construction pipeline decouples user-visible answering from construction and ex-poses their shared context for KV-cache reuse. This keeps construction off the response critical path and substantially reduces its incremental prefill overhead. In summary, our contribution include: 
+
+• We present Build on Recall, an efficiency-first agent memory system specifically designed for on-device per-sonal agents. By combining just-in-time construction with prefix-aligned answer-construct pipeline, it reduces both cumulative construction cost and user-visible latency while preserving memory accuracy. Fig. 1 provides an in-tuitive comparison of our approach with existing AMSs. 
+
+• We propose just-in-time construction, which triggers memory construction based on query access and amor-tizes its cost through cross-query reuse. 
+
+• We design a prefix-aligned answer–construction pipeline that moves construction off the response critical path and reuses answering KV caches to reduce redundant prefill. 
+
+• Experiments across six datasets from three long-term memory benchmarks demonstrate that our approach gen-eralizes across diverse memory operations and history scales. It achieves the lowest construction cost while maintaining competitive accuracy, with sub-second re-sponse latency on both primary benchmarks. 
+
+# 2 Related Works 
+
+Efficient agent memory systems . AMSs (Kang et al. 2025; Chhikara et al. 2025; Xu et al. 2025a; Zhong et al. 2023; Packer et al. 2024) use LLMs to transform interaction his-tories into compact, persistent memory beyond the con-text window. Except designing memory organizations, re-cent studies have begun to reduce the token and latency overhead of memory construction. LightMem (Fang et al. 2026) reduces construction cost through pre-compression, topic-based aggregation, and asynchronous execution. Sim-pleMem (Liu et al. 2026) applies an LLM-based semantic judge over interactions and constructs memory only for those considered informative. More works(Hu et al. 2026; Song and Xin 2026; Zhang et al. 2026a; Kang et al. 2026; Wang, Brahma, and Henao 2026; Zhang et al. 2026c) similarly gate whether incoming information should undergo construction. RecMem (Dai et al. 2026) further incorporates cross-region recurrence, triggering consolidation only after a sufficient number of semantically related context have accumulated. However, these methods essentially rely on prior strategies to estimate future memory utility, which may either discard critical information or provide unstable token savings across workloads. BudgetMem and DeferMem (Zhang et al. 2026b; Yin and Tang 2026) use query-conditioned models to reduce the token and processing cost of the context supplied to the current answer. However, they only optimize transient answer inputs, without constructing persistent memory. 
+
+KV Cache for Agentic Workloads . KV cache(Kwon et al. 2023) stores the key–value states computed during prefill and reuses them in subsequent decoding, avoiding repeated computation over previous tokens. Recent studies extend this reuse to agentic workflows. DBC (Lumer et al. 2026) ana-lyzes how tool outputs and prompt ordering affect prefix-cache reuse in long-horizon agentic tasks. Agent-X (Chung et al. 2026) reorganizes prompts to improve cache reuse across consecutive reasoning and tool-use calls on edge de-vices. KVFlow and PBKV (Pan et al. 2025; Zheng et al. 2026) optimize KV-cache eviction, offloading, and prefetching to improve agent-serving latency and throughput, while Inten-tKV and MemDecay (Li, Lou, and Li 2026; Matam and Kim 2026) manage the long-term retention of KV states to sus-tain reuse across evolving workflow. Together, these studies demonstrate that the structured execution of agentic work-loads exposes substantial opportunities through KV-cache optimization. They motivate us to explore deterministic KV-cache reuse opportunities within AMS pipeline. 
+
+# 3 Method 
+
+3.1 Preliminaries and Problem Setup 
+
+Let the accumulated interaction history and the constructed memory bank be denoted as 
+
+Rn = {r1, r 2, . . . , r n}, Mi = {m1, m 2, . . . , m Ni }, (1) where Rn contains n raw memory regions, and Mi denotes the constructed memory bank after processing the first i re-gions. A memory region ri is an abstract organization unit of the interaction history, which may correspond to a text chunk, a dialogue pair, or a node in a structured representation. The construction stage transforms incoming regions and maintains the memory bank as 
+
+Mi ={︄ fcon (ri, Mi−1, Ri−1) , bi = 1 ,
+
+Mi−1, bi = 0 , (2) where fcon abstracts memory operations such as extraction, compression, consolidation, and update. It may condition on both the existing memory bank and previous interaction history, and may involve multiple LLM calls. The binary decision 
+
+bi = g (ri, Mi−1, Ri−1) ∈ { 0, 1} (3) determines whether region ri undergoes LLM-based con-struction. Conventional eager AMSs set bi = 1 for every incoming region, while efficiency-oriented methods may se-lectively invoke construction using predefined or learned policies. The cumulative construction cost is 
+
+Ccon =
+
+> n
+
+∑︂ 
+
+> i=1
+
+bi ccon (ri), (4) where ccon (ri) denotes the token or computation cost asso-ciated with constructing region ri.Given the t-th user query qt, retrieval and answering are formulated as 
+
+Et = fret (qt, Mn) , ot = LLM ans (qt, Et) , (5) where Et is the retrieved memory representation and ot is the final answer. 
+
+3.2 Just-in-time Construction 
+
+We first profile the construction utility of different memory regions. Specifically, we implement a memory system based on SimpleMem(Liu et al. 2026), but disable its window-level gating and eagerly construct a memory entry for every region. We then process all queries using top-8 embedding-based retrieval and trace each retrieved entry back to its source region. As shown in Fig. 2(a), memory accesses exhibit a clear long-tail distribution. Among the 1,482 regions in the full LoCoMo dataset, 78.4% are accessed fewer than ten times, including 21.3% that are never accessed. In contrast, the most frequently accessed 10% of regions account for 42.8% of all accesses. This skew indicates that construction utility varies 0% 20% 40% 60% 80% 100% Query progress 0250 500 750 1000 1250 Construct Tokens (K) 103104105Amortized cost 020 40 60 Region access count 100101102Number of regions Cumulative Total Total Cumulative (a) (b) 
+
+Figure 2: Region access and cost on LoCoMo. (a) Distribu-tion of region access frequency. (b) Cumulative construction cost and amortized cost as queries progress. substantially across regions: constructing cold regions may provide little benefit, whereas the construction cost of hot regions can be amortized over repeated accesses .To quantify this observation, we replay the query sequence using the recorded retrieval traces and construction costs. For each query, we accumulate the construction cost of regions that are activated for the first time. Fig. 2(b) compares this cumulative cost with the total cost, and also reports the amor-tized cost, which is measured by: 
+
+Acum (q) = ∑︁ r∈U (q) cr
+
+q , Atot (q) = ∑︁ r∈R cr
+
+q
+
+where U (q) denotes the regions first activated by q, R is the full region set, and cr is the construction token cost of re-gion r. Results demonstate that the cumulative cost reaches only 37.8% of the total cost after the first 10% of queries, and remains 29.0% and 16.2% lower after processing 50% and all queries, respectively. Meanwhile, the amortized cost decreases as previously activated regions are repeatedly ac-cessed, indicating substantial opportunities to avoid unnec-essary construction and reuse constructed memories across queries. Based on the above observation, we propose just-in-time construction , which materializes a memory region only af-ter its utility is demonstrated by an actual query. This con-verts the corpus-wide construction cost into an incremental, access-driven cost. As more queries are processed, the con-structed memory gradually expands, allowing an increasing fraction of future accesses to reuse persistent entries while amortizing the one-time construction cost of each region. Unlike prior gating methods that estimate a region’s util-ity before observing any downstream query, we use the ar-riving query as posterior evidence of actual demand. Let 
+
+zt,r ∈ { 0, 1} indicate whether region r is useful for answer-ing query qt. Prior gating can be viewed as estimating a query-independent utility, 
+
+p (zr = 1 | r, Rn) ,
+
+whereas we conditions the utility estimate on the actual query and the current memory state, 
+
+pt(r) = p (zt,r = 1 | qt, r, Mt−1, Rn) .
+
+In practice, this posterior demand is instantiated by re-trieval. Let Ret( qt, Rn, Mt−1) denote the retrieval results K VK V# Raw history # instructions # M emory # instructions # instructions Query: Price of blue cup? Region R1 History[01 -03] Raw I nteraction H istory raw region raw region [01 -03] Message: ( Amy) Bill, remember to buy a blue cup. [01 -03] App: {action: order, item: blue cup, result: success} [01 -04] OS: taking a photo. Content: a display on the d esk …[01 -09] Message: Card 3 8 2 1 spent $12.99. I tem: blue cup …src content src History[01 -03] History[01 -09] Query: Price of blue cup? Region R3 Answer LLM Construction L L M 
+
+# ... ... ... # Region # Memory # Raw history   
+
+> Sync Path Async Path
+> ...
+> ...of {A} ...of {B} ...of {C} Region A Region B Region C mem of KV
+> concat
+
+... # Region 
+
+... # Mem&History 
+
+...    
+
+> cons cons ans
+> Sync Path Async Path buy cup... cup order... keyboard... buy cup... cup order... content Constructed M emory
+> Sync Exec Async Exec Prefix-aligned inference pipeline compare (a) Just-in-time Construction Framework (b) Prefix-aligned Answer-Constrution Pipeline ans cons ansans conscons ansans
+
+Figure 3: Overview of our framework. for query qt, and let ϕ(·) map the retrieved fine-grained records to their source regions. The regions activated by 
+
+qt are therefore: 
+
+At = ϕ (Ret ( qt, Rn, Mt−1)) , Nt = At \ C t−1,
+
+where Ct−1 denotes the regions constructed before qt. We then materialize only the newly activated regions and update the persistent memory as 
+
+Mt = Mt−1 ∪⋃︂ 
+
+> r∈N t
+
+fcon (r, Mt−1, Rn) , Ct = Ct−1 ∪ N t.
+
+Here, retrieval by qt determines whether a region has demonstrated sufficient utility to be constructed, and fcon 
+
+may generate one or multiple memory entries from each ac-tivated region. Our framework, demenstrated in Fig. 3(a), consists of the following three components: 
+
+Multi-resolution memory organization . We preserve the interaction history at two resolutions. Fine-grained inter-action records retain the original evidence, while adjacent records are grouped into bounded memory regions accord-ing to semantic or structural boundaries. Each fine-grained record maintains its corresponding region identifier. The region serves as the unit of construction and cross-query reuse: constructing individual records would provide limited reuse, whereas excessively large regions would introduce irrelevant context and increase construction cost. Boundary-aware grouping therefore provides a stable reuse granularity while keeping the input length of each construction operation bounded. 
+
+Query-time constructor . Initially, all regions remain in their raw form and M0 is empty. When a query retrieves fine-grained records, their corresponding regions are acti-vated. The constructor processes only activated regions that are absent from Ct−1, appends the generated entries to Mt,and records their source region identifiers. Consequently, the system progressively transitions from raw-history access to constructed-memory reuse as queries accumulate. In our implementation, we adopt an add-only memory or-ganization: each region is materialized once, and newly con-structed entries are appended without invoking additional LLM calls to decide deletion, conflict resolution, or in-place updates. This design avoids introducing editing overhead into the construction process and isolates the benefit of just-in-time scheduling. The triggering mechanism itself is or-thogonal to the underlying editing policy. Systems requiring memory revision can additionally maintain logical deletion markers or version pointers and periodically reclaim obsolete entries without changing the JIT construction workflow. 
+
+Hybrid retrieval .At each query, we retrieve from both the constructed memory and the preserved fine-grained his-tory. The constructed-memory branch provides compact and reusable information for previously activated regions, while the raw-history branch is assigned a bounded token budget to preserve details that may be omitted during construction. The latter also identifies the source regions to be activated by the current query. This hybrid design supports early queries before sufficient memory has been constructed and main-tains access to original evidence as the constructed memory gradually evolves. 
+
+3.3 Prefix-Aligned Answer–Construction Pipeline 
+
+A JIT workflow constructs newly activated regions, updates the memory, and then performs retrieval for answering. This places construction directly on the response critical path, causing substantial user-visible latency, especially during cold start when many regions remain unconstructed. We therefore decouple answering from construction. For query qt, the answer model retrieves from the currently avail-able constructed memory Mt−1 and directly includes the raw content of newly activated regions Nt. The latter supplies in-formation that has not yet been materialized into memory, allowing the current query to be answered without waiting Dataset Method Accuracy ↑ Token Efficiency ↓ Time Efficiency ↓                                                                                                        
+
+> LLM-Judge F1 BLEU-1 Build Cost Answer Cost Build Calls E2E Latency (s) LoCoMo MemoryOS 0.4844 0.3331 0.2851 3.52M 7.16M 11.2K 1.98 Mem0 0.6019 0.4185 0.2939 10.15M 2.73M 6.0K 1.32 LightMem 0.5227 0.3735 0.3152 1.15M 2.91M 0.5K 0.23 RecMem 0.5429 0.3300 0.2796 5.67M 3.67M –0.24 SimpleMem 0.5539 0.3381 0.2918 0.93M 19.67M 8.2K 6.42 Ours-Sync 0.5831 0.4610 0.4020 0.76M 1.50M 1.3K 2.55 Ours-Async 0.5851 0.4702 0.4070 0.75M 1.97M 1.3K 0.16
+> LifeBench MemoryOS –––––––Mem0 0.5202 0.3419 0.2981 23.45M 3.33M 8.5K 1.35 LightMem 0.2252 0.2348 0.2041 41.14M 6.18M 7.2K 0.92 RecMem 0.4368 0.3255 0.2840 92.04M 3.33M 31.2K 0.80
+> SimpleMem 0.5057 0.3435 0.2988 31.84M 16.95M 15.9K 8.31 Ours-Sync 0.4833 0.3453 0.3022 3.62M 4.02M 5.3K 4.75 Ours-Async 0.4873 0.3425 0.2971 2.39M 5.20M 5.3K 0.83
+
+Table 1: Overall comparison on LoCoMo and LifeBench. Higher is better for accuracy metrics, while lower is better for token and time efficiency. Best and second-best results are marked in bold and underlined, respectively. Note: MemoryOS is omitted on LifeBench: construction and updates took approx. 8.4 hours for one sample, making full evaluation impractical.                                                
+
+> Dataset Method Accuracy ↑Latency (s) ↓Energy (kJ/sample) ↓
+> LLM-Judge F1 BLEU-1 Build Total LoCoMo Eager 0.5766 0.4212 0.3652 0.87 32.22 37.26 Sync 0.5747 0.4184 0.3618 9.50 32.37 37.02 Async 0.5539 0.4249 0.3630 1.00 31.22 36.76 LifeBench Eager 0.5237 0.3451 0.3001 3.25 240.75 261.23 Sync 0.4918 0.3388 0.2953 17.19 67.03 87.38 Async 0.4958 0.3306 0.2878 3.98 66.25 90.89
+
+Table 2: On-device comparison on LoCoMo and LifeBench. for Mt. Redundant fine-grained records already covered by these regions are removed before assembling the answer con-text. However, naïve decoupling repeatedly prefills the same activated regions for both answering and construction. Let 
+
+N denote their raw token length and N1 the length of the resulting memory entries. The region-related computation is approximately 
+
+Cserial ≈ N + 2 N1
+
+Cdecoupled ≈ 2N + N1
+
+Caligned ≈ N + N1 + ϵ
+
+where ϵ is the short task-specific suffix. Since N ≫ N1,duplicated raw-region prefill can outweigh the latency benefit of decoupling. As shown in Fig. 3(b), to avoid this duplication, we de-sign prefix-aligned prompts for answering and construction. Newly activated regions are placed at the beginning of both prompts in the same canonical order, followed by their task-specific instructions. The KV cache produced during answer prefill can therefore be reused by subsequent construction calls, largely reducing construction to suffix processing and memory-entry decoding. Answering is prioritized, while newly activated regions are queued for construction. Once completed, their entries are committed to persistent memory and become available to later queries. As shown in Fig. 3(b), if another query arrives before construction finishes, it can still use the cor-responding raw regions without synchronization. This forms a cross-query pipeline that removes construction from the response path while preserving complete evidence for an-swering. Additional implementation details are provided in Appendix A. 
+
+# 4 Experiments 
+
+4.1 Experiment Setup 
+
+Datasets and baselines. We evaluate three long-term memory benchmarks to cover complementary workload for-mats and history scales. LoCoMo(Maharana et al. 2024) and LifeBench(Cheng et al. 2026) serve as our primary work-loads, representing multi-session conversational memory and year-long heterogeneous personal traces, respectively, and thus evaluate our method under distinct history struc-tures and access patterns. We further include LongMemEval-S(Wu et al. 2025), Fact-SH, DetectiveQA(Xu et al. 2025b) and EventQA from MemoryAgentBench(Hu, Wang, and McAuley 2026) to test general ability. We compare against Mem0(Chhikara et al. 2025) and MemoryOS(Kang et al. 2025), and three recent efficiency-oriented methods, Light-Mem(Fang et al. 2026), RecMem(Dai et al. 2026), and Sim-pleMem(Liu et al. 2026). Desktop experiments use Qwen3-4B(Team 2025) served by vLLM 0.13.0(Kwon et al. 2023) on a single NVIDIA RTX 4090, and all embedding-based retrieval uses BGE-M3(Chen et al. 2025). 
+
+On-device evaluation. We additionally evaluate on Jet-son AGX Orin in 50 W mode, using INT4-AWQ Qwen3-4B with TensorRT-Edge-LLM. Energy integrates onboard power readings sampled every 0.1 s and is reported in kJ/sample. 
+
+Metrics. We evaluate each method along three dimen-sions. For accuracy , we report LLM-judged accuracy using DeepSeek-V4.1-Flash-1017 with thinking disabled, F1, and BLEU-1(Papineni et al. 2002) on LoCoMo and LifeBench, and follow the official metric for each MemoryAgentBench task. For token efficiency , we report construction cost, answer cost, and the number of construction calls. Construction and answer costs are measured as kv-cache-aware processed to-kens, including uncached prefill tokens and decoded tokens from the corresponding LLM calls. For time efficiency , we report end-to-end latency from query arrival to answer com-pletion. We use the same judge prompt for all methods. 
+
+Implementation and alignment. We align common com-ponents across methods wherever their original mechanisms permit, including the backbone model, embedding model, and evaluation prompt. Since different methods operate on different memory granularities, we align retrieval by context token budget rather than enforcing the same top-K.Additional experimental details and results are provided in Appendices B and C. 
+
+4.2 Overall Results 
+
+Table 1 reports the overall results on LoCoMo and LifeBench. Our methods achieve the best F1 and BLEU-1 scores on both datasets while maintaining competitive LLM-judge ac-curacy. Sync and Async retain comparable judge accuracy on both workloads, showing that moving construction off the answer path preserves answer quality. Our approach also provides strong construction efficiency across the two workloads. Ours-Async achieves the lowest build cost on both datasets. In contrast, several existing meth-ods exhibit substantial increases in construction cost on the longer and noisier LifeBench histories. Our method consis-tently balances memory quality and construction overhead. The comparison between Ours-Sync and Ours-Async val-idates the prefix-aligned pipeline. Ours-Async preserves ac-curacy comparable to Ours-Sync, but reduces end-to-end latency from 2.55s to 0.16s on LoCoMo and from 4.75s to 0.83s on LifeBench. These results demonstrate that de-coupling construction from answering effectively removes memory construction from the user-visible path.                                                 
+
+> Method Acc. ↑Token cost (M) ↓Latency (s) ↓
+> Build Answer Total
+> LoCoMo
+> Eager 0.585 0.82 1.50 2.32 0.15 Sync 0.583 0.76 1.50 2.26 2.55 Async 0.585 0.75 1.97 2.72 0.16 Async w/o PA 0.589 1.12 1.98 3.11 0.16
+> LifeBench
+> Eager 0.513 13.58 3.71 17.29 0.72 Sync 0.483 3.62 4.02 7.64 4.75 Async 0.487 2.39 5.20 7.60 0.83 Async w/o PA 0.490 4.90 5.23 10.13 0.81
+
+Table 3: Sync/Async scheduling and prefix-alignment (PA) ablation. Async w/o PA removes prefix alignment. 3.8% 35.7% 90.1% 100.0% 22.2% 87.3% 99.0% 100.0% 015Drained Think-gap setting g (s) 0.0 0.1 0.2 0.3 0510 Drained Think-gap setting g (s) 0.0 0.4 0.8 1.2 024680510 15 20 (a) LoCoMo (b) LifeBench Ready reuse (%) Latency (s) Total cost (M Tokens) 
+
+Figure 4: Effect of query gaps on asynchronous scheduling. 
+
+On-device performance. Table 2 further validates our approach on Jetson AGX Orin. On LoCoMo, where most re-gions are eventually accessed, the energy savings are limited. On LifeBench, Async reduces construction energy consump-tion by 72.5%, respectively, compared with Eager, while achieving a 4.32 × latency speedup over Sync, demonstrating the practical benefits of JIT construction on devices. 
+
+4.3 Ablation Study 
+
+Table 3 shows that JIT construction, asynchronous schedul-ing, and prefix alignment address complementary sources of overhead. On LifeBench, constructing only demanded re-gions reduces total token cost by 56.1%, demonstrating that JIT construction avoids unnecessary work rather than merely postponing it. Prefix alignment further reduces Async’s to-tal cost by 12.4–25.0% across the two datasets with little change in accuracy, confirming its role in eliminating redun-dant prefill. On LifeBench, Async consequently retains total cost comparable to Sync while reducing response latency, close to Eager’s 0.72 s. In LoCoMo, queries eventually access most memory regions, limiting avoided construction, while raw context answering adds cost. LifeBench more closely re-flects our target personal-agent setting, where queries selec-tively revisit a long, heterogeneous history, leaving substan-tial construction unnecessary. Across both workloads, asyn-chronous scheduling provides near-eager responsiveness and prefix alignment reduces redundant prefill. Accuracy (%) E2E latency (s) Token cost (M) Build Answer 020 40 60 LongMemEval-S SH-64K DetectiveQA 0.1 110 Ours-sync Ours-async Mem0 SimpleMem 02468Figure 5: Method robustness across agent-memory work-loads. 
+
+Effect of query spacing. We further evaluates async scheduling under different query intervals to assess its suit-ability for turn-based agents. We simulate by issuing each query g seconds between queries, while FIFO construction runs concurrently on the same RTX 4090. Results in Fig-ure 4 demonstrate that back-to-back queries ( g = 0 ) delay memory readiness and increase response latency. However, with a 5-second gap, ready reuse recovers to 90.1% on Lo-CoMo and 87.3% on LifeBench while latency and total cost falls to drained reference level. This supports the intended turn-based personal-agent or edge device setting. 
+
+4.4 Method Robustness 
+
+Robustness across workloads Figure. 5 evaluates our method on LongMemEval-S, SH-64K, and DetectiveQA. 
+
+Ours-Async achieves the highest average accuracy of 56.3% across the three workloads. It matches Mem0 on SH-64K, re-mains within 1.4% on LongMemEval-S, and outperforms it by 8.4% on DetectiveQA. Compared with Ours-Sync , Ours-Async improves average accuracy by 4.2%, showing that moving memory construction off the synchronous query path does not systematically compromise answer quality. Ours-Async also reduces total token cost relative to Mem0 by 20.8– 80.4% and accelerates end-to-end execution over Ours-Sync by 2.1 ×–85.2 ×. These results demonstrate that our design remains effective across workloads with different memory lengths, query distributions, and reasoning requirements. Figure 6 shows how region reuse and construction cover-age evolve over query progress. Region reuse exhibits a clear upward trend as queries progress, showing that the initial construction cost is increasingly amortized over later ac-cesses. Meanwhile, 10.5–74.3% of memory regions remain unqueried and are never constructed, saving work beyond the reuse of previously constructed memories. Query-dense LoCoMo and the repeatedly accessed fact pool in SH-64K achieve high reuse, so their main benefit comes from amor-tizing constructed views. In contrast, the million-token and access-sparse LifeBench constructs only 25.7% of its candi-date regions, demonstrating the value of avoiding speculative 020 40 60 80 100 Query progress (%) 020 40 60 80 100 LoCoMo LifeBench LongMemEval-S SH-64K DetectiveQA 020 40 60 80 100 Query progress (%) 020 40 60 80 100 Percentage (%) (a) Constructed Region Coverage (b) Region Reuse Rate Percentage (%) 
+
+Figure 6: Dynamic statistics over query progress. 0.05 0.1 0.2 0.5 Build tokens (M, log scale) 70 75 80 85 90 Accuracy (%) 64K 64K 128K 128K Sync Async 0.02 0.05 0.1 0.2 0.5 Build tokens (M, log scale) 40 50 60 70 Exact match (%) 6K 32K 64K 6K 32K 64K Sync Async (a) Fact-SH (b) EventQA 
+
+Figure 7: Performance under increasing memory lengths. memory generation. DetectiveQA memory is reset across ten books and each book contains only 6–10 queries, limiting the opportunity for amortization, yet 71.6% of its regions remain untouched. LongMemEval-S falls between these regimes, benefiting from both reuse and selective construction. To-gether, these temporal results show that JIT memory gen-eralizes across different memory scales and query distribu-tions, saveing work through demand sparsity while exploiting causal reuse whenever relevant regions are revisited. 
+
+Scaling with memory length. We analyze performance with increasing memory size using the varying-length mem-ory settings provided by EventQA and Fact-SH. Detailed results are shown in Figure 7, where bubble area represents end-to-end latency. Across the evaluated memory lengths, asynchronous scheduling reduces build cost by about 45% on Fact-SH and 75% on EventQA, while keeping response latency below 0.4,s. Although accuracy does not decline sys-tematically as memory grows, the different rankings are con-sistent with task requirements. Fact-SH benefits from con-solidating conflicting facts before answering, whereas Even-tQA’s next-event questions may benefit from the narrative details retained in the raw context by async scheduling. 
+
+# 5 Conclusion 
+
+We present Build on Recall , an on-device agent memory framework that constructs persistent memories only when regions are activated by actual queries. By using query ac-cess as posterior evidence of memory utility, the framework avoids unnecessary construction and amortizes one-time costs through cross-query reuse. Its prefix-aligned answer– construction pipeline further removes construction from the response critical path while reusing shared KV states. Ex-periments across six datasets demonstrate strong generality, substantially lower construction cost, and sub-second latency while maintaining competitive answer accuracy. 
+
+# Acknowledgments 
+
+This paper is supported in part by Beijing Natural Science Foundation (4262032, L2607007), and in part by the Chi-nese Academy of Sciences under grant No. XDB0660103, XDB0660200, XDB0660201, XDB0660202, in part by Na-tional Natural Science Foundation of China (NSFC) under grant 62202453, in part by Beijing Municipal Science and Technology Program under Grant Z241100004224012. 
+
+# References 
+
+Chen, J.; Xiao, S.; Zhang, P.; Luo, K.; Lian, D.; and Liu, Z. 2025. M3-Embedding: Multi-Linguality, Multi-Functionality, Multi-Granularity Text Embeddings Through Self-Knowledge Distillation. arXiv:2402.03216. Cheng, Z.; Wang, W.; Zhao, Y.; Ren, Z.; Chen, J.; Xu, R.; Huang, S.; Chen, Y.; Li, G.; Wang, M.; Xie, Y.; Zhu, R.; Jiang, Z.; Lu, K.; Li, Y.; Wang, X.; Liu, L.; and Nguyen, C.-T. 2026. LifeBench: A Benchmark for Long-Horizon Multi-Source Memory. arXiv:2603.03781. Chhikara, P.; Khant, D.; Aryan, S.; Singh, T.; and Yadav, D. 2025. Mem0: Building Production-Ready AI Agents with Scalable Long-Term Memory. arXiv:2504.19413. Chung, J.; Shin, B.; Kim, J.; and Rhu, M. 2026. Agent-X: Full Pipeline Acceleration of On-device AI Agents. In 
+
+Proceedings of the 24th Annual International Conference on Mobile Systems, Applications and Services , MobiSys ’26, 144–157. ACM. Dai, Z.; Deng, S.; Guan, S.; Tian, Y.; Yao, X.; Yan, X.; and Cheng, J. 2026. RecMem: Recurrence-based Memory Con-solidation for Efficient and Effective Long-Running LLM Agents. arXiv:2605.16045. Fang, J.; Deng, X.; Xu, H.; Jiang, Z.; Tang, Y.; Xu, Z.; Deng, S.; Yao, Y.; Wang, M.; Qiao, S.; Chen, H.; and Zhang, N. 2026. LightMem: Lightweight and Efficient Memory-Augmented Generation. arXiv:2510.18866. Hu, T.; Lin, W.; Zhang, W.; Ma, J.; and Wang, S. 2026. MemRouter: Memory-as-Embedding Routing for Long-Term Conversational Agents. arXiv:2605.00356. Hu, Y.; Wang, Y.; and McAuley, J. 2026. Evaluating Mem-ory in LLM Agents via Incremental Multi-Turn Interactions. arXiv:2507.05257. Kang, J.; Ji, M.; Zhao, Z.; and Bai, T. 2025. Memory OS of AI Agent. arXiv:2506.06326. Kang, Q.; Liu, M.; Kai, S.; Liang, K.; Tang, Z.; Cui, Y.; Zhong, T.; and Yuan, M. 2026. Retain or Consolidate? Budget-Dependent Operator Selection for Language Agent Memory. arXiv:2607.17545. Kwon, W.; Li, Z.; Zhuang, S.; Sheng, Y.; Zheng, L.; Yu, C. H.; Gonzalez, J. E.; Zhang, H.; and Stoica, I. 2023. Efficient Memory Management for Large Language Model Serving with PagedAttention. arXiv:2309.06180. Li, J.; Lou, J.; and Li, J. 2026. IntentKV: Cross-Turn Intent-Aware KV Cache Pruning for Agent Inference. arXiv:2606.09916. Liu, J.; Su, Y.; Xia, P.; Han, S.; Zheng, Z.; Xie, C.; Ding, M.; and Yao, H. 2026. SimpleMem: Efficient Lifelong Memory for LLM Agents. arXiv:2601.02553. Lumer, E.; Nizar, F.; Jangiti, A.; Frank, K.; Gulati, A.; Pha-date, M.; and Subbiah, V. K. 2026. Don’t Break the Cache: An Evaluation of Prompt Caching for Long-Horizon Agentic Tasks. arXiv:2601.06007. Maharana, A.; Lee, D.-H.; Tulyakov, S.; Bansal, M.; Barbieri, F.; and Fang, Y. 2024. Evaluating Very Long-Term Conver-sational Memory of LLM Agents. arXiv:2402.17753. Matam, V.; and Kim, K. 2026. MemDecay: Region-Aware KV Cache Eviction for Efficient LLM Agent Inference. arXiv:2607.10582. Packer, C.; Wooders, S.; Lin, K.; Fang, V.; Patil, S. G.; Stoica, I.; and Gonzalez, J. E. 2024. MemGPT: Towards LLMs as Operating Systems. arXiv:2310.08560. Pan, Z.; Patel, A.; Hu, Z.; Shen, Y.; Guan, Y.; Li, W.-L.; Qin, L.; Wang, Y.; and Ding, Y. 2025. KVFlow: Efficient Prefix Caching for Accelerating LLM-Based Multi-Agent Workflows. arXiv:2507.07400. Papineni, K.; Roukos, S.; Ward, T.; and Zhu, W.-J. 2002. Bleu: a Method for Automatic Evaluation of Machine Trans-lation. In Isabelle, P.; Charniak, E.; and Lin, D., eds., Pro-ceedings of the 40th Annual Meeting of the Association for Computational Linguistics , 311–318. Philadelphia, Pennsyl-vania, USA: Association for Computational Linguistics. Song, Y.; and Xin, Q. 2026. D-MEM: Dopamine-Gated Agentic Memory via Reward Prediction Error Routing. arXiv:2603.14597. Team, Q. 2025. Qwen3 Technical Report. arXiv:2505.09388. Wang, S.; Brahma, D.; and Henao, R. 2026. SAGE: A Nov-elty Gate for Efficient Memory Evolution in Agentic LLMs. arXiv:2605.30711. Wu, D.; Wang, H.; Yu, W.; Zhang, Y.; Chang, K.-W.; and Yu, D. 2025. LongMemEval: Benchmarking Chat Assistants on Long-Term Interactive Memory. arXiv:2410.10813. Xu, W.; Liang, Z.; Mei, K.; Gao, H.; Tan, J.; and Zhang, Y. 2025a. A-MEM: Agentic Memory for LLM Agents. arXiv:2502.12110. Xu, Z.; Ye, J.; Liu, X.; Liu, X.; Sun, T.; Liu, Z.; Guo, Q.; Li, L.; Liu, Q.; Huang, X.; and Qiu, X. 2025b. DetectiveQA: Evaluating Long-Context Reasoning on Detective Novels. arXiv:2409.02465. Yin, J.; and Tang, T. 2026. DeferMem: Query-Time Ev-idence Distillation via Reinforcement Learning for Long-Term Memory QA. arXiv:2605.22411. Zhang, G.; Jiang, W.; Wang, X.; Behr, A.; Zhao, K.; Fried-man, J.; Chu, X.; and Anoun, A. 2026a. Adaptive Memory Admission Control for LLM Agents. arXiv:2603.04549. Zhang, H.; Yue, H.; Feng, T.; Long, Q.; Bao, J.; Jin, B.; Zhang, W.; Li, X.; You, J.; Qin, C.; and Wang, W. 2026b. Learning Query-Aware Budget-Tier Routing for Runtime Agent Memory. arXiv:2602.06025. Zhang, Y.; Li, J.; Zhang, W.; Jia, P.; Li, X.; Wang, Y.; Xu, D.; Wen, Y.; Guo, H.; Liu, Y.; and Zhao, X. 2026c. Evoking User Memory: Personalizing LLM via Recollection-Familiarity Adaptive Retrieval. arXiv:2603.09250. Zheng, H.; Fu, F.; Wu, J.; Yuan, B.; Zhang, Y.; Wang, H.; Zhu, Y.; Yan, X.; and Jiang, J. 2026. Efficient Serving for Dynamic Agent Workflows with Prediction-based KV-Cache Management. arXiv:2605.06472. Zhong, W.; Guo, L.; Gao, Q.; Ye, H.; and Wang, Y. 2023. MemoryBank: Enhancing Large Language Models with Long-Term Memory. arXiv:2305.10250. A Additional Method Details 
+
+A.1 Practical Deployment Considerations 
+
+This section discusses practical considerations for integrat-ing the proposed prefix-aligned answer-construction pipeline into an agent memory system. 
+
+Raw-region and accuracy trade-off. Supplying raw re-gions whose constructed entries are not yet available allows the current query to access their evidence without waiting for construction. Raw regions are typically longer and less orga-nized, and may either introduce distracting details or preserve evidence omitted during construction. The accuracy impact therefore depends on the task and the availability of con-structed memory, as evaluated in the query-gap experiments. 
+
+Region states and duplicate suppression. Each region has an unconstructed , pending , or constructed state. An un-constructed region becomes pending when its construction task is enqueued; this state covers both queued and running tasks. Subsequent queries that access a pending region use its raw evidence without submitting duplicate construction tasks. 
+
+Memory visibility and commit. Constructed entries be-come visible only after construction and indexing finish suc-cessfully. The entries and their source-region identifiers are committed together, and the region transitions from pend-ing to constructed. Each query retrieves from the memory available at its retrieval snapshot and uses raw evidence for accessed regions that are not yet ready. It does not wait for pending construction to finish, although concurrent an-swering and construction can still compete for shared GPU resources. 
+
+# B Experimental Details 
+
+B.1 Datasets and Preprocessing 
+
+For each dataset, we convert the official memory content into ordered raw records and construct query-independent regions while preserving its native temporal or structural boundaries. Dataset subsets and preprocessing configurations are sum-marized in Table 4. 
+
+LoCoMo LoCoMo(Maharana et al. 2024) is a long-term conversational-memory benchmark built from ten multi-session conversations. Its questions cover factual, tempo-ral, commonsense, and multi-hop reasoning over information distributed acrossdialogue sessions, together with an adver-sarial unanswerable category. We usethe ten-conversation re-lease and evaluate the 1,540 questions in categories1–4; the 446 category-5 adversarial questions are outside our selected answerable-memory setting. We preserve the original conversation, session, and tem-poral order and convert every two consecutive dialogue turns into one raw record containing the session timestamp, speaker names, and dialogue text, yielding 3,011 records. Chronologically adjacent records are grouped within each session using a weighted combination of BGE-M3(Chen et al. 2025) similarity, keyphrase overlap, and lightweight entity/state overlap, with a merge threshold of 0.42 and caps of eight records or 768 estimated tokens per region. This produces 1,482 regions. The procedure follows the common LoCoMo setup of operating on ordered dialogue-level units while retaining session boundaries and timestamps; ques-tions and QA metadata are not used to determine region boundaries. 
+
+LifeBench LifeBench(Cheng et al. 2026) evaluates per-sonalized memory over full-year, multi-source digital traces. Each user is associated with dated mobile-phone artifacts, including messages, calls, calendar entries, notes, photos, application notifications, and health records, and the ques-tions mix concise open-ended answers with multiple-choice answers. We use the benchmark authors’ Chinese LoCoMo-compatible release, covering all ten users and all 2,003 ques-tions. Each user is treated as an independent memory in-stance. We use the authors’ LoCoMo-format release and treat each dated phone artifact as one raw record, preserving its user, date, and chronological order. This yields 127,372 records across ten users. Regions contain contiguous artifacts from a single date: after reaching 400 tokens, a boundary is in-troduced when the adjacent-record BGE-M3 similarity falls below the per-user 20th percentile, with a hard cap of 700 tokens. The resulting partition contains 20,770 regions. This follows LifeBench’s intended LoCoMo-style memory eval-uation: the phone artifacts form the memory stream, while summary fields and QA annotations are not used for memory organization. 
+
+LongMemEval-S LongMemEval-S(Wu et al. 2025; Hu, Wang, and McAuley 2026) evaluates retrieval and reasoning over long, timestamped, multi-session chat histories. We use all the five contexts, each containing 60 questions, for a total of 300 questions; each context is an independent memory instance. We parse the public context as ordered timestamp–session pairs and form one raw record from each user turn together with its following assistant turns; exchanges longer than 512 approximate tokens are split in order. The five contexts con-tain 3,854 raw records. Regions remain within a session and preserve exchange order, using adjacent-record BGE-M3 similarity to introduce boundaries between 600 and 1,000 tokens at the 20th-percentile similarity threshold. This pro-duces 1,838 regions and follows the MemoryAgentBench setup of using only the public role/content history and times-tamps, without its support annotations. 
+
+Fact-SH Fact-SH(Hu, Wang, and McAuley 2026) is the subset of MemoryAgentBench Fact Consolidation, where an ordered fact pool contains repeated or conflicting statements and questions ask for one consolidated relation. We evaluate the 6K, 32K, and 64K settings, with 100 questions at each length. The 262K variants are not included. We parse every numbered statement as one atomic fact and preserve the supplied serial order, yielding 7,345 facts across the three evaluated lengths. Consecutive facts are greedily packed into fixed pages capped at 256 Qwen to-kens, without semantic clustering or reordering, producing 517 regions. This matches the MemoryAgentBench conflict-Dataset Evaluated subset Raw record Region construction records Regions                                         
+
+> LoCoMo 10 conversations; cate-gories 1–4; 1,540 ques-tions Two consecutive dia-logue turns with session time and speakers Session-bounded contiguous topic regions; threshold 0.42; at most 8 pairs or 768 estimated tokens 3,011 1,482 LifeBench locomo format; 10 users; 2,003 questions One dated phone artifact Same-date contiguous regions; semantic split after 400 tokens at the 0.20 adjacent-similarity quantile; 700-token cap 127,372 20,770 LongMemEval-S 5contexts; 300 ques-tions One user exchange with following assistant turns; 512-token split cap Session-bounded contiguous regions; 600– 1,000 tokens; 0.20 adjacent-similarity quantile 3,854 1,838 Fact-SH 6K, 32K, and 64K; 300 questions One numbered fact Consecutive fixed pages capped at 256 Qwen tokens 7,345 517 DetectiveQA 10 books; 71 questions Ordered paragraph groups targeting 180 tokens; 260-token cap Chapter-bounded contiguous regions; 700– 1,000 tokens; 0.20 adjacent-similarity quantile 4,695 1,120 EventQA 64K and 128K; 10 con-texts; 1,000 questions Ordered paragraph groups targeting 180 tokens; 260-token cap Context-bounded contiguous narrative re-gions; 600–1,000 tokens 3,121 966
+
+Table 4: Dataset subsets and preprocessing configurations. Raw-record and region counts are aggregated over the evaluated subset. resolution protocol: the ordered public fact pool is the mem-ory input, while answers and support metadata are reserved for evaluation. 
+
+DetectiveQA DetectiveQA(Xu et al. 2025b; Hu, Wang, and McAuley 2026) tests long-range understanding of com-plete detective novels through multiple-choice questions that require connecting evidence distributed across a book. We use all ten books and all 71 questions from the MemoryA-gentBench Long-Range Understanding split, treating each book as an independent memory instance. We preserve the numbered paragraph order of each book, split oversized paragraphs, and pack adjacent text into raw records targeting 180 tokens with a 260-token cap, yielding 4,695 records. Chapter headings define mandatory bound-aries; within each chapter, adjacent-record BGE-M3 similar-ity introduces boundaries between 700 and 1,000 tokens at the 20th-percentile threshold. The resulting 1,120 regions re-tain the book’s narrative order and follow the MemoryAgent-Bench use of the complete public novel as memory, without using answers or support evidence during organization. 
+
+EventQA EventQA(Hu, Wang, and McAuley 2026) presents long book contexts and asks the model to select the next event from a list of candidates given a sequence of preceding events. We use the 64K and 128K sources from MemoryAgentBench Accurate Retrieval, each contain-ing five independent contexts with 100 questions, for 1,000 questions in total. We split each public book context at paragraph boundaries and greedily form ordered raw records with a 180-token tar-get and a 260-token cap, yielding 3,121 records across the 64K and 128K sources. Contiguous records are grouped into 600–1,000-token narrative regions using adjacent-record BGE-M3 similarity, without crossing a book context, pro-ducing 966 regions. This follows the MemoryAgentBench Accurate Retrieval protocol by organizing only the public book text; preceding-event annotations, answers, and evi-dence metadata are not used to construct memory. 
+
+B.2 Baselines and Implementation Details 
+
+We implement all baselines from their released code and preserve their framework-specific memory construction, up-date, consolidation, and retrieval procedures. The adapters only convert each dataset into the input form expected by the corresponding framework and provide the benchmark-specific answer format. We use Qwen3-4B(Team 2025) as the local LLM and BGE-M3 for dense retrieval. 
+
+Mem0 Mem0(Chhikara et al. 2025) converts incoming messages into concise factual memories with an LLM and stores them in a dense index. Its native inference path deter-mines the memories to add, while retrieval selects memory entries relevant to the current question. For LoCoMo, we follow the official evaluation structure: dialogue sessions are inserted in chronological order, memories are maintained separately for the two participants, and the two user-specific stores are searched before answering. For the other datasets, we retain the current Mem0 V3 single-pass additive extraction pipeline and dense retrieval, and use one isolated Mem0 store for each sample or context. The V3 pipeline natively extracts and appends new memo-ries without issuing automatic UPDATE or DELETE opera-tions; we do not override this behavior. LifeBench records are grouped chronologically into blocks and retrieved with top-30. LongMemEval-S uses its standard 4,096-token context chunks and top-100 retrieval. Fact Consolidation uses 256-token pages and top-50 retrieval, while DetectiveQA packs consecutive numbered paragraphs within each chapter into approximately 700–1,000-token blocks and retrieves top-50. In every case, each block is passed through Mem0 extraction before indexing, and the retrieved Mem0 entries, rather than the original full context, are supplied to the answer model. MemoryOS MemoryOS(Kang et al. 2025) organizes in-teractions into short-, mid-, and long-term memory. Evicted short-term interactions are grouped into mid-term pages, while long-term memory maintains user profiles and accu-mulated knowledge. Its retrieval combines page-level mid-term matching with long-term knowledge and uses an LLM to extract query keywords. MemoryOS is evaluated on Lo-CoMo, for which its dialogue-oriented lifecycle applies di-rectly. We preserve short-to-mid eviction, continuity check-ing, page and meta-summary generation, heat-based organi-zation, long-term profile updates, hierarchical retrieval, and the original answer-context composition. 
+
+LightMem LightMem(Fang et al. 2026) reduces memory cost through pre-compression, topic segmentation, a sensory and short-term buffer, LLM-based fact extraction, and an of-fline consolidation stage that merges strongly related entries. Queries are answered from its consolidated dense memory. For LoCoMo, we retain the released conversation ingestion and offline-update procedure, process each sample indepen-dently, and use combined dense retrieval with top-60. For LifeBench, phone records are inserted through the standard LightMem add interface. After all records of a sam-ple have been ingested, we run the original offline update once and query the resulting consolidated collection. The pre-compressor, segmentation, fact extraction, and consolidation logic are unchanged; only the record renderer is adapted to represent the dataset fields as text. We use top-40 retrieval, selected as the fixed context-budget-matched setting for this dataset. 
+
+RecMem RecMem(Dai et al. 2026) maintains three com-plementary stores: a subconscious store for raw observations, an episodic store produced when recurrent observations trig-ger consolidation, and a semantic store containing extracted and refined facts. Its recurrence gate, episodic generation and merging, semantic extraction, and three-route retrieval are preserved. For LoCoMo, consecutive dialogue pairs and their timestamps are passed to the native add memory op-eration, and the answer stage retrieves raw, episodic, and semantic memories with top-k values of 4, 3, and 10, respec-tively. For LifeBench, chronological records are packed into 700– 1,000-token pages. Repeated or related pages can therefore activate RecMem consolidation exactly as repeated dialogue observations do. At query time, we retrieve top-1 raw, top-2 episodic, and top-6 semantic memories. 
+
+SimpleMem SimpleMem(Liu et al. 2026) first transforms context windows into structured, information-dense mem-ory entries. It stores semantic, lexical, and structured views, and its query-time pipeline uses LLM-based query plan-ning, multi-view retrieval, and reflection to issue follow-up searches when the initial evidence is insufficient. We preserve structured memory generation, all three retrieval routes, query planning, and up to two reflection rounds. The answer is generated from the retrieved lossless restatements. For LoCoMo, each conversation is rebuilt as an independent memory instance and processed with the released planning-and-reflection workflow. For the remaining datasets, only the construction win-dows are adapted to the natural input form. LifeBench uses non-overlapping windows of eight chronological phone records. LongMemEval-S uses non-overlapping 1,024-token windows, Fact Consolidation uses 256-token windows, and DetectiveQA uses chapter-bounded windows targeting 1,024 tokens. At query time, the native planner generates semantic, keyword, and structured searches, and the original reflection procedure may request additional evidence before answer-ing. We retain the formal retrieval budgets of semantic top-6, keyword top-2, and structured top-2 for LifeBench, and se-mantic top-25, keyword top-5, and structured top-5 for the MemoryAgentBench tasks. 
+
+On-device evaluation The Jetson AGX Orin evaluation uses Qwen3-4B INT4 AWQ with TensorRT-Edge-LLM, batch size 1, and 50 W mode. F1 and BLEU-1 follow the same dataset-specific algorithms as the desktop evaluation, including option-label normalization for LifeBench multiple-choice predictions. Foreground latency is averaged over queries. Energy integrates three onboard INA3221 power rails sampled every 0.1 s, and is averaged over the ten sam-ples in kJ/sample. Build energy covers construction. Total energy covers the complete workload. 
+
+Our method For each query, we independently retrieve from the fine-grained raw records and the currently con-structed memory. The raw branch uses top-4 retrieval while the constructed branch uses top-8. Retrieved raw records are mapped to their source regions for activation. When an acti-vated region is supplied in full, raw records already contained in that region are removed from the additional fine-grained evidence. 
+
+B.3 Prompt and Retrieval Alignment 
+
+Retrieval Alignment Memory frameworks produce re-trieval units at different granularities. We therefore align the approximate number of retrieved tokens supplied to the an-swer model rather than requiring the same number of entries from every framework. The framework-specific top-K values and input granularities are reported in Appendix B.2. 
+
+Answer-Prompt Alignment Answer prompts are aligned in task semantics. Across frameworks, the answer prompt follows the same interface shown in Fig. 8. Only the dataset-required output instruction changes. The important instruc-tions used in our implementation are summarized in Table 5. 
+
+Aligned Evaluation Prompt For LoCoMo and the open-ended LifeBench questions, all compared methods use the same frozen LLM-judge prompt and the same CORRECT or 
+
+WRONG parser. The aligned template is reproduced in Fig. 9. 
+
+Baseline Construction Prompts Prompts that implement the baseline methods are not replaced. Mem0 retains its fact extraction and ADD-only operation prompts; MemoryOS retains continuity checking, page summarization, keyword extraction, and profile-update prompts; LightMem retains pre-compression, fact extraction, and offline consolidation prompts; RecMem retains recurrence-triggered episodic and Common Answer Prompt 
+
+> Use only the retrieved memory shown below. Do not use outside knowledge or invent unsupported information. Respect temporal order and explicit updates when relevant. If the memory is insufficient, state that the answer cannot be determined. Follow the output format required by the dataset.
+> {Framework-native retrieved memory} {Question} [Answer]:
+
+Figure 8: Common answer-prompt interface used across memory frameworks. 
+
+Aligned LLM-Judge Prompt 
+
+> Your task is to label an answer to a question as CORRECT or WRONG. You will be given the following data: (1) a question, (2) a gold answer, (3) a generated answer which you will score as CORRECT or WRONG. The gold answer will usually be a concise and short answer that includes the referenced topic. The generated answer might be much longer, but you should be generous with your grading: as long as it touches on the same topic as the gold answer, it should be counted as CORRECT. For time-related questions, the gold answer will be a specific date, month, year, etc. The generated answer may use a different date format or a relative-time expression. Count it as CORRECT when it refers to the same date or time period.
+> Question : {question}
+> Gold answer : {gold_answer}
+> Generated answer : {generated_answer} Return the label CORRECT or WRONG in JSON format with the key label. Do not include both labels.
+
+Figure 9: Aligned LLM-judge prompt for LoCoMo and open-ended LifeBench questions. semantic-memory prompts; and SimpleMem retains struc-tured compression, query planning, and reflection prompts. These calls are part of the baseline mechanisms. We only adapt the names and rendering of input records when a dataset is not conversational. 
+
+Just-in-time Construction Prompts Both async/sync method share the same content requirements. The dataset-specific construction outputs are constrained as shown in Table 6. The templates in Fig. 10 show the LoCoMo atomic-memory form; the other adapters retain the same layout while substituting the representation listed in Table 6. Async method reverses this layout so that the raw memory is a reusable prefix shared by the answer request and every construction request. The answer request appends historical constructed memory, additional deduplicated raw evidence, the dataset-specific answer instruction, and the question. A construction request instead appends the section-selection task shown in Fig. 10. Each construction completion there-fore produces a view for one region, although all co-triggered regions remain in the common prefix. This prompt difference implements prefix reuse and source isolation. 
+
+B.4 Metric Definitions and Token Accounting 
+
+Accuracy Metrics We use the evaluation protocol native to each benchmark whenever it provides an unambiguous deter-ministic target, and use a frozen LLM judge for open-ended answers whose correctness cannot be reliably determined by string matching. Let ˆyi be the prediction for question i, Yi
+
+the set of accepted references, and N (·) the normalization prescribed below. All reported dataset-level scores are macro averages over questions. 
+
+LLM-judged accuracy . For open-ended evaluation, the same frozen judge prompt and judge model are used for ev-ery compared method. The judge receives only the question, reference answer, and generated answer and returns a binary correctness decision Ji ∈ { 0, 1}. LLM-judged accuracy is 
+
+Acc judge = 1
+
+n
+
+> n
+
+∑︂ 
+
+> i=1
+
+Ji.
+
+The primary LoCoMo and LifeBench overall, schedule-ablation, and on-device tables use DeepSeek-V4.1-Flash-1017 with thinking disabled and temperature zero. Ap-pendix C.6 reports GPT-6-Luna judgments on the same an-swers. For the values reported in the paper, we parse the returned JSON label and count only ‘CORRECT‘ as one; malformed responses, missing labels, and all other labels Synchronous Construction System Instruction 
+
+> You are a memory compiler. Convert a bounded dialogue region into a reusable, query-independent memory view. Preserve facts and provenance exactly. Never infer unstated facts.
+
+Synchronous Construction Main Message 
+
+> Compile the given region into reusable memories. The output is query-independent. Process every SOURCE block in order.
+> Rules:
+> [shared coverage, factuality, and provenance rules] [dataset-specific output schema]
+> Region:
+> [One Region]
+
+Byte-Identical Shared Prefix 
+
+> You are a careful personal memory assistant. The user message contains memory first and one task last. Use only the memory, preserve stated details, and follow the final task.
+> # New Raw Memory Sections
+> ## Memory Section 1 [SOURCE records in order] ## End Memory Section 1 ... ## Memory Section N [SOURCE records in order] ## End Memory Section N
+> # End New Raw Memory Sections
+> ...(specific tasks)
+
+Construction-Specific Suffix 
+
+> # Task:
+> Create a reusable memory view of only Memory Section k above. Other sections are not evidence for this view. Work through every SOURCE record in Memory Section k, one at a time and in order. Cite only SOURCE IDs from Memory Section k.
+> # Rules
+> [shared coverage, factuality, and output rules]
+
+Figure 10: Prompt layouts for synchronous construction and prefix-aligned asynchronous construction. count as zero. Judge calls are evaluation-only: their tokens and latency are excluded from memory-system cost and an-swer latency. 
+
+Exact match . Normalized exact match gives one point if the normalized prediction equals any accepted reference: 
+
+EM i = max 
+
+> y∈Yi
+
+⊮ [N (ˆ yi) = N (y)] , EM = 1
+
+n
+
+> n
+
+∑︂ 
+
+> i=1
+
+EM i.
+
+For the values reported in the paper, EM is implemented: text is lowercased, the English articles ‘a‘, ‘an‘, and ‘the‘ and ASCII punctuation are removed, and whitespace is nor-malized by tokenization. Fact-SH and EventQA receive one point when the resulting prediction exactly matches any ac-cepted reference. DetectiveQA and the multiple-choice por-tion of LifeBench instead parse the generated option label and compare that label directly with the gold choice, rather than comparing the surrounding generated text. For LifeBench F1 and BLEU-1 in both the desktop and on-device tables, multiple-choice predictions are normalized to parsed option labels before scoring; open-ended predictions are unchanged. This rule is applied uniformly to all compared methods. 
+
+F1 . Let Ai be the multiset of normalized units in the prediction, Gi(y) the multiset for reference y, and Oi(y)
+
+their clipped multiset overlap. For each reference, 
+
+Pi(y) = |Oi(y)||Ai| , R i(y) = |Oi(y)||Gi(y)| , F1 i(y) = 2Pi(y)Ri(y)
+
+Pi(y) + Ri(y) .
+
+LoCoMo uses word tokens after lowercasing, removing ASCII punctuation and the English articles ‘a‘, ‘an‘, and ‘the‘, and splitting on whitespace. LifeBench uses characters after lowercasing and removing whitespace and English/Chi-nese punctuation. Both empty sequences receive one; a sin-gle empty sequence or zero overlap receives zero. Scores are Dataset Answer instruction LoCoMo Resolve temporal updates from the retrieved personal history and answer in fewer than 5–6 words. LifeBench For multiple-choice questions, output only one option letter; otherwise give a concise answer grounded in the retrieved records. LongMemEval Answer from the retrieved conversation history as concisely as possible, using a single phrase when appropriate. Fact-SH Resolve conflicts using the applicable fact with the largest serial number and output only the concise answer, or Unknown .DetectiveQA Select exactly one provided choice using only the retrieved book passages. EventQA Return exactly one event from the provided options using only the retrieved context. 
+
+Table 5: Dataset-specific answer instructions.      
+
+> Dataset Construction representation LoCoMo Self-contained atomic facts with source-pair provenance. LifeBench A compact chronological event memory over a bounded set of phone records. LongMemEval Self-contained conversation memories. Fact-SH Atomic current facts that retain source serial numbers and resolve conflicts by recency. DetectiveQA/ EventQA A factual narrative that preserves event order and uncertainty.
+
+Table 6: Dataset-specific memory representations. averaged over questions. 
+
+BLEU-1 . BLEU-1 uses the same dataset-specific units and normalization as F1 and unigram clipped precision p1, with the standard brevity penalty BP = exp(min(0 , 1 − r/c )) ,where c and r are the predicted and reference lengths: 
+
+BLEU -1 = BP · p1.
+
+Each prediction is compared with one complete gold-answer string, without smoothing, and scores are averaged over ques-tions. Empty sequences follow the same rule as F1. The metric used as the principal accuracy value depends on the benchmark. LoCoMo and LongMemEval-S use LLM-judged accuracy. LifeBench uses exact match for multiple-choice questions and LLM judgments for open-ended ques-tions, pooling the resulting binary decisions into one com-bined accuracy. Fact-SH uses exact match in its scaling re-sults, DetectiveQA uses parsed A–D choice accuracy, and EventQA uses normalized exact match. 
+
+Token Accounting For an LLM request r, let Lr denote the number of prompt tokens after chat templating, Hr the prompt tokens served from the KV cache, Pr the prompt tokens that are actually computed during prefill, and Dr the decoded completion tokens. Thus, 
+
+Pr = Lr − Hr , Cr = Lr − Hr + Dr .
+
+We partition cost by the role of each model call: 
+
+Cbuild =∑︂ 
+
+> r∈R build
+
+(Pr +Dr ), Canswer =∑︂ 
+
+> r∈R answer
+
+(Pr +Dr )
+
+Ctotal = Cbuild + Canswer .
+
+Build cost includes every LLM call that constructs or up-dates memory, including eager preprocessing calls, query-triggered construction, and final background construction. Answer cost includes answer generation and query-time LLM calls for planning, reflection, or keyword extraction. Embedding, non-LLM retrieval, deterministic preprocess-ing, and evaluation-judge calls are excluded. Reported costs are cumulative over all questions and histories in each bench-mark. 
+
+KV-Cache Deduction Cache-hit tokens are excluded only from prefill compute, decoded tokens are always charged in full. This deduction includes reusable fixed template prefixes in repeated build or answer calls, as well as shared evidence prefixes across tasks. Only the reusable leading prefix is deducted. For prefix-aligned answering and construction, the shared prefix is charged when first computed. Subsequent construc-tion calls exclude its cached portion and charge their un-cached suffixes and decoded memory entries. 
+
+B.5 Latency Measurement 
+
+We measure user-visible(E2E) latency from the arrival of a query to the completion of the final answer. It includes retrieval and all operations that must finish before answer generation, including any intermediate LLM calls. Offline memory construction, evaluation by the LLM judge, and result saving are excluded. 
+
+Our method For the sync method, latency includes raw interactions retrieval, synchronous compilation of newly ac-tivated regions, and constructed memory retrieval, and an-swer generation. For async method, it includes raw and mem-ory retrieval and answer generation; region construction per-formed after the answer is excluded because it does not delay the current answer. 
+
+Mem0 Latency includes memory search and answer gen-eration. For LoCoMo, searches over both user-specific mem-ory stores are included. Memory extraction and update are performed during the construction phase and are excluded. 
+
+MemoryOS Latency includes hierarchical retrieval from mid- and long-term memory, the intermediate LLM call for query-keyword extraction, and final answer generation. Memory organization and profile construction are excluded as build operations. 
+
+LightMem Latency includes dense-memory retrieval and answer generation. Pre-compression, fact extraction, and of-fline consolidation are excluded as build operations. 
+
+SimpleMem Latency includes LLM-based query plan-ning, semantic, lexical, and structured retrieval, reflection and any follow-up retrieval, and final answer generation. Structured memory construction is excluded as an offline build operation. Method Accuracy ↑       
+
+> Naive RAG 0.5034 Eager Construction 0.5851 Single-Search 0.5383 Uniform Chunking 0.5436 Ours-Sync 0.5831 Ours-Async 0.5851 Ours-Async w/o PA 0.5890
+
+Table 7: Ablation study on LoCoMo. Eager Construction ma-terializes the full history; Single-Search retrieves only from constructed memory; Uniform Chunking replaces boundary-aware regions with fixed-size chunks. 
+
+RecMem Latency includes question embedding, retrieval from the raw, episodic, and semantic memory stores, and answer generation. Recurrence-based consolidation and semantic-memory construction are excluded as build opera-tions. 
+
+# C Additional Experiments and Analyses 
+
+This section supplements the main-paper experiments with structural ablations, access-pattern analysis, detailed query-gap results, scaling dynamics, a query-time baseline compar-ison, and judge-model checks. 
+
+C.1 Additional Structural Ablations 
+
+Table 7 examines the contributions of persistent memory, dual-route retrieval, and region organization to answer accu-racy on LoCoMo. The full system achieves higher accuracy than Naive RAG, suggesting that persistent constructed memory complements direct retrieval from raw history. Single-Search removes the raw-history branch from the answer context, while Uniform Chunking replaces boundary-aware regions with fixed-size chunks. Both obtain lower accuracy, consistent with the im-portance of raw evidence for preserving details and coher-ent regions for memory construction. Ours-Sync and Ours-Async remain close to Eager Construction, suggesting that selective construction preserves answer quality. 
+
+C.2 Memory-Access Patterns and First-Touch Analysis 
+
+Analysis Table 8 summarizes the static statistics of our methods. Across all five datasets, the number of built re-gions is substantially smaller than the total number of region triggers, with previously constructed regions serving 33.8– 87.5% of all accesses. This confirms that query-triggered memory views are not one-off artifacts but remain useful to subsequent queries. Meanwhile, the WarmQuery is consis-tently lower than the region-level reuse rate, ranging from 60.6% on query-dense LoCoMo to only 4.2% on Detec-tiveQA. The difference reveals a prevalent mixed-access pattern: a query often reuses several constructed regions while also discovering new ones. Therefore, region-level JIT construction provides a finer-grained efficiency mechanism,                        
+
+> Dataset Region Triggers Reuse(%) Warm Query(%) Built Regions LoCoMo 10,311 87.50 60.60 1,289 LifeBench 14,852 64.10 23.50 5,329 LongMemEval-S 1,916 48.70 8.70 982 SH-64K 1,000 70.90 15.00 291 DetectiveQA 480 33.80 4.20 318
+
+Table 8: Static memory-access statistics. RegionTriggers 
+
+count all region-access events, Reuse measures the fraction served by regions constructed by earlier queries, WarmQuery 
+
+activate no new region, and BuiltRegions count unique re-gions materialized over the complete workload.              
+
+> Dataset Once Twice ≥3Revisited LoCoMo 12.0 10.4 77.6 88.0 LifeBench 55.9 16.8 27.3 44.1
+
+Table 9: Region-access frequency among touched regions (%). Revisited is the fraction accessed by at least two queries. which preserves and reuses previously constructed knowl-edge. 
+
+Evidence for the first-touch trigger Table 9 shows that most touched LoCoMo regions are revisited, supporting con-struction on the first access to enable reuse from the next. Waiting for a second access would delay this opportunity. LifeBench has more one-off accesses, but only 25.7% of candidate regions are constructed, so substantial specula-tive work is still avoided. These patterns motivate a simple, prediction-free trigger without implying that it is optimal for every workload. 
+
+C.3 Detailed Query-Gap Results 
+
+We evaluate asynchronous scheduling at different query den-sities by issuing each query g seconds between queries, with 
+
+g = 0 representing back-to-back queries. Foreground an-swering and a FIFO background constructor share the same GPU, and pending regions remain available as raw evidence. We use all ten histories of LoCoMo and LifeBench and one Fact-SH-64K context with 100 questions. The drained refer-ence waits for prior construction before admitting the next query, excluding this wait from response latency. Response latency includes constructed-memory retrieval, prompt as-sembly, server waiting, and answer generation. Ready reuse measures the fraction of repeated region accesses whose con-structed views are available. Total cost includes answering and all triggered construction, including the final background drain, after deducting measured cache-hit input tokens. Table 10 shows that back-to-back queries often arrive be-fore background construction finishes, increasing contention and repeated processing of raw evidence. Longer gaps im-prove ready reuse and bring response latency closer to the drained reference. On LoCoMo, ready reuse reaches 90.1% at g = 5 ; on LifeBench, it reaches 99.0% at g = 10 . Fact-SH-64K also shows lower total cost as more construction Dataset Gap g (s) Accuracy Latency (s) Ready reuse (%) Total cost (M tokens) LoCoMo Drained 0.5851 0.159 100.0 2.72 0 0.5961 0.283 3.8 6.87 1 0.5955 0.254 35.7 5.81 5 0.5857 0.183 90.1 3.48 LifeBench Drained 0.4873 0.830 100.0 7.60 0 0.4833 1.064 22.2 15.58 5 0.5007 0.965 87.3 10.59 10 0.5072 0.893 99.0 7.73 Fact-SH-64K Drained 0.5200 0.202 100.0 0.426 0 0.3500 0.372 0.6 0.999 5 0.3700 0.341 24.3 0.898 20 0.4500 0.246 82.7 0.606 
+
+Table 10: Closed-loop query-gap results. Fact-SH-64K accuracy uses exact match. 
+
+Method Training required Acc. Total tokens (M) Latency (s) BudgetMem Yes 0.5848 5.08 0.77 Ours No 0.5848 1.39 0.16 
+
+Table 11: Held-out LoCoMo comparison on samples 5–9. BudgetMem trains its router on samples 0–4; our method requires no router training. finishes between queries. These results support exploiting user think time in personal-agent interactions, while expos-ing the additional contention under sustained back-to-back requests rather than assuming background work is free. The accuracy effect depends on how well raw evidence substitutes for constructed memory. LoCoMo and LifeBench retain similar accuracy across the tested finite gaps, consis-tent with raw fallback preserving useful evidence. Fact-SH-64K is more sensitive to delayed consolidation, with exact match improving from 0.35 at g = 0 to 0.45 at g = 20 , com-pared with 0.52 under drained admission. Its slower readiness recovery also indicates greater construction pressure. Thus, asynchronous scheduling offers a workload-dependent trade-off rather than a universal guarantee of unchanged accuracy. 
+
+C.4 Additional Scaling Results 
+
+We analyze performance with increasing memory size using the varying-length memory settings provided by EventQA and Fact-SH. Detailed results are shown in Fig. 11. Taken together, the static and dynamic results provide evidence that the asynchronous design remains stable as memory scale in-creases. Across all evaluated scales, async method preserves its two intended systems properties: build cost is consistently reduced (about 45% on SH and 75% on EventQA), while E2E latency remains in a narrow low range (0.17–0.37 s) even when sync method grows to multi-second latency. Ac-curacy is not invariant, but it does not exhibit a systematic scaling collapse: on SH, the async–sync exact-match gap narrows from 18 points at 6K to 7 points at 64K; on Even-tQA, async remains slightly more accurate than sync at both 020 40 60 80 100 Query progress (%) 020 40 60 80 100 Percentage (%) SH-6K SH-32K SH-64K EventQA-64K EventQA-128K 020 40 60 80 100 020 40 60 80 100 Percentage (%) Query progress (%) 0.05 0.1 0.2 0.5 Build tokens (M, log scale) 70 75 80 85 90 Accuracy (%) 64K 64K 128K 128K Sync Async 0.02 0.05 0.1 0.2 0.5 Build tokens (M, log scale) 40 50 60 70 Exact match (%) 6K 32K 64K 6K 32K 64K Sync Async (a) Constructed Region Coverage (b) Region Reuse Rate (c) Performance under Fact-SH (c) Performance under EventQA 
+
+Figure 11: Full scaling results across memory lengths, in-cluding region coverage, reuse, and accuracy–cost trade-offs. scales. The query-progress curves further explain this stabil-ity. Larger memories delay warm-up because more regions are first activated, yet reuse rises rapidly after the initial cold phase; importantly, EventQA reaches high reuse while leav-ing many regions unconstructed, showing that our method avoids speculative construction rather than simply shifting an eager build later in time. Thus, increasing memory size mainly changes the amount and timing of cold work, while the core reuse and answer-latency advantages of query-time construction persist. 
+
+C.5 Comparison with BudgetMem 
+
+BudgetMem(Zhang et al. 2026b) uses a trained router to allocate query-time processing budgets and produces query-conditioned evidence for the current answer. Our method instead constructs query-independent, persistent memory for reuse across queries and requires no task-specific router train-ing. We train BudgetMem’s PPO router on LoCoMo samples Method LoCoMo LifeBench DeepSeek GPT DeepSeek GPT                                                         
+
+> Desktop overall comparison
+> MemoryOS 0.4844 0.4442 ––Mem0 0.6019 0.5474 0.5202 0.4818 LightMem 0.5227 0.4669 0.2252 0.2077 RecMem 0.5429 0.4818 0.4368 0.4044 SimpleMem 0.5539 0.5013 0.5057 0.4698 Sync 0.5831 0.5318 0.4833 0.4423 Async 0.5851 0.5416 0.4873 0.4578
+> Desktop schedule and prefix-alignment ablation
+> Eager 0.5851 0.5325 0.5132 0.4823 Sync 0.5831 0.5318 0.4833 0.4423 Async 0.5851 0.5416 0.4873 0.4578 Async w/o PA 0.5890 0.5448 0.4898 0.4538
+> AGX Orin
+> Eager 0.5766 0.5318 0.5237 0.4723 Sync 0.5747 0.5292 0.4918 0.4503 Async 0.5539 0.5149 0.4958 0.4538
+
+Table 12: Judge-model comparison on identical saved answers. DeepSeek denotes DeepSeek-V4.1-Flash-1017, GPT denotes GPT-6-Luna. 0–4 and test both methods on samples 5–9, comprising 778 questions. We retain its native processing pipeline and use Qwen3-4B with thinking disabled and the same DeepSeek judge prompt for both methods. Reported tokens are cache-aware Qwen inference costs, excluding router training and auxiliary-model compute. Table 11 shows that both methods achieve 0.5848 accuracy on the held-out histories. Our method uses fewer inference tokens and provides lower response latency without task-specific router training, supporting the benefit of reusable memory over repeated query-time processing in this setting. 
+
+C.6 Judge-Model Comparison 
+
+The main-paper experiments use DeepSeek-V4.1-Flash-1017 as the judge. To support reproducibility and check sensitivity to the judge model, we also evaluate the same saved answers with GPT-6-Luna, keeping the judge prompt unchanged and thinking disabled. Table 12 reports both sets of accuracy results. Although absolute scores differ, accuracy rankings are broadly consistent across judges, including the ordering of our methods relative to the baselines. The main compara-tive conclusions therefore remain stable under the alternative judge.
