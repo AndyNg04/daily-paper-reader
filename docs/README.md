@@ -48,7 +48,7 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-17</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-18</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
     <strong class="dpr-home-dashboard-count">共 35 篇</strong>
@@ -58,7 +58,7 @@
     <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-17 19:48:18 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-18 19:30:24 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 17 日论文速览：35 篇推荐，15 篇精读、20 篇速读。</p>
-<p>最值得看两篇：满分论文聚焦不同用户如何与不同身份的伙伴协作，9 分的 SycoFarm 则评测大模型在农业知识问答中是否会迎合用户。</p>
-<p>不妨先读满分论文的摘要，再试着用中立和带有预设立场的两种问法问 AI 同一个农业问题，看看答案会不会变。</p>
+<p>12 月 18 日论文日报：今日筛选 35 篇，15 篇精读、20 篇速读。</p>
+<p>两篇 9.0 分精读最值得看：一篇借助写作者口述思路，用贴合上下文的提示揭示推理缺口；另一篇关注如何预测 NAVER 用户对 AI 生成摘要的满意度。</p>
+<p>如果你常用 AI 写作或读摘要，就从对应的一篇读起，留意一个实际问题：提示有没有帮你补上遗漏的推理，或摘要有没有保留你最关心的信息。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -83,9 +83,9 @@
     <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A person-centred approach to human-agent collaboration: User heterogeneity and the role of partner identity">A person-centred approach to human-agent collaboration: User heterogeneity and the role of partner identity</span></li><li><span class="dpr-home-dashboard-paper-title" title="SycoFarm: A Benchmark for LLM Sycophancy on Agricultural Knowledge">SycoFarm: A Benchmark for LLM Sycophancy on Agricultural Knowledge</span></li><li><span class="dpr-home-dashboard-paper-title" title="From Persuasion to Unauthorized Action: Agent-Targeted Social Engineering in Organizational AI Systems">From Persuasion to Unauthorized Action: Agent-Targeted Social Engineering in Organizational AI Systems</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Surfacing Latent Reasoning Gaps: Contextualized Nudges from Think-Aloud in AI-Assisted Writing">Surfacing Latent Reasoning Gaps: Contextualized Nudges from Think-Aloud in AI-Assisted Writing</span></li><li><span class="dpr-home-dashboard-paper-title" title="User Satisfaction Prediction in the Era of AI-Generated Summaries at NAVER">User Satisfaction Prediction in the Era of AI-Generated Summaries at NAVER</span></li><li><span class="dpr-home-dashboard-paper-title" title="PluribusBench: Can AI Agents Competently Represent Your Interests in Multi-Party Negotiations?">PluribusBench: Can AI Agents Competently Represent Your Interests in Multi-Party Negotiations?</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Structure-Aware Gradient Conflict Mitigation Framework for Parameter Sharing in Multi-Agent Reinforcement Learning">A Structure-Aware Gradient Conflict Mitigation Framework for Parameter Sharing in Multi-Agent Reinforcement Learning</span></li><li><span class="dpr-home-dashboard-paper-title" title="Agency of Expression: Labeling of Human and AI Speakers in Online Environments">Agency of Expression: Labeling of Human and AI Speakers in Online Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="WANDER: Bridging Human Workflow and Automated Computer Use via Naturalistic Demonstrations and Enhanced Retrieval">WANDER: Bridging Human Workflow and Automated Computer Use via Naturalistic Demonstrations and Enhanced Retrieval</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PIVOT: Local Adaptation with Global Intent for Human-Aware Vision-Language Navigation">PIVOT: Local Adaptation with Global Intent for Human-Aware Vision-Language Navigation</span></li><li><span class="dpr-home-dashboard-paper-title" title="How Programmers Express Emotions About Coding Agents: An Exploratory Analysis of Comments on Critical YouTube Videos">How Programmers Express Emotions About Coding Agents: An Exploratory Analysis of Comments on Critical YouTube Videos</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human-as-a-Sensor: Inferring Individual States from Teammates Alone via Latent Group State Modeling">Human-as-a-Sensor: Inferring Individual States from Teammates Alone via Latent Group State Modeling</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>4</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>7</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span></div>
 </section>
 </div>
 
