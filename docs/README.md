@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-18</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-19</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 24 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>7</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>17</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-18 19:30:24 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-19 18:28:07 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 18 日论文日报：今日筛选 35 篇，15 篇精读、20 篇速读。</p>
-<p>两篇 9.0 分精读最值得看：一篇借助写作者口述思路，用贴合上下文的提示揭示推理缺口；另一篇关注如何预测 NAVER 用户对 AI 生成摘要的满意度。</p>
-<p>如果你常用 AI 写作或读摘要，就从对应的一篇读起，留意一个实际问题：提示有没有帮你补上遗漏的推理，或摘要有没有保留你最关心的信息。</p>
+<p>12 月 19 日论文日报：24 篇论文，7 篇精读、17 篇速读。</p>
+<p>两篇 9.0 分精读最值得看：一篇探讨如何在设备端控制多轮对话中的信息披露，防止隐私逐步泄露；另一篇检验大模型扮演的角色换个场景后，行为是否依然可信。</p>
+<p>建议先读隐私篇，再试着换个情境向同一个 AI 角色提问，看看它的行为是否一致。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Surfacing Latent Reasoning Gaps: Contextualized Nudges from Think-Aloud in AI-Assisted Writing">Surfacing Latent Reasoning Gaps: Contextualized Nudges from Think-Aloud in AI-Assisted Writing</span></li><li><span class="dpr-home-dashboard-paper-title" title="User Satisfaction Prediction in the Era of AI-Generated Summaries at NAVER">User Satisfaction Prediction in the Era of AI-Generated Summaries at NAVER</span></li><li><span class="dpr-home-dashboard-paper-title" title="PluribusBench: Can AI Agents Competently Represent Your Interests in Multi-Party Negotiations?">PluribusBench: Can AI Agents Competently Represent Your Interests in Multi-Party Negotiations?</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PrivGate: On-Device Disclosure Control against Cumulative Privacy Leakage in LLM Conversations">PrivGate: On-Device Disclosure Control against Cumulative Privacy Leakage in LLM Conversations</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Can We Trust LLM Personas? Stress-Testing Behavioral Validity Beyond a Single Scenario">When Can We Trust LLM Personas? Stress-Testing Behavioral Validity Beyond a Single Scenario</span></li><li><span class="dpr-home-dashboard-paper-title" title="Secure Spatiotemporal Authentication Through 3D-Printed Tangibles">Secure Spatiotemporal Authentication Through 3D-Printed Tangibles</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">20 篇</strong>
+    <strong class="dpr-home-dashboard-count">17 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PIVOT: Local Adaptation with Global Intent for Human-Aware Vision-Language Navigation">PIVOT: Local Adaptation with Global Intent for Human-Aware Vision-Language Navigation</span></li><li><span class="dpr-home-dashboard-paper-title" title="How Programmers Express Emotions About Coding Agents: An Exploratory Analysis of Comments on Critical YouTube Videos">How Programmers Express Emotions About Coding Agents: An Exploratory Analysis of Comments on Critical YouTube Videos</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human-as-a-Sensor: Inferring Individual States from Teammates Alone via Latent Group State Modeling">Human-as-a-Sensor: Inferring Individual States from Teammates Alone via Latent Group State Modeling</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="I-WAM: Data-Efficient In-Context Learning from Human Videos with Supervised Interaction Tokens">I-WAM: Data-Efficient In-Context Learning from Human Videos with Supervised Interaction Tokens</span></li><li><span class="dpr-home-dashboard-paper-title" title="Personalized Visual Representation Alignment for Generative Multimodal Recommendation">Personalized Visual Representation Alignment for Generative Multimodal Recommendation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Force Sensorless Learning-Based Adaptive Admittance Control for Cooperative Dual-Arm Manipulations">Force Sensorless Learning-Based Adaptive Admittance Control for Cooperative Dual-Arm Manipulations</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>7</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
