@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-19</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-20</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 24 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>7</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>17</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>18</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-19 18:28:07 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-20 18:46:16 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 19 日论文日报：24 篇论文，7 篇精读、17 篇速读。</p>
-<p>两篇 9.0 分精读最值得看：一篇探讨如何在设备端控制多轮对话中的信息披露，防止隐私逐步泄露；另一篇检验大模型扮演的角色换个场景后，行为是否依然可信。</p>
-<p>建议先读隐私篇，再试着换个情境向同一个 AI 角色提问，看看它的行为是否一致。</p>
+<p>12 月 20 日论文日报：精读 8 篇、速读 18 篇，用 26 篇论文追问「AI 到底该怎么评？」</p>
+<p>两篇 9.0 分精读最值得看：一篇聚焦 AI 陪伴产品为何难以大规模评估，另一篇追问通用模型榜单会漏掉哪些特定用途的评价标准。</p>
+<p>下次用榜单选 AI 时，先想清楚自己要用它做什么，再看榜单有没有测到你最在意的能力。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">7 篇</strong>
+    <strong class="dpr-home-dashboard-count">8 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="PrivGate: On-Device Disclosure Control against Cumulative Privacy Leakage in LLM Conversations">PrivGate: On-Device Disclosure Control against Cumulative Privacy Leakage in LLM Conversations</span></li><li><span class="dpr-home-dashboard-paper-title" title="When Can We Trust LLM Personas? Stress-Testing Behavioral Validity Beyond a Single Scenario">When Can We Trust LLM Personas? Stress-Testing Behavioral Validity Beyond a Single Scenario</span></li><li><span class="dpr-home-dashboard-paper-title" title="Secure Spatiotemporal Authentication Through 3D-Printed Tangibles">Secure Spatiotemporal Authentication Through 3D-Printed Tangibles</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Barriers to Scaling AI Companion Evaluations">Barriers to Scaling AI Companion Evaluations</span></li><li><span class="dpr-home-dashboard-paper-title" title="What&#x27;s Lost in Leaderboards? Use-Case-Specific Criteria for Preference-Based LLM Leaderboards">What&#x27;s Lost in Leaderboards? Use-Case-Specific Criteria for Preference-Based LLM Leaderboards</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human-LLM Co-Optimization of Graph-Structured Prompts for Generative Design">Human-LLM Co-Optimization of Graph-Structured Prompts for Generative Design</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">17 篇</strong>
+    <strong class="dpr-home-dashboard-count">18 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="I-WAM: Data-Efficient In-Context Learning from Human Videos with Supervised Interaction Tokens">I-WAM: Data-Efficient In-Context Learning from Human Videos with Supervised Interaction Tokens</span></li><li><span class="dpr-home-dashboard-paper-title" title="Personalized Visual Representation Alignment for Generative Multimodal Recommendation">Personalized Visual Representation Alignment for Generative Multimodal Recommendation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Force Sensorless Learning-Based Adaptive Admittance Control for Cooperative Dual-Arm Manipulations">Force Sensorless Learning-Based Adaptive Admittance Control for Cooperative Dual-Arm Manipulations</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Promises and Perils of Numerical Readouts for Language Model Forecasters">The Promises and Perils of Numerical Readouts for Language Model Forecasters</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tracking Evolving Needs: Discovering and Naming Dynamic Intents in Customer Service Dialogues">Tracking Evolving Needs: Discovering and Naming Dynamic Intents in Customer Service Dialogues</span></li><li><span class="dpr-home-dashboard-paper-title" title="U-tagging: Estimating &amp; Communicating Claim-Level Uncertainty in Language Models via Markup">U-tagging: Estimating &amp; Communicating Claim-Level Uncertainty in Language Models via Markup</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 </div>
 
