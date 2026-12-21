@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-20</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-21</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 26 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 33 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>8</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>18</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-20 18:46:16 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-21 22:21:32 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 20 日论文日报：精读 8 篇、速读 18 篇，用 26 篇论文追问「AI 到底该怎么评？」</p>
-<p>两篇 9.0 分精读最值得看：一篇聚焦 AI 陪伴产品为何难以大规模评估，另一篇追问通用模型榜单会漏掉哪些特定用途的评价标准。</p>
-<p>下次用榜单选 AI 时，先想清楚自己要用它做什么，再看榜单有没有测到你最在意的能力。</p>
+<p>12 月 21 日论文日报：共筛选 33 篇，精读 15 篇、速读 18 篇。</p>
+<p>两篇 10 分精读最值得看：COOK-E 关注人和机器人如何协作完成多步骤厨房任务，S2Bench 则用问卷调查数据评估大模型的社会模拟能力。</p>
+<p>建议先挑一个感兴趣的场景读摘要，再看论文用什么任务或数据来检验模型表现。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">8 篇</strong>
+    <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Barriers to Scaling AI Companion Evaluations">Barriers to Scaling AI Companion Evaluations</span></li><li><span class="dpr-home-dashboard-paper-title" title="What&#x27;s Lost in Leaderboards? Use-Case-Specific Criteria for Preference-Based LLM Leaderboards">What&#x27;s Lost in Leaderboards? Use-Case-Specific Criteria for Preference-Based LLM Leaderboards</span></li><li><span class="dpr-home-dashboard-paper-title" title="Human-LLM Co-Optimization of Graph-Structured Prompts for Generative Design">Human-LLM Co-Optimization of Graph-Structured Prompts for Generative Design</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="COOK-E: Beyond Solo Tasks, Towards Human-Robot Collaboration in Long-Horizon Kitchen Tasks">COOK-E: Beyond Solo Tasks, Towards Human-Robot Collaboration in Long-Horizon Kitchen Tasks</span></li><li><span class="dpr-home-dashboard-paper-title" title="S2Bench: Evaluating Large Language Models for Survey-Grounded Social Simulation">S2Bench: Evaluating Large Language Models for Survey-Grounded Social Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Teaming Without Capitulation: Measuring How Human-AI Teams Co-Adapt">Teaming Without Capitulation: Measuring How Human-AI Teams Co-Adapt</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">18 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Promises and Perils of Numerical Readouts for Language Model Forecasters">The Promises and Perils of Numerical Readouts for Language Model Forecasters</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tracking Evolving Needs: Discovering and Naming Dynamic Intents in Customer Service Dialogues">Tracking Evolving Needs: Discovering and Naming Dynamic Intents in Customer Service Dialogues</span></li><li><span class="dpr-home-dashboard-paper-title" title="U-tagging: Estimating &amp; Communicating Claim-Level Uncertainty in Language Models via Markup">U-tagging: Estimating &amp; Communicating Claim-Level Uncertainty in Language Models via Markup</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Principal-Agent Problem in Language Models: Small White-Box LMs Audit Black-Box LMs">The Principal-Agent Problem in Language Models: Small White-Box LMs Audit Black-Box LMs</span></li><li><span class="dpr-home-dashboard-paper-title" title="From Vague to Precise: Natural Language Policy Disambiguation via Schema-Grounded Exploration">From Vague to Precise: Natural Language Policy Disambiguation via Schema-Grounded Exploration</span></li><li><span class="dpr-home-dashboard-paper-title" title="Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones">Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
 </section>
 </div>
 

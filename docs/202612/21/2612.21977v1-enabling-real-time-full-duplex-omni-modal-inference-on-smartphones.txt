@@ -1,0 +1,891 @@
+Title: Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones
+
+URL Source: https://arxiv.org/pdf/2612.21977v1
+
+Published Time: Wed, 16 Dec 2026 18:27:23 GMT
+
+Number of Pages: 30
+
+Markdown Content:
+# Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones 
+
+Hailong Zou 1,∗ Kaiwen Lin 2,∗ Maoliang Li 1,∗ Taohong Han 3
+
+Jiayu Chen 1 Zihao Zheng 1 Jiawei Yang 1 Haoze Chi 4 Xiang Chen 1,† 
+
+> 1
+
+School of Computer Science, Peking University, Beijing, China  
+
+> 2
+
+Department of Statistics and Data Science, Southern University of Science and Technology, Shenzhen, China  
+
+> 3
+
+School of Artificial Intelligence, Tianjin University, Tianjin, China  
+
+> 4
+
+School of Electronics Engineering and Computer Science, Peking University, Beijing, China 
+
+§ Code 
+
+# Abstract 
+
+Smartphones are ubiquitous interfaces for everyday human-computer interaction, motivating natural and responsive conversational AI. Full-duplex omni-modal models enable continuous audiovisual perception while generating speech, but exe-cuting these models entirely on smartphones remains challenging due to resource contention across heterogeneous processors, redundant work on latency-critical paths, and inefficient execution on mobile hardware. We present an open-source, fully on-device MiniCPM-o 4.5 inference system for Snapdragon 8 Elite smart-phones. Our system combines interference-aware scheduling, adaptive sparse vision encoding, protocol-aware token execution, and hardware-optimized kernels and memory management. Experiments show that adaptive vision processing reduces concurrent CPU decoding latency by 28.8% while maintaining high visual feature similarity. Protocol-aware execution reduces CPU forwards per SPEAK unit by 52.0%. The optimized system achieves an end-to-end real-time factor (RTF) approaching 1 under stable CPU frequencies. Our code is available at 
+
+https://github.com/Hailong-Zou/llama.cpp-omni-smartphone .
+
+# 1 Introduction 
+
+Real-time interaction is essential for providing a natural and responsive experience with audiovisual assistants. In everyday interactions, users may speak, interrupt, or change their surroundings while an assistant is responding, requiring continuous perception and generation rather than rigid turn-by-turn exchanges. Full-duplex omni-modal models enable such interactions by aligning incoming audio and visual observations with outgoing responses along a shared temporal axis [1–3]. Deploying these models entirely on smartphones eliminates the dependence on remote inference, but requires the perception–language–speech pipeline to operate within tight compute and memory constraints. Existing mobile inference systems have substantially improved text generation and prompt process-ing [4, 5]. However, full-duplex inference requires concurrent execution under recurring deadlines for successive input units . Audio arrives continuously, visual observations recur, and language decoding and speech synthesis for the ongoing response must proceed while subsequent inputs are processed. Improving individual module performance does not guarantee timely responses, as concurrent execu-tion can introduce resource contention and delay other modules. Distributing computation across 
+
+> ∗These authors contributed equally to this work.
+> †Corresponding author: Xiang Chen, xiang.chen@pku.edu.cn. Preprint.
+
+1arXiv:2612.21977v1 [cs.AR] 14 Dec 2026 Continuous Perception Language Generation Streaming Speech              
+
+> Audio in APM HTP1
+> Audio encoder
+> Video in VPM HTP2
+> ViT + resampler
+> LLM prefill HTP0 + HTP1
+> Batched input rows
+> LLM K/V
+> LLM decode Cores 4–7
+> Tokens t1t2t3t4
+> Decision LISTEN SPEAK Next input unit
+> TTS-LLM Cores 6–7
+> Speech tokens
+> Flow encoder + DiT HTP3
+> 5 steps × 16 layers
+> Mel
+> Neural vocoder
+> Cores 0–5
+> Audio out
+
+Hexagon NPU  
+
+> Shared by HTP0–HTP3
+> HMX HVX VTCM DMA
+> Matrix, vector and memory units
+
+Cross-Unit Overlap 
+
+> Next frame vs. current response
+> VPM Decode
+> i + 1
+> i
+> Interference Time
+
+Arm CPU         
+
+> Affinity 01234567
+> LLM decode TTS-LLM Vocoder
+> Persistent workers ∙ Wait policy
+
+Shared DRAM Weights Activations K/V state Speech buffers Figure 1: System architecture of on-device full-duplex omni-modal inference on Snapdragon 8 Elite. CPU and NPU does not eliminate this interference, since they share memory bandwidth and NPU execution still requires CPU coordination and accelerator-local resources. Consider a one-second input interval. The camera frame is available at its start, while the corre-sponding audio is complete only at its end. Processing the frame early can overlap visual encoding with audio acquisition for the current unit, but may also slow down language decoding for the previous input unit. Even when vision and language execute on different processors, concurrent visual encoding can substantially increase decoding latency due to shared resource contention . This illustrates a broader systems challenge: optimizing individual modules or distributing computation across processors does not necessarily improve the performance of the entire pipeline. Achieving real-time full-duplex inference therefore requires coordinating concurrent execution, reducing redundant computation, and improving hardware efficiency across the pipeline. To address these challenges, we develop a fully on-device MiniCPM-o 4.5 inference system for Snapdragon 8 Elite smartphones, as illustrated in Figure 1. Our system coordinates CPU workers and NPU execution to reduce interference between concurrent modules, while using measured decoding slowdown to budget visual updates. Adaptive sparse vision encoding selectively refreshes visual patches, while protocol-aware token execution moves terminal and speculative control tokens into batched prefill to reduce serial CPU forwards. We optimize matrix pipelines, speech caches, and convolution kernels to reduce data movement and improve efficiency on mobile hardware. Experiments demonstrate that our adaptive sparse vision encoding reduces concurrent CPU decoding latency by 28.8% compared with full visual encoding, with a mean visual feature cosine similarity of 0.9464 in a separate evaluation. Protocol-aware token execution reduces serial CPU forwards per SPEAK unit by 52.0%. The optimized system achieves an end-to-end real-time factor (RTF) approaching one under stable CPU frequencies, with a median first-waveform latency of 969 ms. The main contributions of this work are summarized as follows. • System Characterization. We characterize the key performance bottlenecks of full-duplex omni-modal inference on smartphones, revealing cross-processor resource contention, re-dundant computation on latency-critical paths, and inefficient execution on mobile hardware. • System Design. We design a full-duplex inference system that addresses these bottlenecks through interference-aware scheduling, adaptive sparse vision encoding, protocol-aware token execution, and hardware-optimized kernels and memory management. 2• Open-source Implementation. We develop and open-source a fully on-device full-duplex omni-modal inference system for Android smartphones, demonstrating near-real-time exe-cution of the entire pipeline without relying on remote computation [6]. 
+
+# 2 Background 
+
+2.1 Full-Duplex Model Architecture 
+
+Full-duplex models enable simultaneous perception and response generation by integrating multi-modal encoders, language processing, and speech generation within a unified architecture. Unlike turn-based models, they continuously process incoming observations while generating responses to preceding inputs. MiniCPM-o 4.5 [1], a representative full-duplex omni-modal model with approx-imately 9B parameters, consists of a Qwen3-8B language backbone, audio and vision encoders, a speech-token decoder, and a flow-matching waveform generation module. These modules exhibit distinct computational characteristics, data dependencies, and synchronization requirements [7]. Figure 2 illustrates the architectural background of on-device full-duplex inference. The audio and vision encoders are components of the audio perception module (APM) and vision perception module (VPM), respectively. The APM encodes incoming audio and projects it into the language model’s embedding space, while the VPM embeds image patches, applies a vision transformer, and resamples visual features into a fixed token sequence. The language backbone consumes these embeddings and protocol markers, chooses LISTEN or SPEAK, and generates text and hidden states when speaking. A smaller autoregressive text-to-speech language model (TTS-LLM) generates speech tokens conditioned on these outputs. A flow encoder and diffusion transformer (DiT) convert speech conditioning into mel features, which are converted into waveform samples by a neural vocoder through convolution and inverse short-time Fourier transform (iSTFT). Language and acoustic generation therefore differ in token rates and batching opportunities. To support continuous perception and generation, MiniCPM-o 4.5 organizes incoming observations into successive input units . Each input unit corresponds to a temporal interval [i∆, (i + 1)∆) , where 
+
+∆ = 1 s in our system. The APM processes the audio segment within this interval, while the VPM processes the corresponding video frame when available. A model execution unit comprises the computation associated with an input unit and its LISTEN or SPEAK decision. Unless otherwise specified, tokens refer to text, control, or speech symbols rather than visual embedding rows. Speech tokens generated by the TTS-LLM are grouped into DiT windows for acoustic generation, while the neural vocoder produces output waveform segments, referred to as speech chunks . Input units, DiT windows, and speech chunks operate at different temporal granularities. 
+
+2.2 Mobile Heterogeneous Architecture 
+
+Modern smartphones integrate heterogeneous processors with complementary computational capa-bilities. The Snapdragon 8 Elite platform combines eight ARM CPU cores with a Hexagon NPU containing scalar, vector, and matrix processing resources [8]. The CPU is well suited to low-batch autoregressive decoding and NEON-based convolution. Within the NPU, Hexagon Matrix Extensions (HMX) accelerate dense matrix operations, while Hexagon Vector Extensions (HVX) handle layout transformation, dequantization, elementwise operations, and parts of attention. Direct memory access (DMA) enables data transfer between shared memory and accelerator-local storage. The memory architecture comprises shared DRAM, caches, and accelerator-local storage. Within the Hexagon NPU, vector tightly coupled memory (VTCM) provides explicitly managed workspace for intermediate data and computation tiles. Unlike the DSP’s L2 cache, VTCM residency is controlled through allocation, whereas cache clean and invalidate operations establish memory visibility across processors. These memory resources require distinct management strategies to reduce data movement and execution latency. The CPU and NPU share external DRAM, allowing concurrent execution to introduce memory bandwidth contention despite their separate computational resources. NPU execution is organized through Hexagon Tensor Processor (HTP) sessions, each representing a logical execution context between the host and DSP. Multiple sessions can alleviate host-side submission serialization and enable priority-based scheduling, but still share physical HMX and HVX resources as well as accelerator-local memory. The evaluated hardware and software stack supports 3(a) MiniCPM-o 4.5  
+
+> Audio Frame
+> APM
+> Encoder + proj.
+> VPM
+> ViT + resampler
+
+Qwen3-8B   
+
+> LISTEN SPEAK
+> Next input
+> unit
+> Text + hidden states
+> TTS-LLM
+> Speech tokens
+> DiT windows
+> Flow encoder
+> + DiT
+> Mel Vocoder
+> Conv. + iSTFT
+> Speech chunks
+
+(b) Snapdragon 8 Elite 
+
+ARM CPU          
+
+> Host submission
+> NEON convolution
+> ×
+> Σ
+> Prime Performance
+> 67012345
+> L2 L2
+> Logical HTP sessions
+> HTP0 HTP1 HTP2 HTP3
+
+Hexagon NPU (v79)  
+
+> Scalar
+> Control
+> HVX
+> Vector ops
+> HMX
+> Matrix ops
+> ×
+> DSP L2 cache
+> Clean / invalidate
+> VTCM
+> Allocated tiles
+> CPU traffic DMA NPU traffic
+
+Shared DRAM 
+
+> Potential bandwidth contention
+
+(c) Input Readiness    
+
+> Frame ready Audio ready
+> Δ = 1 s
+> VPM VPM APM Audio
+> iΔ (i + 1)Δ
+
+(d) Timing of a SPEAK Turn       
+
+> First frame
+> push
+> p
+> First result
+> dequeue
+> d
+> First waveform
+> callback
+> f
+> Last waveform
+> callback
+> ℓ
+> First-waveform latency =f − p
+> E2E RTF =(ℓ − p) / D
+> TTS RTF =(ℓ − d) / D
+> D = total duration of generated speech
+
+Figure 2: Architectural background of on-device full-duplex inference. four concurrent HTP sessions and imposes a memory mapping constraint of approximately 3.5 GB. These constraints are specific to the evaluated platform rather than universal architectural limits. 
+
+2.3 Real-Time Requirements and Metrics 
+
+Unlike turn-based inference, full-duplex inference must process successive input units under recurring deadlines. With an input interval of ∆ = 1 s, the system must sustain continuous perception, language generation, and speech synthesis without accumulating excessive outstanding work. Visual encoding can begin when the video frame becomes available at the interval start, whereas audio encoding must wait until the corresponding audio segment is fully collected. This temporal offset provides opportunities for overlapping computation across successive input units. We characterize response latency and speech generation efficiency using first-waveform latency and the real-time factor (RTF). Consecutive SPEAK units constitute a SPEAK turn. For a matched SPEAK turn, first-waveform latency measures the elapsed time from the first frame push, recorded immediately before audio submission, to the first completed waveform callback. End-to-end RTF (E2E RTF) is the elapsed time from the first frame push to the last completed waveform callback divided by the total duration of generated speech. TTS RTF uses the first result dequeue as its starting point, excluding the preceding language-model waiting time. An RTF below one indicates that the measured generation interval is shorter than the generated speech duration. Sustaining real-time execution requires more than achieving a favorable average RTF. When pro-cessing demands exceed the time budget, unfinished computation carries over to subsequent input units. Transient workload increases or hardware throttling can therefore cause processing delays to accumulate and compromise responsiveness. Average RTF does not capture first-waveform latency or playback continuity, which must be assessed separately when evaluating interactive responsiveness. 
+
+# 3 System Characterization and Challenges 
+
+Achieving real-time full-duplex inference on smartphones requires coordinating perception, language generation, and speech synthesis under recurring deadlines and limited hardware resources. To 4(a) Contention Paths (b) VPM Helper Placement (c) Visual Workload   
+
+> ARM CPU
+> Core ID
+> Decode
+> 0 1 2 3 4 5 6 7
+> VPM helpers
+> NPU
+> VPM or
+> Shared DRAM
+> Bandwidth not measured
+> Decode (ms/token) 1,032 rows
+> 080 160
+> 86.8
+> Decode
+> alone
+> 165.6
+> Cores 4–5
+> 145.3
+> Cores 0–1 Full VPM
+> Decode (ms/token) Helpers 0–1
+> 80 120 160
+> Decode alone (86.8)
+> 104
+> 103.5
+> 264
+> 113.5
+> 510
+> 128.7
+> 1,032
+> 145.3
+> Processed visual rows
+
+Figure 3: CPU–NPU interference during concurrent execution. identify performance bottlenecks, we characterize the execution behavior of MiniCPM-o 4.5 on Snapdragon 8 Elite. Our characterization reveals three challenges: resource contention in heteroge-neous execution, redundant computation on latency-critical paths, and inefficient execution on mobile hardware. 
+
+3.1 Resource Contention in Heterogeneous Execution 
+
+Full-duplex inference requires multiple modules to execute concurrently to meet recurring deadlines. However, independently optimizing module-level parallelism can lead to excessive CPU demand when these modules execute together. In our initial pipeline, each module independently launches and synchronizes its workers without considering concurrent workloads. On an eight-core CPU, a representative execution trace exhibits CPU oversubscription for 72.9% of the execution time, with 1,005 of 1,183 created threads lasting less than 200 ms. Such excessive parallelism increases scheduling pressure, while frequent thread creation and synchronization can introduce additional overhead. Consequently, module-level performance optimization can compromise system-level responsiveness, motivating coordinated resource management across the inference pipeline. Distributing computation across heterogeneous processors provides a natural approach to alleviating CPU resource contention. Batched LLM prefill benefits from the NPU’s matrix computing capabil-ities, whereas low-batch autoregressive decoding is better suited to CPU execution in our system. However, separating these workloads does not guarantee performance isolation. As shown in Figure 3, concurrent VPM execution increases CPU decoding latency from 86.8 to 165.6 ms/token. Separating the CPU cores used by VPM helpers and language decoding reduces this latency to 145.3 ms/token, but substantial interference remains. This residual interference suggests that host-core contention alone cannot explain the observed slowdown, as heterogeneous processors also compete for shared memory resources. Consequently, heterogeneous task placement must account for cross-processor interference rather than merely matching individual workloads to computational resources. Cross-processor interference further depends on the computational demand of concurrent workloads. As shown in Figure 3, reducing the number of processed visual embedding rows from 510 to 104 decreases concurrent CPU decoding latency from 128.7 to 103.5 ms/token. We observe a similar relationship in a separate full-pipeline run, where decoding latency increases from 135.6 to 204.8 ms/token when VPM overlap changes from below 40% to at least 40%, despite comparable CPU and DDR frequencies. These observations suggest that interference depends on both the intensity and temporal overlap of concurrent computation, rather than processor placement alone. Therefore, mitigating cross-processor interference requires not only coordinating module execution but also adaptively regulating computational demand according to its impact on latency-critical workloads. Resource contention also arises among concurrent modules within the NPU. Although independent HTP sessions can alleviate host-side submission serialization, increasing the number of sessions does not provide additional physical computing or memory resources. Moreover, the limited number of available sessions prevents unrestricted module separation. Concurrent modules still compete for HMX, HVX, and accelerator-local memory, potentially delaying latency-critical computation behind less urgent workloads. These constraints reveal that effective heterogeneous execution requires coordinated management of CPU parallelism, NPU submission, and accelerator priorities rather than independent resource allocation for individual modules. 5(a) Repeated Visual Encoding (b) Serial CPU Forwards (c) NPU Operator Bottlenecks (d) Data Movement and Materialization                    
+
+> Frame i Frame i + 1 Full VPM pass
+> Unchanged patches re-encoded Changed patches
+> Baseline token order Mean forwards / unit
+> LISTEN </unit> SPEAK Text… EOS </unit>
+> K/V written, logits unused 0246
+> 25.86
+> VPM linear layer (ms)
+> 02,000 4,000
+> Unpadded Padded + HMX
+> 4,477 218
+> Attention time
+> ≈70%
+> Softmax
+> Q4_0 prefill DiT windows CPU vocoder
+> Unpack for HMX
+> Ref. K/V j
+> Ref. K/V j + 1
+> Rebuild K/V IM2COL
+
+Figure 4: Computational redundancy and execution inefficiencies in full-duplex inference. 
+
+3.2 Redundant Computation on Latency-Critical Paths 
+
+Continuous visual perception introduces substantial temporal redundancy, as successive frames often contain similar content. Nevertheless, our baseline VPM processes each frame independently, repeatedly computing representations for largely unchanged regions (Figure 4(a)). In full-duplex inference, the cost of redundant computation extends beyond visual encoding itself. As demonstrated in Section 3.1, unnecessary visual computation can interfere with concurrent language decoding even if the VPM meets its deadline. Consequently, visual processing should account for the information gained from new observations and the computational cost imposed on latency-critical workloads. Redundant serial computation also arises from the full-duplex protocol. Unlike unconstrained autoregressive text generation, full-duplex inference involves control and terminal tokens whose execution requirements are partially determined by the protocol. Some tokens require K/V state materialization without requiring logits for the current input unit, while certain control tokens can be evaluated speculatively during prefill. Nevertheless, our baseline execution processes these tokens through separate forward passes. LISTEN units require two CPU forwards, while SPEAK units require an average of 5.86 (Figure 4(b)). Such serial computation introduces dependency costs that resource scheduling alone cannot eliminate. Exploiting protocol-level predictability therefore can reduce serial execution while preserving causal order, token positions, and sampling semantics. 
+
+3.3 Inefficient Execution on Mobile Hardware 
+
+Mapping model operators to the NPU does not guarantee efficient utilization of its computational resources. Operator implementations must accommodate the execution constraints of specialized computing units, such as tensor dimensions and alignment. In an early VPM implementation, enabling HMX execution through tensor padding reduces the latency of a linear layer from 4,477 to 218 ms. However, accelerating matrix operations alone is insufficient, as non-matrix operations can become dominant performance bottlenecks. In a separate attention profile, softmax accounts for approximately 70% of attention execution time (Figure 4(c)). These observations motivate joint optimization of matrix and vector operations rather than focusing solely on matrix computation. Execution efficiency also depends on how data are represented and moved during computation. In our baseline prefill path, Q4_0 weights require unpacking and conversion to HMX-compatible layouts. The DiT repeatedly reconstructs K/V layouts for an unchanged reference segment, while the CPU vocoder materializes expanded convolution inputs through IM2COL before matrix multiplication (Figure 4(d)). Even with optimized arithmetic kernels, such data transformation and intermediate materialization can incur substantial execution and memory overhead. Consequently, efficient execution on mobile hardware requires optimizing computational kernels while minimizing data movement, reusing invariant intermediate states, and avoiding unnecessary materialization. 6(a) Vision after Audio Capture (b) Vision during Audio Capture   
+
+> Frame i + 1 Audio i + 1 Δ = 1 s
+> CPU VPM APM LLM
+> Decode i Vision
+> Audio
+> Prefill
+> Prefill waits for vision Frame i + 1 Audio i + 1 Δ = 1 s
+> CPU VPM APM LLM
+> Decode i Vision
+> Audio
+> Prefill
+> Vision overlaps the preceding decode
+
+Figure 5: Cross-unit overlap between visual encoding and language decoding. 
+
+# 4 System Overview 
+
+To address the challenges identified in Section 3, we design a fully on-device inference system that coordinates perception, language generation, and speech synthesis across heterogeneous mobile processors. Our design manages resource contention, computational demand, and hardware execu-tion efficiency rather than optimizing individual modules independently. Our system coordinates concurrent workloads to mitigate resource interference, exploits temporal redundancy and protocol predictability to reduce computation on latency-critical paths, and optimizes kernels and memory management to lower the execution cost of necessary computation. These mechanisms aim to sustain continuous perception and generation under recurring deadlines and limited hardware resources. 
+
+4.1 Resource-Aware Workload Mapping 
+
+Workloads in full-duplex omni-modal inference exhibit distinct computational characteristics that influence their suitability for heterogeneous processors. We map workloads according to their computational parallelism and memory access patterns, as illustrated in Figure 1. The APM, VPM, and batched LLM prefill execute on the NPU to exploit the dense matrix capabilities of HMX. Batched prefill enables weight reuse across input rows, increasing arithmetic intensity. In contrast, low-batch autoregressive decoding involves sequential token dependencies and limited weight reuse, reducing the effectiveness of dense matrix acceleration. Given these characteristics, our system maps LLM decode and TTS-LLM to the CPU. Within the speech synthesis pipeline, the flow encoder and DiT benefit from dense matrix acceleration on the NPU, while the neural vocoder leverages NEON-based convolution on the CPU. This workload mapping facilitates concurrent execution across heterogeneous processors, while shared resources still require coordinated management. Workload mapping is further constrained by the number and memory mapping capacity of HTP sessions. As described in Section 2, the evaluated platform supports up to four concurrent HTP sessions. The 36 layers of the language backbone require approximately 3.9 GB of mapped memory, exceeding the observed per-session limit of approximately 3.5 GB. We therefore partition the language backbone for NPU prefill across HTP0 and HTP1. Since APM precedes LLM prefill within each input unit, APM shares HTP1 without requiring an additional session. We map VPM to HTP2 and the flow encoder and DiT to HTP3, enabling separate submissions for visual perception and acoustic generation. Separate HTP sessions can alleviate host-side submission serialization but do not provide resource isolation, as these logical contexts share HMX, HVX, and accelerator-local memory. 
+
+4.2 Dependency-Aware Pipeline Execution 
+
+Input readiness and execution dependencies determine how workloads can execute concurrently across successive input units. Within each input interval, the video frame is available at the beginning, whereas the corresponding audio segment becomes complete at the end. Since LLM prefill depends on perception embeddings, waiting for both modalities to become available before initiating encoding can introduce unnecessary delays on the critical path. As illustrated in Figure 5, our system exploits this difference in input readiness by overlapping visual encoding with audio acquisition. However, visual encoding may also overlap language decoding for the preceding input unit, introducing cross-processor interference. We therefore defer visual encoding until the preceding decode completes when the remaining interval permits visual encoding to finish, or adapt the visual workload to limit 7Table 1: CPU scheduling statistics across worker configurations.                          
+
+> Metric Initial Intermediate Final Oversubscription (%) 72.9 1.2 1.1 Mean runnable threads 10.00 3.81 1.77 Mean ready threads 2.72 0.35 0.06 Ready-wait share (%) 30.6 10.3 4.8 Mean occupied cores 6.17 3.11 1.23 Threads created 1,183 104 77 Threads with lifetime <200 ms 1,005 38 41
+> Each configuration uses a separate trace. Oversubscription denotes the fraction of trace time with more than eight runnable threads.
+
+interference during concurrent execution. This execution strategy balances reduced waiting before LLM prefill against interference with latency-critical workloads under recurring deadlines. Beyond the readiness of external inputs, the availability of intermediate results enables asynchronous execution subject to data dependencies and protocol constraints. LLM prefill consumes perception embeddings in protocol order, with the prediction from the final input row determining the LISTEN or SPEAK decision. A LISTEN decision advances LLM execution to the next input unit, whereas a SPEAK decision initiates autoregressive language generation. Rather than waiting for language generation to complete, our system asynchronously passes generated text and hidden states to TTS-LLM as they become available. The resulting speech tokens accumulate into DiT windows for acoustic generation, and the neural vocoder converts DiT outputs into speech chunks. This execution organization enables speech synthesis to overlap both language generation and perception of subsequent input units while respecting protocol constraints and inter-stage data dependencies. 
+
+4.3 Correctness-Preserving State Management 
+
+Heterogeneous workload mapping and asynchronous pipeline execution impose correctness require-ments on model state and shared data. First, CPU-based LLM decode must observe the K/V cache updates produced by the preceding NPU-based LLM prefill. Second, our system preserves the logical positions of deferred tokens despite changes in execution timing to maintain protocol semantics. Third, speech buffers must remain valid until the last dependent consumer completes its access. Our system uses completion events to enforce producer-consumer ordering and prevent premature buffer reuse, and cache maintenance to ensure data visibility across processors accessing shared DRAM. Together, these state management mechanisms preserve model semantics and satisfy data dependencies despite changes in workload placement and execution timing. 
+
+# 5 Coordinated CPU and NPU Scheduling 
+
+Concurrent execution across heterogeneous processors introduces resource contention that cannot be eliminated through workload mapping alone. As identified in Section 3, workloads compete for CPU resources, while contention for shared hardware resources causes cross-processor interference even with disjoint CPU cores. To mitigate CPU contention, our system combines persistent worker pools, selective core reuse, and workload-specific waiting policies. For NPU workloads, we maintain separate submission state for each HTP session and coordinate shared resource access through priority-based scheduling and VTCM yielding at operator boundaries. At the pipeline level, we coordinate the launch order of visual encoding, LLM prefill, and acoustic generation to protect latency-critical workloads. To account for residual cross-processor interference, we use measured slowdown of concurrent LLM decode to guide visual workload adaptation in Section 6.1. 
+
+5.1 Persistent Worker Pools and Selective Core Reuse 
+
+When runnable workers outnumber available CPU cores, spinning at synchronization barriers can consume CPU time needed by other participants, delaying collective progress. Recreating worker pools per graph invocation introduces thread management overhead. We maintain persistent worker 8(a) ARM CPU Affinity (b) Worker Synchronization (c) NPU Priority and VTCM              
+
+> Worker 01234567
+> Decode TTS-LLM Vocoder VPM APM
+> Allowed cores per pool
+> Within a decode forward
+> Spin until barrier Run
+> Between decode forwards
+> Spin ≈ 1 ms Block
+> Shared pool at a barrier
+> Spin ≤ 50 μs Futex wait
+> Release request pending
+> Operator Suspend HMX Release VTCM Urgent op.
+> Reacquire VTCM Resume
+
+Figure 6: Coordinated CPU and NPU scheduling. pools across graph invocations to amortize thread creation overhead, constrain each pool to designated CPU cores to limit scheduling interference, and block idle workers to reduce runnable demand. As shown in Table 1, the fraction of trace time with more than eight runnable threads decreases from 72.9% to 1.1% between the initial and final configurations, while thread creation counts decrease from 1,183 to 77. The final trace contains 41 threads with lifetimes below 200 ms. These results indicate substantially reduced CPU scheduling pressure under the combined configuration. Static CPU core partitioning can limit scheduling interference, but intermittent pipeline execution may leave dedicated cores underutilized. An initial static partition dedicated cores 0–3 to the vocoder, 4–5 to perception helpers, 6 to language control, and 7 to TTS-LLM. We therefore combine selective core reuse with workload-specific CPU affinities and scheduling priorities to exploit idle CPU capacity. As illustrated in Figure 6, the vocoder can additionally use cores 4–5, while TTS-LLM shares cores 6–7 with LLM decode. We assign TTS-LLM a nice value of 10 to favor LLM decode when their execution overlaps. To reduce direct CPU contention with LLM decode, VPM helpers execute on cores 0–1, while APM helpers remain on cores 4–5. Selective core reuse thus trades core exclusivity for greater scheduling flexibility, potentially increasing contention on shared cores. Under selective core reuse, the vocoder and VPM helpers share cores 0–1 and may compete for CPU time during concurrent execution. In the core-reuse experiment, vocoder latency decreases from 308 to 236 ms per window and concurrent LLM decoding latency decreases from 165.6 to 145.3 ms per token, whereas the token-to-waveform (T2W) RTF increases from 0.63 to 0.69 (Table 2). These results show that lower module-level latencies do not necessarily improve speech synthesis performance, motivating scheduling decisions based on pipeline-level performance. 
+
+5.2 Workload-Specific Waiting Policies 
+
+Waiting policies trade synchronization latency against CPU contention: spinning avoids blocking and wake-up overhead but may consume CPU time needed by other workloads. We therefore adopt workload-specific waiting policies based on expected waiting duration, synchronization frequency, and CPU core sharing. Within each LLM decode forward pass, workers synchronize frequently and generally experience limited contention on their assigned cores, making spinning suitable for short barriers. Between forward passes, the next invocation may be ready immediately or delayed until a subsequent input unit. Workers therefore spin for up to approximately 1 ms before blocking. For other pools with more frequent core sharing, we limit barrier spinning to 50 μs before futex-based blocking and block workers between jobs. These policies aim to maintain synchronization responsiveness while limiting CPU consumption during longer or contended waits. Excessive spinning can delay producers competing for CPU time, affecting downstream execution. Table 2 summarizes performance measurements under different CPU placement and scheduling configurations, with group-specific baselines. Moving TTS-LLM from the NPU to the CPU increases throughput from 9.7 to 18.69 speech tokens/s, while a subsequent synchronization change on the CPU increases throughput to 63.71 speech tokens/s. In a separate LLM decode experiment, adjusting the waiting policy reduces mean SPEAK-unit latency by 114 ms but p95 latency by only 22 ms, indicating greater absolute reductions in mean latency than in tail latency. For other worker pools, the configuration combines worker persistence and hybrid waiting, preventing attribution of the observed improvements to either mechanism alone. These results motivate workload-specific waiting policies that account for synchronization requirements and CPU resource sharing. 9Table 2: Performance under CPU placement and scheduling changes.                                        
+
+> Measurement Unit Before After
+> Core reuse
+> Vocoder latency ms/window 308 236 Concurrent decode latency ms/token 165.6 145.3 T2W RTF –0.63 0.69
+> TTS-LLM placement and synchronization
+> NPU-to-CPU placement tokens/s 9.7 18.69 CPU synchronization change tokens/s 18.69 63.71
+> LLM decode waiting policy
+> LLM time per SPEAK unit ms 839.8 716.2 SPEAK latency p50 ms 992 940 SPEAK latency p95 ms 1,136 1,114 SPEAK latency mean ms 945 831
+> Other pools: persistence and hybrid waiting
+> Earlier E2E RTF p50 –10.85 7.35 Vocoder latency ms/window 3,840 1,161 APM CPU portion ms/unit 752 56
+> The last group combines persistence and waiting changes; uncertain E2E timing prevents direct comparison with Table 9.
+
+5.3 Priority-Based NPU Scheduling 
+
+Effective priority-based NPU scheduling depends on both host-side workload submission and DSP-side resource arbitration. A shared host-side submission lock can delay high-priority workloads behind lower-priority submissions before they become eligible for arbitration. We therefore maintain independent submission state for each HTP session to mitigate host-side serialization. Since HTP sessions share physical NPU resources, we assign static priorities according to workload latency requirements and scheduling flexibility. APM and LLM prefill receive the highest priority (HTP0/1, 182) to protect the perception-to-language critical path, acoustic generation receives intermediate priority (HTP3, 192) to sustain speech synthesis, and visual encoding receives the lowest priority (HTP2, 202) given its greater scheduling flexibility. Smaller numerical values indicate higher priorities. These priorities guide inter-session resource arbitration without overriding execution dependencies; APM and the HTP1 portion of LLM prefill still execute in dependency order. Priority assignment alone cannot ensure timely access to VTCM held by another workload. We therefore enable cooperative VTCM yielding at operator boundaries to facilitate priority-based resource arbitration. A QuRT thread requests VTCM at priority p and lowers the resource priority to p + 10 after acquisition to permit release requests. Within a batch of up to 1,024 operators, the DSP checks for pending release requests before executing each operator. If a request is pending, the DSP suspends the HMX queue, releases VTCM, and reacquires it before resuming execution of the remaining operators [6]. Since operator-local scratch data need not persist across operators, operator boundaries provide safe points for VTCM yielding. However, this mechanism does not support intra-operator preemption, so urgent requests may still wait for the current operator to complete. Table 3 summarizes two priority scheduling experiments, with the static experiment conducted before LLM decode was mapped to the CPU. Under static priority scheduling, LLM decode VTCM waiting time decreases from 19.5 to 5.85 s, LLM prefill throughput increases from 97.7 to 122.8 tokens/s, and DiT latency decreases from 1,635 to 1,119 ms per window, at the cost of increased VPM latency from 1,443 to 1,886 ms per image. In a separate experiment, raising acoustic priority when speech requires replenishment eliminates two DiT waits for VPM (154 and 319 ms), while audio underflow duration decreases from 1,205 to 328 ms. These results illustrate the trade-offs of priority-based resource arbitration and motivate adapting workload priorities to changing pipeline requirements. 10 Table 3: Performance under static and dynamic HTP priorities.                            
+
+> Measurement Unit Before After
+> Static priorities with LLM decode on the NPU
+> LLM decode VTCM wait s19.5 5.85 LLM decode throughput tokens/s 3.07 4.44 LLM prefill throughput tokens/s 97.7 122.8 DiT latency ms/window 1,635 1,119 VPM latency ms/image 1,443 1,886
+> Dynamic acoustic priority
+> DiT waits for VPM count 20Audio underflow duration ms 1,205 328 T2W RTF –0.713 0.675
+> The static and dynamic experiments use separate baselines.
+
+5.4 Pipeline-Level Execution Coordination 
+
+Processor-level scheduling alone cannot fully address resource contention among concurrent pipeline stages. We therefore coordinate workload submissions on the host to protect latency-critical pipeline stages. We defer new VPM launches until active DiT work completes and reserve time for predicted delays from resource contention. At speech onset, we temporarily hold LLM prefill to protect the first acoustic window. The dynamic-priority experiment in Table 3 does not isolate the effects of these host-side policies. After reserving time for acoustic generation, the scheduler must still account for residual cross-processor interference when determining how much visual work can overlap CPU-based LLM decode within recurring deadlines. In Section 6.1, we use measured slowdown of LLM decode during visual encoding to guide adaptive visual workload control. 
+
+# 6 Critical-Path Computation Reduction 
+
+Although coordinated CPU and NPU scheduling mitigates resource contention, latency-critical work-loads remain constrained by residual interference and computational demand. We therefore exploit temporal redundancy in visual inputs and predictability in the model execution protocol to reduce computation on latency-critical paths. Adaptive sparse vision encoding selectively refreshes patches while reusing previous features, with the workload budget guided by available time and measured slowdown of concurrent LLM decode. This balances visual feature fidelity against computational demand and interference. Protocol-aware token execution reduces serial CPU forwards by incor-porating predictable token computation into batched NPU prefill while preserving logical token positions, execution dependencies, and sampling semantics. These mechanisms complement resource scheduling by controlling critical-path computational demand under recurring deadlines. 
+
+6.1 Adaptive Sparse Vision Encoding Change-Aware Patch Selection. The spatial locality of temporal changes in visual inputs, as illustrated in Figure 4(a), enables incremental vision encoding through selective patch refreshing and feature reuse [9]. For each patch j, we maintain reference pixels Rj from its most recent refresh, which may have occurred several input units earlier. Given frame Ii and a patch budget n, we compute a change score for each patch using the mean absolute pixel difference across its spatial and channel indices Pj and select the n highest-scoring patches: 
+
+di,j = 1
+
+|P j |∑︂ p∈P j
+
+|Ii(p) − Rj (p)|,Si(n) = TopK j (di,j , n ).
+
+(1) 
+
+Si(n) denotes the set of selected patch indices. An optional accumulated-drift term is disabled by setting its weight to zero ( λ = 0 ). For sparse encoding, we verify the cached patch-grid dimensions and pack the 14 × 14 patches into a 14 × (14 n) strip while retaining their original spatial indices. 11 (a) Patch Selection (b) Sparse ViT Update (c) Resampling        
+
+> Cached patches Current frame
+> Mean absolute RGB change
+> Top n patches
+> 19 20 21 22
+> Keep original patch indices
+> At each of 27 ViT layers
+> n queries n K/V rows
+> Scatter
+> Attention
+> n outputs 1,032 rows
+> in K/V cache
+> Reused Updated
+> Update selected K/V rows
+> Resampler attention
+> 64 queries
+> 64 visual embeddings
+
+Figure 7: Sparse vision encoding with selective feature updates and fixed-length visual embeddings. 
+
+Incremental Feature Updates. A full vision encoding pass initializes a cache of 1,032 FP16 K/V pairs in each of the 27 ViT layers. Let Cℓi [j] denote the cached K/V pair at spatial position j in layer 
+
+ℓ after processing frame Ii. During sparse encoding, before attention at each layer, we replace the selected K/V pairs with newly computed pairs ˆ︁ Cℓi [j] while retaining the remaining pairs: 
+
+Cℓi [j] = {︄ˆ︁ Cℓi [j], j ∈ Si(n),Cℓi−1[j], j / ∈ Si(n). (2) As illustrated in Figure 7, only the selected patch rows advance through the ViT, but their queries attend to the full K/V context containing both newly computed and retained pairs. We also update the resampler K/V rows and reference pixels corresponding to the selected patches. In both full and sparse encoding, the resampler produces 64 visual embeddings, preserving the visual input length of the LLM. Direct reuse of the previous visual output skips encoding and cache updates entirely. A new stream or incompatible input geometry requires cache reinitialization through full vision encoding. Since attention makes patch representations context-dependent, retained K/V pairs may differ from those computed by full encoding even when the corresponding pixels remain unchanged. Retaining the full K/V context therefore does not guarantee exact equivalence to full vision encoding. 
+
+Interference-Aware Latency Estimation. The visual workload budget affects both encoding latency and interference with concurrent LLM decode. We select among full encoding, sparse updates of 640, 384, 192, or 128 patches, and output reuse. In a representative measurement, a 128-patch update took approximately 67 ms, compared with 320–355 ms for full encoding. We characterize cross-processor interference using the measurements in Figure 3, with disjoint CPU cores assigned to visual encoding helpers and LLM decode in concurrent runs. Let t(n) denote the per-token decoding latency when processing n visual rows concurrently. We estimate t(n)
+
+through linear interpolation between measurements at 0, 104, 264, 510, and 1,032 rows, where 
+
+t(0) = 86 .8 ms/token represents standalone decoding latency. We define the normalized decode rate as s(n) = t(0) /t (n) to estimate decoding progress during visual encoding. Let b denote the longest of up to three recent SPEAK decode durations and a the elapsed time of the current decode. We heuristically estimate the remaining decode workload in terms of standalone execution time as r = max( b − a, 120 ms) . While decode remains active, we model its progress using phase-dependent execution rates. During the predicted DiT waiting time w, visual encoding is deferred and decode proceeds at its standalone rate. During visual encoding, whose estimated duration e includes a 10% margin, decode proceeds at the normalized rate s = s(n). After visual encoding completes, decode returns to its standalone rate. Let u = r − w. The predicted time from the current instant until decode completion is ˆ︁ 
+
+T =
+
+⎧⎨⎩
+
+r, u ≤ 0,w + u/s, 0 < u ≤ se, w + e + ( u − se ), u > se. 
+
+(3) Under this model, for 0 < s ≤ 1, the predicted decoding penalty ˆ︁ T − r is bounded by (1 − s)e.At 192 rows, interpolation yields a decoding latency of 109.0 ms/token. For a 100 ms visual update fully overlapped by decode, the model predicts an additional delay of approximately 20.4 ms. Actual delays may exceed these predictions due to frequency variations and unexpected contention. 12 Algorithm 1 Adaptive visual workload selection.                                                                                       
+
+> Require: Valid visual K/V cache, input interval [B, E ]
+> 1: Dv←E−40 ms
+> 2: Dd←min( B+ 900 ms , E + 45 ms)
+> 3: Set cmin to the smallest available sparse update, or reuse if none exists
+> 4: for each available encoding option cin decreasing row count do
+> 5: Lc←Dv−w−e(c)
+> 6: if current time τ > L cthen
+> 7: continue
+> 8: end if
+> 9: if c̸=cmin and residual patch change is below the threshold then
+> 10: continue
+> 11: end if
+> 12: Wait until the language path is idle or Lcis reached
+> 13: τ←current time
+> 14: if the language path is idle then
+> 15: return largest update fitting Dvafter the DiT reserve, or cmin
+> 16: end if
+> 17: if c=cmin then
+> 18: return c
+> 19: end if
+> 20: if decode is active and at least two consecutive SPEAK decodes have completed then
+> 21: Compute ˆ︁ Tfor cusing Equation 3
+> 22: if τ+ˆ︁ T≤Ddthen
+> 23: return c
+> 24: end if
+> 25: end if
+> 26: end for
+> 27: return cmin
+
+Adaptive Visual Workload Selection. Algorithm 1 determines the visual workload budget and launch timing based on available time, language execution state, and predicted interference. Given an input interval [B, E ] of duration ∆ = E − B, we set the visual completion target to Dv =
+
+E − 40 ms [6]. For each encoding option c, its latest start is Lc = Dv − w − e(c), accounting for the predicted DiT waiting time w and estimated encoding duration e(c). The scheduler examines encoding options in decreasing order of row count, skipping those whose latest start has passed or those above the minimum when residual patch change falls below a threshold, which defaults to zero. For each remaining option, the scheduler waits until the language path is idle or its latest start is reached. An idle language path permits the largest update that fits within the remaining time after accounting for the DiT reserve. During active decode, the scheduler predicts decode completion for nonminimum updates only after two consecutive SPEAK decodes have completed. For nonminimum updates overlapping active decode, predicted decode completion must fall within 900 ms of the interval start and no later than 45 ms after its end. These constraints define a combined target Dd = min( B + 900 ms , E + 45 ms) . At decision time τ , a candidate satisfies both constraints if τ +ˆ︁ T ≤ Dd, where ˆ︁ T is estimated using Equation 3. For ∆ = 1 s, the two limits correspond to 900 and 1,045 ms relative to the interval start. The second constraint becomes more restrictive when ∆ < 855 ms . The minimum sparse update serves as a fallback, bypassing both decode timing constraints and potentially starting after its latest start. If no sparse update is available, the scheduler reuses the previous output. After each successful encoding, we subtract VTCM waiting time from the observed duration, clip the result at zero, and update the encoding-time estimate through an exponential moving average with weights of 0.7 on the previous estimate and 0.3 on the new sample. This separates VTCM waiting from the estimated encoding cost used in subsequent scheduling decisions. The resulting policy balances visual feature fidelity against computational demand and predicted interference under recurring deadlines without providing strict deadline guarantees. 
+
+6.2 Protocol-Aware Token Batching 
+
+The predictable structure of the model execution protocol provides opportunities to reorganize serial token computation on latency-critical paths. As illustrated in Figure 4(b), certain terminal tokens 13 (a) Deferred Suffix after LISTEN (b) Tentative SPEAK in Prefill            
+
+> End of unit i Start of unit i + 1
+> CPU forwards
+> LISTEN </unit> New input
+> NPU prefill
+> Pending list LISTEN </unit> New input
+> One NPU prefill
+> Token order and positions are preserved
+> One causal prefill batch
+> Input … Last input Tentative SPEAK
+> Decision Text logits
+> LISTEN SPEAK
+> Discard candidate Commit and sample text
+
+Figure 8: Protocol-aware token batching via suffix deferral and tentative SPEAK execution. 
+
+Algorithm 2 Cross-unit suffix batching. 
+
+Require: State (p, m, E ) satisfying p = m + |E| 
+
+> 1:
+
+for each eligible terminal token z in protocol order do  
+
+> 2:
+
+Append z to E 
+
+> 3:
+
+p ← p + 1  
+
+> 4:
+
+end for  
+
+> 5:
+
+Verify m = p − | E| before the next prefill  
+
+> 6:
+
+Let k be the number of new input rows, excluding tentative tokens  
+
+> 7:
+
+Evaluate embed( E) followed by the new input rows starting at position m 
+
+> 8:
+
+On successful completion, commit the extended prefix and updated state:  
+
+> 9:
+
+p ← p + k; m ← p; clear E
+
+require K/V cache updates even though the current input unit needs neither their logits nor their hidden states. At the onset of a SPEAK response, the first CPU forward pass processes the SPEAK control token before the first text token can be sampled. We exploit these execution dependencies at opposite boundaries of LLM prefill by deferring eligible terminal tokens to the next prefill and incorporating a tentative SPEAK token into the current prefill, as illustrated in Figure 8. These mechanisms reduce serial CPU forward passes by integrating token computation into batched NPU prefill while preserving logical token positions, causal dependencies, and sampling semantics. 
+
+Cross-Unit Suffix Batching. The model execution protocol permits computation for certain termi-nal tokens to be deferred across input units and batched with subsequent inputs. Depending on the protocol path, eligible tokens may include <|listen|> , <|chunk_eos|> , <|chunk_tts_eos|> , a forced terminal token, or </unit> . We defer a token only when its identity is known and the current input unit requires neither its logits nor its hidden state. To decouple logical sequence advancement from K/V materialization, we maintain a logical sequence length p, a committed K/V prefix length 
+
+m, and an ordered pending list E of deferred tokens. The committed state satisfies the invariant 
+
+p = m + |E|. Deferring a token advances p and appends the token to E without advancing m. The next NPU prefill starts at position m = p − | E| and processes the pending suffix before the new input rows in a single causal batch. Since deferred tokens are already included in p, successful prefill advances the logical length only by the number of new input rows. The materialized prefix length then matches the updated logical length, and the pending list is cleared. When batching is disabled, the pending suffix is materialized separately before processing the new inputs. As described in Algorithm 2, deferred tokens retain their logical positions and causal order. Consumers must wait until the required K/V prefix has been materialized and published. If a session may resume, its pending tokens must be retained or materialized before the pending list is discarded. Reset, compaction, and interruption must consistently update the pending list and both sequence lengths to preserve the state invariant. Cross-unit suffix batching thus reduces serial CPU forward passes without eliminating required K/V updates or altering protocol semantics. 
+
+Speculative Control-Token Batching. At the onset of a SPEAK response, processing the SPEAK control token introduces a serial dependency before the first text token can be sampled. In the moti-vating experiment, the corresponding CPU forward pass took 170–240 ms. Although the LISTEN or SPEAK decision remains unknown until sampling, the identity of the candidate SPEAK control token is determined by the protocol. We exploit this predictability by appending a tentative <|speak|> 
+
+14 (a) CPU Forwards per Unit (b) LLM Time per Unit (ms)                  
+
+> Baseline Defer suffix Defer + speculate Baseline Defer suffix Defer + speculate
+> LISTEN
+> 0246
+> 200
+> SPEAK
+> 0246
+> 5.86 4.25 2.81
+> LISTEN
+> 0500 1000 1500
+> 788 376 342.6
+> SPEAK
+> 0500 1000 1500
+> 1370 1186 1022.9
+
+Figure 9: Ablation of protocol-aware token batching by protocol decision. row at the end of the original NPU prefill batch and requesting logits for both the final input row and the tentative row. The causal attention mask prevents the final input row from attending to the tentative row, preserving the original causal dependencies of the protocol decision. We sample the LISTEN or SPEAK decision once from the logits of the final input row. To maintain consistency between logical sequence advancement and K/V materialization, the tentative K/V entries remain uncommitted until the protocol decision is resolved. After prefill, the runtime advances n_past from the prefill starting position by the batch length (including any deferred suffix) minus one, excluding the tentative row from the committed K/V prefix. If the decision is SPEAK, we commit the candidate K/V entries, advance the logical and committed prefix lengths by one, and use the candidate logits to sample the first text token. If the decision is LISTEN, we remove the tentative K/V position using llama_memory_seq_rm before processing the actual protocol suffix. Rejection must leave no visible speculative state and consume no text-sampling random draw. This single-candidate mechanism requires no draft model [10]. Speculative control-token batching eliminates the separate CPU forward pass on the SPEAK path at the cost of discarded candidate computation on the LISTEN path. The mechanism preserves logical token positions, causal dependencies, and sampling semantics but does not guarantee identical floating-point logits across processors. 
+
+6.3 Protocol-Aware Batching Ablation 
+
+Figure 9 compares three configurations: the baseline, cross-unit suffix batching, and both batching mechanisms. Cross-unit suffix batching reduces the number of CPU forward passes per LISTEN unit from two to zero. For SPEAK units, the mean number of CPU forward passes decreases from 5.86 to 4.25 and to 2.81, corresponding to an observed reduction of 52.0% relative to the baseline. These counts include autoregressive text generation and depend on response length. Mean LLM time per SPEAK unit also decreases from 1,370 to 1,186 and 1,022.9 ms across the three configurations. However, the latter two configurations exhibit different per-forward latencies of approximately 177 and 237 ms, respectively. Reductions in serial CPU forward passes do not necessarily translate into proportional latency improvements, as execution costs depend on runtime conditions. Isolating the contribution of protocol-aware token batching to first-waveform latency requires matched inputs, sampling outcomes, processor frequencies, and concurrent workloads. 
+
+# 7 Hardware-Aware Operator Execution and Memory Management 
+
+Even after coordinating concurrent workloads and reducing computation on latency-critical paths, inefficient operator execution and excessive data movement can still limit pipeline performance. Repeated operand conversions, unnecessary tensor materialization, and reconstruction of reusable state incur additional computation and memory traffic. To address the bottlenecks illustrated in Figure 4(c–d), we organize operator execution and memory accesses according to the computational capabilities and memory hierarchy of heterogeneous mobile processors. On the NPU, we map matrix and vector operations to appropriate compute units, reorganize operand layouts, and pipeline data transfers and computation across these units. We reduce redundant data movement through resident state reuse and operator fusion, and optimize cache maintenance to limit unnecessary eviction while preserving CPU–DSP data visibility. On the CPU, we combine NEON vectorization with specialized convolution algorithms to avoid expanded input materialization and reduce the arithmetic cost of 15 (a) Q4_0 Weight Block (b) HVX Conversion (c) HMX Operand Order          
+
+> 32 codes and one FP16 scale
+> d
+> Low 4 bits High 4 bits
+> Code j Code j + 16
+> One byte at index j
+> Unpack and rescale
+> qqqqd (q − 8)
+> FP16
+> weight tile
+> Preserve block scales
+> Transpose weights
+> A
+> ×
+> WTY
+> Transpose activations and output
+> W
+> ×
+> ATYTY
+
+Figure 10: Operand layout reorganization for Q4_0 matrix execution. vocoder execution. These mechanisms complement resource scheduling and critical-path computation reduction by reducing execution overhead and unnecessary pressure on shared hardware resources. 
+
+7.1 Hardware-Aware Operator Adaptation 
+
+Efficient operator execution on the NPU requires adapting computational shapes, operand layouts, and execution patterns to the capabilities of its heterogeneous compute units. Although HMX accelerates dense matrix computation, operators with incompatible dimensions or operand layouts cannot directly exploit matrix acceleration. For the VPM linear layer identified in Section 3, we apply zero-padding to the input to satisfy HMX execution requirements while preserving the original output semantics by excluding padded lanes. This adaptation reduces layer latency from 4,477 to 218 ms despite introducing additional arithmetic. Padding is beneficial only when the latency savings from matrix acceleration outweigh the costs of additional computation and layout conversion. Selecting the HMX path also requires satisfying constraints on data type, alignment, and available workspace. Efficient matrix computation alone does not guarantee efficient module execution, as data preparation and layout transformations can incur substantial overhead. Several VPM operations, including tensor concatenation and transpose copies, originally process data one element at a time. We vectorize these operations with HVX to process multiple elements in parallel. In a separate experiment, HVX vectorization reduces median VPM latency from 13,240 to 9,594 ms per image (Table 4). Together, these adaptations demonstrate that reducing operator execution costs requires exploiting complementary matrix and vector capabilities rather than minimizing arithmetic operations alone. 
+
+7.2 Quantized Matrix Execution and Dataflow Optimization Operand Layout Reorganization. Q4_0 matrix execution in our HMX backend requires weight dequantization and operand layout conversion. Each GGML Q4_0 block contains 32 four-bit weight codes packed into 16 bytes and a separate FP16 scale [11]. HVX unpacks the codes, applies the block scale, and arranges the FP16 values into HMX-compatible tiles. Since quantization blocks and matrix tiles have different grouping and layout requirements, this conversion must preserve the correspondence between each weight code, its scale, and its matrix coordinate. Let A ∈ RM ×K denote the activation matrix, W ∈ RN ×K the weight matrix, and Y ∈ RM ×N the output matrix. The original kernel uses HVX scatter operations to rearrange the weight operand, incurring substantial layout conversion overhead. For prefill workloads where M ≪ N , the activation matrix is considerably smaller than the weight matrix. We exploit this asymmetry through the algebraic equivalence of alternative operand orientations: 
+
+Y = AW ⊤ = ( W A ⊤)⊤. (4) As shown in Figure 10, operand reorientation replaces weight transposition with activation and output transposition while preserving the matrix product in exact arithmetic. This benefits execution when the combined cost of activation and output transposition is lower than that of weight transposition. Weight dequantization and remaining HMX tile preparation remain necessary per invocation. 
+
+Transfer and Computation Pipelining. After operand layout reorganization, we further reduce execution latency by overlapping weight transfers with dequantization. With a single packed-weight buffer, DMA must wait for HVX to finish reading the current tile before writing the next tile. To relax this storage reuse dependency, we partition the existing packed-weight allocation into two alternating 16 (a) Packed and FP16 Buffer Lifetimes (b) Modeled Q4_0 Prefill (ms/unit)          
+
+> DMA write HVX read HMX use
+> Tile 0 Tile 0 Tile 0 Tile 1 Tile 1 Tile 1 Tile 2 Tile 2 Tile 2
+> Half A is free after the last read of tile 0
+> Packed A Packed B Converted FP16
+> Cumulative kernel changes
+> 0100 200 300
+> Baseline 331.2 Swap operands 223.5 + DMA overlap 201.6 + Pipelining 179.2
+
+Figure 11: Transfer and computation pipelining for Q4_0 matrix execution with distinct buffer lifetimes and cumulative prefill optimizations. Table 4: Latency of NPU operator optimizations across measurement scales. 
+
+Intervention Unit Before After 
+
+VPM operator adaptation 
+
+Padding and HMX dispatch ms/layer 4,477 218 HVX vectorization (p50) ms/image 13,240 9,594 
+
+Cumulative Q4_0 prefill optimizations 
+
+Operand reorientation ms/unit 331.2 223.5 DMA–dequantization overlap ms/unit 223.5 201.6 Software pipelining ms/unit 201.6 179.2 
+
+Independent prefill and FP16 experiments 
+
+Q4_0 round 2 ( npast = 983 ) ms/unit 162.8 138.8 Fully masked block skipping ms/unit 252.3 239.7 FP16 operand reorientation ms/window 39.5 32.4 FP16 four-stage fc1 pipeline μs/call 186.6 64.2   
+
+> Q4_0 round 1 cumulatively optimizes four weighted matrix shapes and 36 layers. Others use independent baselines. Block skipping reports median whole-prefill latency over six runs at npast = 983 . FP16 fc1 maps 512 to 2,048 channels.
+
+halves, allowing DMA to transfer the next weight tile into one half while HVX dequantizes the current tile from the other into separate FP16 storage, as illustrated in Figure 11. Packed-weight buffers and dequantized FP16 tiles have distinct lifetimes: a packed-weight buffer becomes reusable after its final HVX read, whereas an FP16 tile must remain valid until its final HMX consumer completes. By respecting these distinct lifetimes, we hide part of the approximately 48 ms of DMA waiting in the original execution path per modeled prefill unit without increasing packed-weight storage. Beyond overlapping DMA transfers with HVX dequantization, we exploit software pipelining to improve instruction-level execution efficiency. We use restrict to expose nonaliasing relationships between input and output memory regions, allowing the compiler to reorder instructions and overlap loads for subsequent tiles with dequantization of the current tile. Correct execution requires these nonaliasing relationships to hold throughout the relevant access interval. Let tD , tV , and tH denote the per-tile service time demands on DMA, HVX, and HMX, respectively. Even under ideal resource overlap, the steady-state pipeline initiation interval Ttile is bounded by 
+
+Ttile ≥ max( tD , t V , t H ). (5) Since vector processing stages share HVX resources, tV accounts for their aggregate service demand. Synchronization and resource contention may increase the actual initiation interval beyond this lower bound. Pipeline filling and draining introduce additional latency, particularly for short tile sequences. Table 4 summarizes the latency reductions achieved by hardware-aware operator optimizations across measurement scales. For Q4_0 prefill, the cumulative benchmark weights four matrix shapes across the 36 backbone layers. Operand reorientation, DMA–dequantization overlap, and software pipelining reduce modeled Q4_0 matrix execution time from 331.2 to 179.2 ms per unit, corresponding to a 45.9% reduction. Operand reorientation accounts for the largest reduction of 107.7 ms (70.9% of the total), followed by incremental reductions of 21.9 and 22.4 ms from transfer overlap and software pipelining, respectively. These improvements reflect the cumulative optimization sequence rather 17 (a) FP16 Tile Layout (b) Four-Stage Pipeline (c) DiT MLP fc1                               
+
+> HVX interleaving
+> 001421354256637788912 10 911 13 12 10 13 14 14 11 15 15
+> Rows Paired lanes
+> Prepare operands for HMX
+> DMA T0 T1 T2
+> HVX in T0 T1 T2
+> HMX T0 T1 T2
+> HVX out T0 T1 T2
+> T0, T1 and T2 denote successive tiles
+> Latency (μs/call)
+> 0100 200 186.6 Serial 64.2 Pipelined
+> 512 × 2,048 channels
+
+Figure 12: FP16 operand layout, four-stage pipelined execution, and MLP fc1 latency. than independent contributions measured against a common baseline. An early profile attributes 217 ms to weight conversion without reliably separating transposition and dequantization costs. The tested operand orientations exhibit numerical agreement, although differences in accumulation or-der may affect floating-point results for other matrix shapes. In a separate experiment at n_past=983 ,Q4_0 matrix execution time decreases from 162.8 to 138.8 ms per unit. This experiment uses a different baseline, so its reduction cannot be combined with that of the cumulative benchmark. 
+
+7.3 Pipelined FP16 Matrix Execution 
+
+The FP16 weight representation used in the DiT avoids weight dequantization required by the Q4_0 execution path but still requires operand layout conversion. The original execution path processes each tile sequentially through DMA transfer, HVX interleaving to prepare HMX-compatible operands, HMX multiplication, and HVX output conversion of the matrix product before advancing to the next tile. We extend the pipelining mechanism developed in Section 7.2 to FP16 matrix execution by overlapping dependency-ready stages of different tiles, as illustrated in Figure 12. This execution organization preserves intra-tile producer-consumer dependencies while enabling inter-tile concurrency subject to hardware resource availability and buffer lifetime constraints. Although the pipeline comprises four logical stages, operand interleaving and output conversion share HVX resources, and their service demands must both be accounted for in tV in Equation 5. Table 4 reports the latency reductions achieved through operand reorientation and four-stage pipelining in FP16 matrix execution. Operand reorientation reduces the aggregate execution time of the DiT matrix workload from 39.5 to 32.4 ms per window. In a separate experiment, four-stage pipelining reduces the execution time of an MLP fc1 layer with 512 input and 2,048 output channels from 186.6 to 64.2 μs per call, corresponding to a 2.91 × speedup. These independent measurements quantify improvements in aggregate matrix execution and individual layer execution, respectively, rather than a cumulative DiT speedup. The impact of layer-level acceleration on DiT window latency depends on invocation frequency, critical-path placement, and overlap with other operations. 
+
+7.4 Dataflow Optimization for Tiled Attention 
+
+FlashAttention organizes attention computation into tiles to reduce data movement [12]. In our Hexagon backend, HMX computes QK ⊤ and P V , where P denotes the exponential weights pro-duced by online softmax for the current block before final normalization, while HVX performs operand preparation, softmax computation, and vector updates. Unlike the preceding matrix execu-tion pipelines, tiled attention introduces additional dependencies through the online softmax state. In the original execution path, HMX remains idle while HVX computes softmax. By preparing subsequent K/V blocks in advance, we overlap the QK ⊤ computation of the next block with softmax computation for the current block when operand data and intermediate storage are available, as illustrated in Figure 13. The P V computation for each block must wait until its corresponding attention weights become available. This execution organization exposes inter-block concurrency while preserving the original update order of the running maximum, normalization sum, and output accumulator. To support overlapping execution, we double-buffer FP16 K and V tiles of shape 
+
+Bc × D, where Bc denotes the number of rows per tile and D denotes the attention head dimension. Each buffer can be overwritten only after its final consumer completes. Beyond overlapping computation and data transfers, we reduce repeated K/V accesses through query block sizing. Partitioning a query sequence into multiple blocks can require repeated traversal of the 18 (a) Block Dependencies (b) HMX and HVX Overlap (c) Causal Block Mask      
+
+> QK
+> QK T
+> Softmax
+> P
+> VP × V
+> Serial execution
+> HMX HVX QK b Softmax b
+> Idle PV b HMX HVX QK b Softmax b PV b−1 QK b+1 PV b
+> Overlapping adjacent blocks Key blocks
+> Queries
+> Keep Skip
+> Mask within diagonal tiles
+
+Figure 13: Tiled attention dataflow with computation overlap and masked block skipping. same K/V blocks. For the 1,032-row VPM workload, partitioning the queries into a 1,024-row block and an eight-row tail requires two complete K/V traversals in the original execution path. When the full query state and required workspace fit within VTCM, processing all queries in one block reduces the number of K/V block visits from 2BKV to BKV , where BKV denotes the number of K/V blocks. This reduction eliminates one K/V traversal rather than halving total attention memory traffic. For short unmasked sequences that fit within a single attention tile, single-tile execution can also avoid multi-block pipeline overhead. Query block sizing remains subject to workspace constraints; some upstream FP16 implementations cap block dimensions at 256 for this reason [13]. For softmax, HVX evaluates exponentials using the identity ex = 2 x log 2 e after consistent score scaling, masking, and maximum subtraction. Fully masked rows within a tile require separate handling to avoid undefined operations such as −∞ − (−∞ ) and to prevent spurious contributions to the running softmax state. We exploit causal mask structure to identify attention tiles in which all query-key pairs are masked. The corresponding K/V blocks can be skipped before data transfer and computation for the active query block, while partially visible tiles still require masking invalid entries. Vector exponentiation and mask scanning also appear in public Hexagon implementations [13, 14]. In our deployment, fully masked block skipping reduces median whole-prefill latency from 252.3 to 239.7 ms over six runs at n_past=983 , corresponding to a 5.0% reduction (Table 4). 
+
+7.5 Layout-Aware Reference State Reuse 
+
+The DiT attends to representations of both the reference voice and the current speech window. In our execution path, reference K/V states associated with a given diffusion step and transformer layer remain invariant across speech windows when their generating inputs remain unchanged, whereas current-window K/V states require per-window updates. The baseline execution path concatenates projected current K/V with the reference state, packs the combined tensors for each step and layer, and restores the reference state after removing the current rows. Consequently, although only part of the K/V state changes between windows, unchanged reference data repeatedly undergo materialization and layout reorganization, incurring unnecessary memory traffic and temporary storage. We exploit this asymmetry in state update requirements by organizing reference and current-window K/V into separate regions within a persistent layout. We allocate one slot for each diffusion step–layer pair, yielding 80 distinct K/V slots across five diffusion steps and 16 transformer layers. As illustrated in Figure 14, the K/V projection writes current-window rows directly into final positions while reference rows remain in place across windows. Each illustrated slot reserves 358 rows, comprising 302 reference rows, 50 current rows, and six unused rows. By aligning the memory layout with state update granularity, this mechanism replaces repeated tensor concatenation and reference-state restoration with localized in-place updates. Remaining copies use two-dimensional HVX transfers. Correct state reuse requires preserving the logical organization, validity, and lifetime of the K/V state. The persistent layout preserves the original positional order and excludes unused rows from attention computation. A reference voice change or reset invalidates the reusable reference state and requires its reconstruction. Before overwriting a memory region, all outstanding readers, including HMX and DMA, must complete. Subsequent attention computation can consume updated rows only after the corresponding writes complete and the data become visible. These constraints eliminate repeated state materialization without changing the logical K/V sequence consumed by attention. As reported in Table 5, the persistent K/V layout and in-place update mechanism reduce token-to-mel latency from 4.1 to 0.91 s per window, yielding an approximately 4.5× speedup. Compute buffers 19 (a) DiT State Slots (b) Resident K/V Layout (c) Compute Buffers (MiB)            
+
+> 16 transformer layers
+> 12345
+> 5 diffusion steps
+> 80 distinct K/V slots One slot across windows
+> Window j
+> Current Reference K/V
+> Window j + 1
+> New Reference K/V
+> Reuse
+> 650 302 rows
+> 352 valid rows and 6 unused
+> Transient Resident
+> 0200 400 600 800
+> Buffer A 823 34 Buffer B 614 38
+
+Figure 14: DiT reference state reuse through persistent K/V layout and in-place updates. Table 5: DiT latency and buffer allocation under memory and operator optimizations. 
+
+Measurement Unit Before After 
+
+Persistent K/V layout 
+
+Token-to-mel latency s/window 4.1 0.91 Compute buffer A MiB 823 34 Compute buffer B MiB 614 38 
+
+Independent vectorization and fusion experiments 
+
+HVX Softplus path ms/frame 482.1 410.6 Fusion and small-M path ms/frame 147.9 94.4 
+
+> A/B: individual allocations. Frame and input interval durations may differ. Softplus/fusion: separate baselines.
+
+A and B decrease from 823 to 34 MiB and from 614 to 38 MiB, respectively. The latency and allocation reductions reflect the benefits of reducing temporary state materialization and repeated data movement. The reported buffer sizes characterize individual allocations rather than peak process memory, which also includes model weights, persistent state, and other live allocations. 
+
+7.6 Operator Specialization and Cache-Aware Execution 
+
+Even with accelerated matrix and attention kernels, fine-grained operators can incur substantial cumulative execution overhead. For Softplus, we replace scalar expf and logf evaluations with an HVX-based approximation to exploit vector processing capabilities. The approximation passes five operator tests with a reported relative error of 2.5 × 10 −7. Table 5 reports a latency reduction from 482.1 to 410.6 ms per frame for the enclosing workload rather than the Softplus operator alone. Fine-grained operators also incur memory traffic through intermediate tensor materialization across operator boundaries. A separate DiT profile records approximately 6,020 operator executions per window, including 2,031 additions with an aggregate execution time of 29.1 ms. We fuse normal-ization with modulation and combine eligible operator sequences involving matrix multiplication, bias addition, GELU, gating, residual connections, and convolution. These fusion mechanisms reduce intermediate tensor materialization and its associated memory traffic. Correct fusion requires preserving broadcasting semantics, computational dependencies, and required intermediate precision. For small matrix products, the overhead of preparing HMX-compatible operands can outweigh the benefits of matrix acceleration. We therefore specialize matrix execution paths according to computational shapes and hardware preparation costs, using HVX for small matrix products where HMX preparation dominates. Initial dispatch tuning targets HVX execution for M < 32 , whereas later dispatch paths permit HMX execution for eligible two-dimensional FP16 matrix products with M ≥ 16 . These thresholds reflect different dispatch configurations rather than a universal performance crossover. The combined fusion and small-matrix dispatch experiment reduces latency from 147.9 to 94.4 ms per frame (Table 5), without isolating the contribution of either mechanism. Beyond reducing intermediate memory traffic, we optimize L2 cache maintenance to balance mainte-nance costs against unnecessary cache eviction. The DSP selects between range-based cache-line maintenance and whole-cache clean and invalidate operations according to the size of the affected 20 Table 6: Standalone DiT latency under different L2 maintenance thresholds. 
+
+Threshold (KiB) DiT latency (ms/window) 128 410.6 512 385.4 1,024 367.3                             
+
+> Separate tests: prefill matmul time: 179.2 to 174.7 ms/unit; isolated ADD latency: +5–10% for 819 KB–1 MB outputs. (a) Direct NEON Convolution (b) Stride-2 Polyphase Filtering (c) Winograd F(4,3)
+> Overlapping input samples
+> x0 x1 x2 x3 x4 x5
+> w0 w1 w2 w0 w1 w2 w0 w1 w2 w0 w1 w2
+> Reuse samples in registers
+> Input without inserted zeros
+> x0 x1 x2 x3
+> Even taps Odd taps
+> y0 y1 y2 y3
+> Interleave the two phases
+> Four outputs per channel pair
+> 6 samples 3 taps
+> ××××××
+> 6 products instead of 12
+
+Figure 15: CPU vocoder: direct convolution, polyphase decomposition, and Winograd filtering. memory region. With a threshold of 128 KiB, many DiT outputs ranging from 200 to 800 KB trigger whole-cache maintenance, evicting unrelated cache lines that may be reused by subsequent operators. Raising the threshold to 1 MiB allows more outputs to use range-based maintenance, limiting unnec-essary eviction and potential data reloads. However, maintaining larger address ranges can increase direct maintenance costs. Both maintenance paths must preserve CPU–DSP data visibility. Threshold tuning controls L2 cache maintenance independently of VTCM allocation. As shown in Table 6, increasing the L2 maintenance threshold from 128 KiB to 1 MiB reduces standalone DiT latency from 410.6 to 367.3 ms per window, corresponding to a 10.5% reduction. In contrast, isolated ADD latency increases under range-based maintenance for the tested output sizes. These results illustrate that minimizing individual cache maintenance costs does not necessarily minimize workload-level latency. Cache maintenance policies should therefore account for both direct maintenance costs and potential data reuse across successive operators. 
+
+7.7 Structure-Aware Convolution for CPU Vocoding 
+
+The baseline CPU vocoder maps conventional convolutions to general-purpose matrix multiplication by materializing overlapping input windows through IM2COL and uses REPEAT for bias and layout operations. As reported in Table 7, matrix multiplication accounts for 67.4% of the baseline window latency, while input expansion and tensor replication introduce additional memory traffic and temporary storage. Such memory traffic can also increase bandwidth contention with concurrent CPU-based LLM decoding. We exploit the computational structure of convolution to reduce data movement and arithmetic costs through direct vectorized execution, stride-aware decomposition, and algebraic transformation. For unit stride and dilation, one-dimensional convolution under the cross-correlation convention at output channel o and position t is expressed as 
+
+yo,t = bo +∑︂ 
+
+> cR−1
+
+∑︂ 
+
+> r=0
+
+wo,c,r xc,t +r , (6) where x, w, and b denote the input signal, filter weights, and bias, respectively, c indexes input channels, and R denotes the number of filter taps. Input indexing follows the padding convention of the reference implementation. The overlapping receptive fields of neighboring outputs enable input reuse without explicit window materialization. Our direct NEON kernel retains input fragments in registers across filter taps, vectorizes independent output values, and adds the bias before storing the results. This execution organization avoids IM2COL-based input expansion in the pre- and post-convolutions, the source branch, and the initial residual-block implementation. Transposed convolution provides optimization opportunities because its stride determines which filter taps contribute to each output position. Although transposed convolution can be expressed as 21 Table 7: CPU vocoder profile and latency under convolution optimizations.                   
+
+> Partial baseline profile
+> Operator Time (ms) Share (%) IM2COL 80.6 8.3 MUL_MAT 652.6 67.4 REPEAT 85.9 8.9 CONV_TRANSPOSE_1D 40.6 4.2
+> Independent optimization comparisons
+> Intervention Before (ms) After (ms) Direct NEON and polyphase (window) 967.8 278.0 Polyphase transposed convolution 39.0 6.8 Winograd residual blocks (window) 269.8 195.4
+> Direct NEON/polyphase: 1-s windows, cores 0–3, 2.4 GHz. Transposed convolution baseline: 39.0 ms. Winograd: baseline.
+
+convolution over a zero-inserted input sequence, arithmetic involving inserted zeros is unnecessary. We apply polyphase decomposition by grouping output positions by their residues modulo stride s,as illustrated in Figure 15. The s phases operate directly on the input samples, evaluating only the filter taps that contribute to their output positions. Correct decomposition requires preserving the phase offsets, padding, dilation, and cropping semantics of the reference implementation. For eligible three-tap convolutions in the residual blocks, we exploit the algebraic structure of convolution through Winograd filtering [15]. For unit-stride and unit-dilation convolution, Winograd 
+
+F (4 , 3) requires six transformed-domain multiplications per input–output channel pair to contribute to four output values, compared with twelve multiplications in direct convolution. We transform weights once at model loading, reuse transformed inputs across output channels, and accumulate channel products before applying the output transform. The multiplication savings must be balanced against the additional arithmetic and data movement introduced by input and output transformations. Changes in numerical computation order can also affect floating-point accuracy. As shown in Table 7, direct NEON convolution and polyphase decomposition reduce overall vocoder latency from 967.8 to 278.0 ms per window, yielding a 3.48 × speedup. In a standalone transposed convolution experiment, polyphase decomposition reduces latency from 39.0 to 6.8 ms. In a separate comparison, Winograd filtering reduces window latency from 269.8 to 195.4 ms relative to its direct-convolution baseline. These measurements use distinct baselines and do not represent cumulative optimization stages. Together, they illustrate the benefits of adapting CPU execution to convolution-specific data reuse patterns, stride-dependent indexing, and arithmetic structure. 
+
+# 8 Evaluation 
+
+Our evaluation addresses three questions: whether the system can sustain real-time full-duplex multi-modal interaction on a smartphone, how our optimizations improve execution performance, and how reducing visual computation affects representation fidelity. We first examine system-level throughput and response latency under recurring audiovisual inputs. We then assess coordinated processor scheduling, critical-path computation reduction, and hardware-aware execution in addressing the bottlenecks in Section 3. Finally, we evaluate visual representations from adaptive sparse visual encoding and isolate the effectiveness of change-aware patch selection under fixed update budgets. 
+
+8.1 Experimental Setup Implementation and Deployment. We implement the proposed system on a smartphone equipped with the Snapdragon 8 Elite mobile platform. All model computation runs locally on the CPU and Hexagon NPU without GPU or remote computing resources. The implementation extends the GGML inference backend with heterogeneous workload scheduling, adaptive sparse vision encoding, protocol-aware token batching, and hardware-aware operator execution. We release the 22 Table 8: System configuration and evaluation workloads.         
+
+> Field Configuration Platform Snapdragon 8 Elite (SM8750), Hexagon v79, Android Inference backend GGML, CPU and four logical Hexagon sessions; GPU disabled Model precision Q4_0 for LLM, VPM, APM, and TTS-LLM; FP16 for selected TTS-LLM embedding and code tensors, projectors, and token-to-waveform modules NPU placement HTP0: LLM layers 0–19; HTP1: layers 20–35 and APM; HTP2: VPM; HTP3: flow encoder and DiT CPU placement LLM decode: cores 4–7; vocoder: 0–5; TTS-LLM: 6–7; VPM helpers: 0–1; APM helpers: 4–5 Paced input 36 audiovisual units at 1 Hz with early frame submission Vision replay 100 videos across nine tasks: 38 development and 62 held-out videos
+
+implementation, model preparation scripts, benchmark inputs, and evaluation tools on GitHub [6]. Table 8 summarizes the deployment configuration and evaluation workloads. 
+
+Model Configuration. To reduce model storage and memory traffic, we apply Q4_0 quantization to eligible floating-point encoder tensors with at least two dimensions and row widths divisible by the block size of 32. Other tensors retain their representations. The TTS-LLM uses quantized weights while retaining selected embedding and code tensors in FP16. We retain FP16 for the token-to-waveform path because the tested Q4_0 vocoder fails during pitch prediction. These precision choices balance resource requirements against functional compatibility with the evaluated model. 
+
+Evaluation Workloads. The on-device evaluation uses a paced sequence of 36 audiovisual units, each pairing an image with a one-second segment of 16 kHz mono, 16-bit PCM audio. Successive units are submitted at one-second intervals to reproduce recurring input arrivals in continuous multimodal interaction. Early frame submission enables visual perception to overlap ongoing response generation. Pending responses are allowed to complete after input submission ends. We conduct two complementary replay experiments to evaluate adaptive sparse vision encoding. Adaptive policy replay on 100 videos measures visual representation fidelity relative to full encoding. Fixed-budget replay on the benchmark image sequence isolates the effect of patch selection from adaptive workload sizing. These experiments characterize representation fidelity and selection behavior separately from concurrent on-device timing measurements. 
+
+Performance Metrics. Following Section 2.3, we distinguish input-unit processing latency, first-waveform latency, and speech generation throughput. Input-unit latency measures processing through completion of the language decision and associated text decoding, if any, whereas first-waveform la-tency measures per-turn response latency through delivery of the initial waveform. Speech generation throughput is characterized by the real-time factor (RTF). To establish temporal correspondence between input and output, we group consecutive SPEAK units into turns and associate them with waveform sequences. Each output turn is matched to the latest unmatched eligible SPEAK turn whose first result was dequeued by the first waveform callback. For each matched turn, let p and d denote the timestamps of the first frame push immediately preceding audio submission and the first result dequeue, respectively. Let f and ℓ denote the timestamps of the first and last completed waveform callbacks, and D the total generated speech duration. With all temporal quantities expressed in seconds, we compute 
+
+Lfirst = f − p, RTF E2E = ℓ − pD , RTF TTS = ℓ − dD . (7) For matched turns with D > 0, the RTF numerators are lower-bounded by 10 −6 s, and the resulting ratios are averaged across turns with equal weights. Using generated speech duration rather than total input duration avoids incorporating listening intervals into the denominator. These metrics characterize distinct portions of the response path. First-waveform latency excludes perception work performed before p and playback delays after waveform delivery, but includes 23 Table 9: System throughput and response latency across evaluations.                               
+
+> Metric Result Scope E2E RTF ≈1Stable CPU frequencies Speech RTF <1Speech-path measurements SPEAK-unit p95 895.5 ms Adaptive vision policy Units above 1 s None observed Same policy evaluation First-waveform median 969 ms Three SPEAK turns First-waveform p95 1,078.8 ms Same three turns
+> Separate evaluations; RTF boundaries differ. First-waveform p95: three-sample interpolation. Per-turn E2E RTF unavailable. (a) First-Waveform Interval (b) Observed Latency (ms)
+> Frame push Result dequeue Waveform callback
+> pdf
+> f − p
+> Median 969 ms p95 1,078.8 ms 0200 400 600 800 1000 1200
+> 1,000 ms
+> Turn 1 1,091 Turn 2 969 Turn 3 864
+
+Figure 16: First-waveform latency relative to the one-second input interval. intervening scheduling delays. It therefore measures response initiation under the specified input submission protocol rather than complete microphone-to-speaker latency. 
+
+8.2 End-to-End Real-Time Performance 
+
+Real-time full-duplex interaction requires both sufficient processing throughput and timely response initiation. An E2E RTF close to or below one indicates near-real-time or faster response generation but does not ensure that individual responses meet their latency requirements. As shown in Table 9, the optimized pipeline achieves an E2E RTF close to one under stable CPU frequencies. Separate speech-path measurements achieve an RTF below one, indicating speech generation faster than real time. These measurements use different timing boundaries and therefore do not establish a matched decomposition of end-to-end latency. With adaptive vision encoding, SPEAK-unit p95 latency reaches 895.5 ms, with no reported unit exceeding the one-second input interval. These results indicate that input processing keeps pace with recurring arrivals under the evaluated workload. However, timely input-unit completion does not ensure timely waveform delivery because speech synthesis introduces additional computation and dependencies. Figure 16 reports first-waveform latencies of 1,091, 969, and 864 ms across three SPEAK turns, with CPU frequency limits of 2.40 GHz on cores 0–5 and 4.32 GHz on cores 6–7 [6]. The median and linearly interpolated p95 are 969 and 1,078.8 ms, respectively. Although two responses meet the one-second target, the p95 exceeds it. The limited sample size prevents reliable tail-latency characterization, while the unavailable raw event trace prevents reconstruction of per-turn performance distributions. Overall, these evaluations demonstrate the feasibility of executing the complete multimodal pipeline on a smartphone at near-real-time throughput under paced input conditions. The remaining gap in response latency highlights the need to control workload variability and critical-path delays across successive input units beyond sustaining average processing throughput. 
+
+8.3 Effectiveness of System Optimizations 
+
+We examine how the proposed system mechanisms address three sources of execution overhead: re-source contention, redundant or interfering computation, and inefficient hardware execution. Table 10 summarizes representative module latencies in the optimized pipeline. LISTEN units primarily involve perception and language prefill, whereas SPEAK units invoke autoregressive decoding and may trigger speech synthesis. Variable invocation counts and cross-unit overlap prevent direct summation of module latencies to obtain end-to-end response latency. 24 Table 10: Representative module latencies in the optimized pipeline.                      
+
+> Module Statistic Value Unit APM Approx. 48 ms/unit LLM prefill p50 263 ms/unit LLM decode Approx. 88 ms/forward TTS-LLM Approx. 6ms/speech token DiT p50 80 ms/window Vocoder p50 190 ms/window
+> Different invocation granularities, variable invocation counts, and potentially overlapping stages.
+
+Coordinated Processor Scheduling. Persistent worker pools and selective core reuse reduce CPU oversubscription and scheduling overhead (Tables 1 and 2). However, sharing CPU cores between the vocoder and VPM helpers increases T2W RTF by 9.5%, revealing a tradeoff between resource sharing for concurrent workloads and latency-sensitive execution. Priority-based NPU scheduling reduces resource waiting and acoustic underflow in separate experiments (Table 3). CPU core separation alone does not eliminate cross-processor interference. With full visual encoding, moving VPM helpers away from LLM decode cores reduces decode latency from 165.6 to 145.3 ms per token (Figure 3). The residual slowdown of 58.5 ms per token relative to standalone decoding indicates the need to control concurrent visual computation beyond processor placement. 
+
+Critical-Path Computation Reduction. Holding CPU placement fixed, reducing concurrent visual computation from 1,032 to 104 rows decreases decode latency from 145.3 to 103.5 ms per token. This represents a 28.8% reduction relative to concurrent full encoding and removes 71.5% of the residual slowdown relative to standalone decoding. These results quantify the effect of visual workload reduction under controlled conditions rather than the average performance of the adaptive policy. Protocol-aware token batching reduces the mean number of CPU forward passes per SPEAK unit from 5.86 to 2.81, a reduction of 52.0% (Figure 9). These counts include autoregressive forwards and depend on the generated response length. The corresponding reduction in execution latency also depends on per-forward execution costs and concurrent workloads. 
+
+Hardware-Aware Execution. Hardware-aware optimizations reduce the execution cost of remain-ing computation through operand reorientation, dataflow optimization, state reuse, and operator specialization. For quantized matrix execution, cumulative optimizations reduce modeled prefill matrix execution time by 45.9% (Table 4). Pipelined FP16 execution achieves a 2.91 × speedup for an individual MLP layer, while fully masked block skipping reduces whole-prefill latency by 12.6 ms. Persistent reference-state reuse reduces token-to-mel latency from 4.1 to 0.91 s per window while substantially reducing temporary buffer allocations (Table 5). Selective cache maintenance reduces standalone DiT latency by 10.5%, despite increasing isolated ADD latency for certain output sizes (Table 6). Direct vectorized convolution and polyphase decomposition achieve a combined 3.48 ×
+
+speedup for CPU vocoding (Table 7). These results highlight the importance of data preparation, intermediate tensor materialization, and memory reuse alongside arithmetic throughput. Their system-level benefits depend on invocation frequency, critical-path placement, and concurrent execution. 
+
+System-Level Implications. The three mechanisms address complementary sources of execution overhead: resource contention, unnecessary or interfering computation, and inefficient execution of remaining operations. However, the component experiments use different baselines and timing boundaries, and matched CPU-only, placement-only, and fully optimized evaluations under a common experimental protocol are unavailable. These results establish component-level effectiveness without isolating individual contributions to cumulative end-to-end speedup. 
+
+8.4 Visual Representation Fidelity 
+
+To evaluate the representation fidelity of adaptive sparse vision encoding, we compare visual embed-dings obtained through selective refresh and reuse against their fully encoded counterparts. 25 Table 11: Visual embedding similarity under adaptive encoding. 
+
+Split Videos Mean cosine Development 38 0.9507 Held-out 62 0.9464         
+
+> First 10 s at 1 Hz; 64 embeddings per frame. Replay includes full encoding, sparse refresh, and output reuse. (a) Mean Absolute RGB Error (b) Maximum Patch Age (frames)
+> Rank Split Cyclic Uniform
+> 010 20 30 40 50
+> 128
+> 34.36 41.90
+> 192
+> 28.80 37.90
+> 384
+> 16.47 26.89
+> 640
+> 6.52 15.45
+> Patches refreshed per frame
+> Rank Split Cyclic
+> 010 20 30 40
+> 128
+> 35 16 8
+> 192
+> 35 10 5
+> 384
+> 28 52
+> 640
+> 19 31
+> Patches refreshed per frame
+
+Figure 17: Reconstruction error and maximum patch age under fixed update budgets. Uniform error averages 32 seeds. We use 100 videos across nine tasks from Omni-DuplexEval [16, 17], partitioned into 38 development and 62 held-out videos before evaluation. The held-out split is evaluated once. We sample frames from the first ten seconds of each video at 1 Hz and replay adaptive policy decisions, including full encoding, sparse refresh, and output reuse. Let uij and vij denote resampler embedding j of image 
+
+i under adaptive replay and full encoding, respectively. For M evaluated images, we compute the mean cosine similarity between corresponding embeddings: 
+
+F = 164 M
+
+> M
+
+∑︂ 
+
+> i=1 64
+
+∑︂ 
+
+> j=1
+
+⟨uij , v ij ⟩∥uij ∥2∥vij ∥2
+
+. (8) As shown in Table 11, adaptive encoding achieves mean cosine similarities of 0.9507 and 0.9464 on the development and held-out splits, respectively. The difference of 0.0043 indicates comparable aggregate representation fidelity across the two evaluated splits. These results demonstrate substantial embedding similarity to full encoding but do not establish downstream task accuracy or semantic equivalence. Since representation replay and on-device latency measurements are conducted sepa-rately, the observed fidelity cannot be directly associated with a specific patch budget or its latency reduction. The unavailable split manifest, per-frame decisions, and details of short-clip and zero-norm handling further limit independent reproduction and finer-grained analysis. 
+
+8.5 Fixed-Budget Patch Selection Analysis 
+
+Adaptive visual execution determines patch update budgets and selection. To isolate change-aware selection from adaptive workload sizing, we compare four selection policies under identical budgets. We replay the 36 benchmark images on the host, bilinearly resizing each RGB image from 540 × 960 
+
+to 336 × 602 pixels to obtain 24 × 43 nonoverlapping 14 × 14 patches. The first frame initializes the patch cache, and each policy refreshes exactly n patches per subsequent frame. This replay excludes neural encoding, device-specific preprocessing, and adaptive timing decisions. 
+
+Rank selects patches by the change score in Equation 1, breaking ties by increasing patch index. 
+
+Cyclic refreshes n consecutive patches in raster order, advancing cyclically across frames. Uniform 
+
+samples n distinct patches without replacement per frame, using 32 independent random seeds. Split 
+
+allocates n/ 2 updates to cyclic refresh and the remainder to ranked selection among unselected patches. This hybrid policy is evaluated only in host-side replay. We measure mean absolute RGB reconstruction error and maximum patch age. Reconstruction error is averaged over pixels, color channels, and frame updates on a 0–255 scale. Patch age counts the frames since a patch was last refreshed. For a fixed cache state, refreshing the n equal-sized patches 26 with the largest absolute RGB errors minimizes immediate reconstruction error. However, updates alter subsequent cache states, so single-frame optimality cannot imply sequence-level optimality. As shown in Figure 17, at n = 128 , Rank reduces mean reconstruction error from 41.90 under Cyclic to 34.36, an 18.0% reduction. Uniform achieves a mean error of 43.08, with seed-level results ranging from 42.77 to 43.45. These results demonstrate the advantage of change-aware selection under identical update budgets for the evaluated sequence. However, prioritizing reconstruction error leads to uneven temporal coverage. At n = 128 , maximum patch age increases from eight frames under Cyclic to 35 under Rank. Split achieves an intermediate error of 38.10 while limiting maximum patch age to 16 frames, consistent with the cyclic refresh bound 
+
+Amax ≤⌈︃ 1032 
+
+n/ 2⌉︃ − 1, (9) assuming an even budget n and continuous cyclic refresh of n/ 2 patches per frame. Even at n = 640 ,maximum patch age under Rank remains 19 frames, indicating that larger update budgets do not necessarily eliminate prolonged state reuse. Patch age nevertheless measures potential state staleness rather than actual reconstruction error, since unrefreshed regions may remain visually unchanged. These results reveal a tradeoff between reconstruction fidelity and temporal coverage under con-strained update budgets. Change-aware selection prioritizes visually changing regions, whereas cyclic refresh bounds the duration of state reuse. Both properties are relevant to sustained adaptive visual execution, although neither metric establishes downstream semantic accuracy. 
+
+# 9 Discussion and Limitations 
+
+9.1 Sustained Real-Time Performance 
+
+Sustaining real-time full-duplex interaction requires controlling the interference that recurring inputs impose on ongoing responses. CPU core separation mitigates direct resource contention, while adaptive visual workload sizing reduces residual cross-processor interference. The distinction illustrates why meeting individual module deadlines does not necessarily ensure timely completion of the response path. An E2E RTF close to one leaves limited capacity to absorb workload fluctuations. The prediction-based decode budget does not provide a strict latency guarantee, particularly when minimum visual refresh bypasses the estimated budget. Delays may accumulate across successive input units despite sufficient average generation throughput. The paced-input evaluation does not establish thermal steady state, energy efficiency, or sustained playback continuity. Assessing long-term real-time performance requires extended experiments with synchronized measurements of processor frequencies, temperature, power consumption, queue occupancy, and playback continuity. 
+
+9.2 Interactive Execution and State Consistency 
+
+The evaluation uses paced audiovisual inputs rather than continuous sensor capture and playback. Some scheduling mechanisms, including early frame submission, are not fully integrated into the live interaction path. Consequently, measured first-waveform latency does not characterize complete microphone-to-speaker response latency. Live interaction introduces state consistency requirements when asynchronous execution is interrupted. Cancellation during acoustic synthesis, speculative control-token execution, or deferred suffix processing requires coordinated recovery across dependent stages. Logical token positions, committed K/V states, and sampling history must remain consistent when execution resumes. Establishing recovery correctness under repeated interruptions, context eviction, and cache compaction remains an open issue. 
+
+9.3 Semantic and Numerical Fidelity 
+
+Change-aware patch selection prioritizes visual changes rather than semantic importance. Small textual changes may be more relevant to interaction than substantial background motion. Evaluat-ing refresh policies under matched latency budgets on text recognition, scene understanding, and proactive interaction would clarify the relationship between representation fidelity, semantic accuracy, and temporal coverage. Protocol-aware token batching preserves causal dependencies but does not guarantee numerical equivalence across execution paths. Arithmetic reordering, reduced-precision 27 Table 12: System design and evaluation scope of two MiniCPM-o 4.5 smartphone deployments.             
+
+> Dimension This System InfraVox Platform SM8750, Hexagon v79 SM8975, HTP v85 Backend GGML QNN and AIMET LLM execution NPU prefill, CPU decode NPU language-model graphs Vision control Layer-wise sparse K/V updates Weight-shared encoder sizes Evaluation 36 paced audiovisual units Live 30-minute unplugged calls
+> Different platforms and evaluation protocols preclude direct performance comparisons.
+
+intermediates, vector approximations, and Winograd transforms may introduce numerical differ-ences that affect subsequent token sampling. Operator-level numerical checks, committed-token comparisons, and perceptual speech evaluations address complementary aspects of output fidelity. The available numerical checks do not establish end-to-end output equivalence. 
+
+9.4 System Generalizability and Reproducibility 
+
+The proposed mechanisms exploit general properties of heterogeneous inference, including shared resource contention, recurring input arrivals, and reusable intermediate states. Their effectiveness, however, depends on platform-specific execution characteristics. CPU topology, NPU mapping constraints, VTCM capacity, input resolution, and interaction patterns affect workload placement, latency estimation, and operator selection. Table 12 compares two smartphone deployments of MiniCPM-o 4.5, highlighting differences in hardware platforms, inference backends, computation placement, and visual workload control. Their distinct evaluation protocols illustrate different aspects of mobile multimodal interaction but preclude direct quantitative performance comparisons. The released implementation, benchmark inputs, and evaluation tools facilitate independent reproduc-tion. Exact reconstruction of the reported measurements additionally requires firmware information, model hashes, frequency histories, and raw event traces. As inference backends evolve, the reported optimization benefits remain specific to the evaluated configurations and experimental baselines. 
+
+# 10 Related Work 
+
+10.1 Full-Duplex Multimodal Systems 
+
+Full-duplex interaction requires concurrent perception and generation. Moshi models concurrent speech and text streams [2], while listening-while-speaking models investigate the influence of incoming speech on ongoing generation [3]. MiniCPM-o 4.5 extends continuous interaction to audiovisual inputs through Omni-Flow [1]. Omni-StreamingEval evaluates response content and timing [17], while our representation-level evaluation uses videos from Omni-DuplexEval [16]. InfraVox demonstrates live, interruptible multimodal interaction on smartphones [18]. As summarized in Table 12, InfraVox and our system explore different computation placements and evaluation scopes. Our work investigates how concurrent perception and generation interfere under constrained mobile resources and how such interference affects recurring response latency. 
+
+10.2 Heterogeneous Mobile Inference 
+
+Mobile inference requires coordinating computation and data movement under limited resources. Xu et al. [4] accelerate prompt processing through chunked heterogeneous execution. PowerInfer-2 coordinates computation and memory hierarchies for smartphone language inference [5], while BlueLM-V-3B co-designs architecture and execution for mobile multimodal inference [19]. BigMoMo exploits speculative verification to amortize expert weight movement across tokens [20], while MixMoMo coordinates expert precision and heterogeneous execution to balance computation and memory costs [21]. Unlike optimizing model inference in isolation, full-duplex interaction requires accounting for the temporal dependencies and resource interference among concurrent infer-ence stages. Our work investigates resource coordination under these recurring latency constraints. 28 10.3 Computation Reduction and Reuse 
+
+Exploiting computational redundancy requires identifying computation that can be omitted or reused without compromising required outputs. Eventful Transformers selectively update visual represen-tations across successive frames [9]. Our adaptive sparse vision encoding connects representation reuse with temporal constraints by determining update budgets from predicted decoding interference. Speculative decoding reduces sequential generation overhead through candidate verification [10]. Our protocol-aware token batching exploits known suffixes and protocol-defined control-token candidates, reducing serial computation while preserving causal dependencies without a draft model. 
+
+10.4 Hardware-Aware Operator Execution 
+
+Operator efficiency depends on arithmetic intensity, data movement, and hardware resource utiliza-tion under specific workload characteristics. FlashAttention reduces memory traffic through tiled attention [12], while Hexagon attention kernels exploit vectorized exponentiation and mask-aware computation [13, 14]. Winograd filtering reduces arithmetic complexity for short convolutions [15]. MixMoMo addresses vector execution efficiency through parallel dequantization [21], while dit.xpu investigates the relationship between attention sparsity, approximation fidelity, and heterogeneous execution in mobile diffusion inference [22]. Our work considers operator efficiency within a concurrent multimodal pipeline, where execution costs depend not only on arithmetic complexity but also on data layout, state lifetimes, and shared resource availability. 
+
+# 11 Conclusion 
+
+This work investigates real-time full-duplex omni-modal inference on smartphones under limited computing resources and recurring latency constraints. We present an open-source, fully on-device MiniCPM-o 4.5 inference system that addresses resource contention, redundant computation, and inefficient hardware execution through coordinated CPU and NPU scheduling, adaptive sparse vision encoding, protocol-aware token batching, and hardware-aware operator execution and memory management. Experiments demonstrate substantial reductions in concurrent decoding latency and serial forward passes while retaining high visual representation similarity. The optimized system achieves near-real-time end-to-end throughput under paced audiovisual inputs. These results highlight the importance of coordinating resource allocation, critical-path computation reduction, and hardware execution efficiency in enabling real-time full-duplex omni-modal interaction on smartphones. 
+
+# References   
+
+> [1] Junbo Cui, Bokai Xu, Chongyi Wang, Tianyu Yu, Weiyue Sun, Yingjing Xu, Tianran Wang, Zhihui He, Wenshuo Ma, Tianchi Cai, Jiancheng Gui, Luoyuan Zhang, Xian Sun, Fuwei Huang, Moye Chen, Zhuo Lin, Hanyu Liu, Qingxin Gui, Qingzhe Han, Yuyang Wen, Huiping Liu, Rongkang Wang, Yaqi Zhang, Hongliang Wei, Chi Chen, You Li, Kechen Fang, Jie Zhou, Yuxuan Li, Guoyang Zeng, Chaojun Xiao, Yankai Lin, Xu Han, Maosong Sun, Zhiyuan Liu, and Yuan Yao. MiniCPM-o 4.5: Towards real-time full-duplex omni-modal interaction. arXiv:2604.27393v1, 2026. URL
+> https://arxiv.org/abs/2604.27393v1 .[2] Alexandre Défossez, Laurent Mazaré, Manu Orsini, Amélie Royer, Patrick Pérez, Hervé Jégou, Edouard Grave, and Neil Zeghidour. Moshi: a speech-text foundation model for real-time dialogue. arXiv:2410.00037v2, 2024. URL https://arxiv.org/abs/2410.00037v2 .[3] Ziyang Ma, Yakun Song, Chenpeng Du, Jian Cong, Zhuo Chen, Yuping Wang, Yuxuan Wang, and Xie Chen. Language model can listen while speaking. arXiv:2408.02622v1, 2024. URL
+> https://arxiv.org/abs/2408.02622v1 .[4] Daliang Xu, Hao Zhang, Liming Yang, Ruiqi Liu, Gang Huang, Mengwei Xu, and Xuanzhe Liu. Fast on-device LLM inference with NPUs. arXiv:2407.05858v2, 2024. URL
+> https://arxiv.org/abs/2407.05858v2 .[5] Zhenliang Xue, Yixin Song, Zeyu Mi, Xinrui Zheng, Yubin Xia, and Haibo Chen. PowerInfer-2: Fast large language model inference on a smartphone. arXiv:2406.06282v3, 2024. URL
+> https://arxiv.org/abs/2406.06282v3 .[6] Hailong-Zou. llama.cpp-omni-smartphone: MiniCPM-o 4.5 full duplex on Snapdragon 8 Elite. GitHub, MIT license, revision 6f10e1b, 2026. URL https://github.com/Hailong-Zou/llama.cpp-omni-s martphone/tree/6f10e1bfcfb1069001a4326adc0cc545ad6a8d3f .
+
+29 [7] OpenBMB. llama.cpp-omni: Omni multimodal inference engine. GitHub source repository, README, n.d. URL https://github.com/OpenBMB/llama.cpp-omni . Accessed December 11, 2026. [8] Qualcomm. Snapdragon 8 elite mobile platform. Official platform specification, n.d. URL https://www. qualcomm.com/smartphones/products/8-series/snapdragon-8-elite-mobile-platform .Accessed December 11, 2026. [9] Matthew Dutson, Yin Li, and Mohit Gupta. Eventful transformers: Leveraging temporal redundancy in vision transformers. arXiv:2308.13494v1, 2023. URL https://arxiv.org/abs/2308.13494v1 .ICCV 2023 paper; cited metadata refers to the arXiv version. [10] Yaniv Leviathan, Matan Kalman, and Yossi Matias. Fast inference from transformers via speculative decoding. arXiv:2211.17192v2, 2023. URL https://arxiv.org/abs/2211.17192v2 . Version 1 appeared in 2022; version 2 dated May 18, 2023. [11] ggml-org contributors. GGML quantization block definitions: ggml-common.h. GitHub source file, n.d. URL https://github.com/ggml-org/llama.cpp/blob/master/ggml/src/ggml-common.h .Accessed December 11, 2026; file blob 1dbbe326d0fc6a5ce8a86d237cb94901340443af. [12] Tri Dao, Daniel Y. Fu, Stefano Ermon, Atri Rudra, and Christopher Ré. FlashAttention: Fast and memory-efficient exact attention with IO-awareness. arXiv:2205.14135v2, 2022. URL 
+
+https://arxiv.org/abs/2205.14135v2 .[13] Max Krasnyansky and llama.cpp contributors. Hexagon: FlashAttention optimizations and a quick MatMul quant-scales follow-up. llama.cpp commit fb8774a79f7138415cb6d48d5fc85c632bfcdc0f, 2026. URL https: //github.com/ggml-org/llama.cpp/commit/fb8774a79f7138415cb6d48d5fc85c632bfcdc0f .December 4, 2026; pull request 33741. [14] ggml-org contributors. llama.cpp hexagon FlashAttention source: flash-attn-ops.c. GitHub source file, n.d. URL https://github.com/ggml-org/llama.cpp/blob/4a31d3ebe52d0c407e039e34224ac7d5 c9cead70/ggml/src/ggml-hexagon/htp/flash-attn-ops.c . Accessed December 11, 2026; file blob c07699c4bc4ba0977d3871aca8d329bb4252a2f9. [15] Andrew Lavin and Scott Gray. Fast algorithms for convolutional neural networks. arXiv:1509.09308v2, 2015. URL https://arxiv.org/abs/1509.09308v2 .[16] Hothan. Omni-DuplexEval dataset. Hugging Face dataset repository, n.d. URL 
+
+https://huggingface.co/datasets/Hothan/Omni-DuplexEval . Accessed December 11, 2026. [17] Chaoqun He, Mingyang Xiang, Yingjing Xu, Bokai Xu, Junbo Cui, Jie Zhou, Yuan Yao, and Lijie Wen. Omni-StreamingEval: Evaluating real-time streaming omni-modal interaction. arXiv:2605.17360v3, 2026. URL https://arxiv.org/abs/2605.17360v3 . Version 3, December 7, 2026. [18] E1ainay. InfraVox: a full-duplex speech LLM on a phone NPU. Online technical report, 2026. URL 
+
+https://www.e1ainay.top/en/blog/infravox . Page dated November 19, 2026; accessed December 11, 2026. [19] Xudong Lu, Yinghao Chen, Cheng Chen, Hui Tan, Boheng Chen, Yina Xie, Rui Hu, Guanxin Tan, Renshou Wu, Yan Hu, Yi Zeng, Lei Wu, Liuyang Bian, Zhaoxiong Wang, Long Liu, Yanzhou Yang, Han Xiao, Aojun Zhou, Yafei Wen, Xiaoxin Chen, Shuai Ren, and Hongsheng Li. BlueLM-V-3B: Algorithm and system co-design for multimodal large language models on mobile devices. arXiv:2411.10640v1, 2024. URL https://arxiv.org/abs/2411.10640v1 .[20] Maoliang Li, Hailong Zou, Taohong Han, Haoze Chi, Jiayu Chen, Zihao Zheng, Zimo Guo, Jie Zhang, Guojie Luo, and Xiang Chen. BigMoMo: Efficient inference of large-scale MoE with speculative decoding on mobile devices. arXiv preprint arXiv:2609.14643 , 2026. URL 
+
+https://arxiv.org/abs/2609.14643v2 .[21] Hailong Zou, Maoliang Li, Taohong Han, Haoze Chi, Zihao Zheng, Jiayu Chen, and Xiang Chen. MixMoMo: Accelerating extra-large MoE inference with mixed-precision GPU–NPU execution on mobile devices. arXiv preprint arXiv:2611.33981 , 2026. URL https://arxiv.org/abs/2611.33981v1 .[22] Jiayu Chen, Jinye Hu, Maoliang Li, Anqian Cen, Hailong Zou, Zihao Zheng, Xinming Wei, Guojie Luo, Jie Zhang, Xuanzhe Liu, and Xiang Chen. dit.xpu: Taming DiT sparse inference on mobile SoCs. arXiv preprint arXiv:2611.19261 , 2026. URL https://arxiv.org/abs/2611.19261v1 .
+
+30
