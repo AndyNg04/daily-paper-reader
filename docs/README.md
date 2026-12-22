@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-21</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-22</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 33 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 46 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>18</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-21 22:21:32 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-22 21:03:45 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 21 日论文日报：共筛选 33 篇，精读 15 篇、速读 18 篇。</p>
-<p>两篇 10 分精读最值得看：COOK-E 关注人和机器人如何协作完成多步骤厨房任务，S2Bench 则用问卷调查数据评估大模型的社会模拟能力。</p>
-<p>建议先挑一个感兴趣的场景读摘要，再看论文用什么任务或数据来检验模型表现。</p>
+<p>12 月 22 日，46 篇论文完成筛读：26 篇精读、20 篇速读，从人机协作看到 AI 咨询隐私。</p>
+<p>最值得看的是满分的《Parallax》，聚焦对话与应用之间的人机理解落差；9 分的虚拟咨询研究，则关注如何用零留存架构保护隐私。</p>
+<p>建议先读《Parallax》，想想你让 AI 操作应用时，哪些屏幕信息你看得见，它却未必知道。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">26 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="COOK-E: Beyond Solo Tasks, Towards Human-Robot Collaboration in Long-Horizon Kitchen Tasks">COOK-E: Beyond Solo Tasks, Towards Human-Robot Collaboration in Long-Horizon Kitchen Tasks</span></li><li><span class="dpr-home-dashboard-paper-title" title="S2Bench: Evaluating Large Language Models for Survey-Grounded Social Simulation">S2Bench: Evaluating Large Language Models for Survey-Grounded Social Simulation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Teaming Without Capitulation: Measuring How Human-AI Teams Co-Adapt">Teaming Without Capitulation: Measuring How Human-AI Teams Co-Adapt</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Parallax: Addressing Grounding Asymmetry in Human-Agent Collaboration Across Conversation and Applications">Parallax: Addressing Grounding Asymmetry in Human-Agent Collaboration Across Conversation and Applications</span></li><li><span class="dpr-home-dashboard-paper-title" title="Privacy-First Multi-Agent AI Powered Virtual Counselor for SBIRT: Integrating Large Avatar Models with Zero-Retention Architectures">Privacy-First Multi-Agent AI Powered Virtual Counselor for SBIRT: Integrating Large Avatar Models with Zero-Retention Architectures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Vibration-Based Recognition of Fingertip Contact Combinations on a Laptop Using a Single Exciter">Vibration-Based Recognition of Fingertip Contact Combinations on a Laptop Using a Single Exciter</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">18 篇</strong>
+    <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="The Principal-Agent Problem in Language Models: Small White-Box LMs Audit Black-Box LMs">The Principal-Agent Problem in Language Models: Small White-Box LMs Audit Black-Box LMs</span></li><li><span class="dpr-home-dashboard-paper-title" title="From Vague to Precise: Natural Language Policy Disambiguation via Schema-Grounded Exploration">From Vague to Precise: Natural Language Policy Disambiguation via Schema-Grounded Exploration</span></li><li><span class="dpr-home-dashboard-paper-title" title="Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones">Enabling Real-Time Full-Duplex Omni-Modal Inference on Smartphones</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="UX-JEPA: Dense Features and World Modeling for Variable-Rate User Web Sessions">UX-JEPA: Dense Features and World Modeling for Variable-Rate User Web Sessions</span></li><li><span class="dpr-home-dashboard-paper-title" title="Understanding AI Psychosis as a Culture-Bound Syndrome: Intervention Approaches for AI-Grounded Interactional Distress">Understanding AI Psychosis as a Culture-Bound Syndrome: Intervention Approaches for AI-Grounded Interactional Distress</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evaluation Power for Large Language Models: Demonstrations versus Comparisons">Evaluation Power for Large Language Models: Demonstrations versus Comparisons</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>2</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
