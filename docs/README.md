@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-22</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-23</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 46 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
     <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-22 21:03:45 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-23 20:07:46 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 22 日，46 篇论文完成筛读：26 篇精读、20 篇速读，从人机协作看到 AI 咨询隐私。</p>
-<p>最值得看的是满分的《Parallax》，聚焦对话与应用之间的人机理解落差；9 分的虚拟咨询研究，则关注如何用零留存架构保护隐私。</p>
-<p>建议先读《Parallax》，想想你让 AI 操作应用时，哪些屏幕信息你看得见，它却未必知道。</p>
+<p>12 月 23 日论文日报：精读 15 篇、速读 20 篇，从认知行为疗法的交互设计看到手机智能体的安全风险。</p>
+<p>最值得看的是获 10 分的综述，梳理认知行为疗法如何融入交互系统；另一篇 9 分研究则聚焦手机智能体在社交媒体上被滥用的风险。</p>
+<p>建议先读满分综述的摘要，了解心理干预如何变成可操作的互动，再看看手机智能体的安全研究，想想哪些操作应该由自己确认。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">26 篇</strong>
+    <strong class="dpr-home-dashboard-count">15 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Parallax: Addressing Grounding Asymmetry in Human-Agent Collaboration Across Conversation and Applications">Parallax: Addressing Grounding Asymmetry in Human-Agent Collaboration Across Conversation and Applications</span></li><li><span class="dpr-home-dashboard-paper-title" title="Privacy-First Multi-Agent AI Powered Virtual Counselor for SBIRT: Integrating Large Avatar Models with Zero-Retention Architectures">Privacy-First Multi-Agent AI Powered Virtual Counselor for SBIRT: Integrating Large Avatar Models with Zero-Retention Architectures</span></li><li><span class="dpr-home-dashboard-paper-title" title="Vibration-Based Recognition of Fingertip Contact Combinations on a Laptop Using a Single Exciter">Vibration-Based Recognition of Fingertip Contact Combinations on a Laptop Using a Single Exciter</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="When Cognitive Behavioural Therapy Becomes Interaction: A Scoping Review of CBT-based interactive systems">When Cognitive Behavioural Therapy Becomes Interaction: A Scoping Review of CBT-based interactive systems</span></li><li><span class="dpr-home-dashboard-paper-title" title="BadPhoneAgent: Benchmarking and Jailbreaking Phone-Use Agents for Social Media Misuse">BadPhoneAgent: Benchmarking and Jailbreaking Phone-Use Agents for Social Media Misuse</span></li><li><span class="dpr-home-dashboard-paper-title" title="What Becomes of Intent? Lifecycles and Representations in Human-AI Interaction">What Becomes of Intent? Lifecycles and Representations in Human-AI Interaction</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>6</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -96,9 +96,9 @@
     <strong class="dpr-home-dashboard-count">20 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="UX-JEPA: Dense Features and World Modeling for Variable-Rate User Web Sessions">UX-JEPA: Dense Features and World Modeling for Variable-Rate User Web Sessions</span></li><li><span class="dpr-home-dashboard-paper-title" title="Understanding AI Psychosis as a Culture-Bound Syndrome: Intervention Approaches for AI-Grounded Interactional Distress">Understanding AI Psychosis as a Culture-Bound Syndrome: Intervention Approaches for AI-Grounded Interactional Distress</span></li><li><span class="dpr-home-dashboard-paper-title" title="Evaluation Power for Large Language Models: Demonstrations versus Comparisons">Evaluation Power for Large Language Models: Demonstrations versus Comparisons</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Selective Privileged Alignment for Faithful UI Generation">Selective Privileged Alignment for Faithful UI Generation</span></li><li><span class="dpr-home-dashboard-paper-title" title="Protection on Whose Terms? Participatory Enactment and Co-Design for Security, Safety, and Privacy in Romantic AI">Protection on Whose Terms? Participatory Enactment and Co-Design for Security, Safety, and Privacy in Romantic AI</span></li><li><span class="dpr-home-dashboard-paper-title" title="Embodied Agents of Chaos: Characterizing Interaction Vulnerabilities in Foundation-Model-Driven Robots through Situated Red Teaming">Embodied Agents of Chaos: Characterizing Interaction Vulnerabilities in Foundation-Model-Driven Robots through Situated Red Teaming</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>8</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>2</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>6</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span></div>
 </section>
 </div>
 
