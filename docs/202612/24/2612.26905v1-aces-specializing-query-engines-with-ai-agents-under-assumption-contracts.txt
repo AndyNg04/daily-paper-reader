@@ -1,0 +1,896 @@
+Title: ACES: Specializing Query Engines with AI Agents under Assumption Contracts
+
+URL Source: https://arxiv.org/pdf/2612.26905v1
+
+Published Time: Thu, 17 Dec 2026 03:54:43 GMT
+
+Number of Pages: 24
+
+Markdown Content:
+# ACES: Specializing Query Engines with AI Agents under Assumption Contracts 
+
+Chenyang Zhang †,∗ Baotong Lu ‡ Ruize Tang ‡ Tianzheng Wang ⋄ Chen Xu † Qi Chen ‡ Jing Liu ‡
+
+> †
+
+East China Normal University ‡Microsoft Research ⋄Simon Fraser University 
+
+cyzhangecnu@stu.ecnu.edu.cn cxu@dase.ecnu.edu.cn {baotonglu, ruizetang, cheqi, jingliu3}@microsoft.com tzwang@sfu.ca 
+
+## Abstract 
+
+LLM coding agents have made it practical to generate fast workload-specialized query engines without high-cost man-ual engineering. Yet existing approaches leave assumptions implicit and blindly trust the agent to decide them, lead-ing to over-specialization that risks correctness and under-specialization that misses optimizations. We introduce A CES ,the first agent system to address this problem through an as-sumptions as specification paradigm that states user-permitted assumptions explicitly as part of a specialization contract. To support this paradigm, we design an abstract relational as-sumption model that expresses data properties as machine-checkable predicates, enabling A CES to combine refinement-based verification and witness-guided optimization to pre-vent over-specialization and mitigate under-specialization. On TPC-H across five frontier LLMs, A CES generates engines that correctly exploit 67.9%–85.8% of assumptions versus at most 26.8% for prior approaches, with 2.1 ×–5.9 × geometric mean speedups over them and up to 23.9 × over DuckDB. 
+
+## 1 Introduction 
+
+Analytical query engines play central roles in modern appli-cations. Mainstream engines [70, 73] are general-purpose, supporting arbitrary workloads by trading off performance. Yet in many scenarios, the workload (schema and queries) rarely changes [48]. To achieve the best performance, an ideal engine then would be workload-specialized [85], leveraging workload details (schema, queries and data) known a priori to remove irrelevant code paths, tailor storage layouts and select algorithms that fit only the target workload. However, specialized engines were infeasible: a trusted engine takes years of engineering, optimization and testing [48] that few workloads can justify [85]. General-purpose engines thus be-came the only choice, and many have grown into large legacy codebases that resist change [48] and harbor bugs [9, 61]. The advent of modern large language models (LLMs) [7, 22, 67] and coding agents [5, 29, 66] has made workload-specialized engines practical by eliminating the engineering barrier. The idea is to build an agentic specialization loop [48, 85]. As Figure 1(a) shows, given the schema and queries, the agent produces a candidate engine in each iteration, which is retained only if it matches a reference general-purpose engine (e.g., DuckDB [70]) on validation datasets and runs faster. This has shown highly promising results: within hours, the 
+
+> *
+
+Work performed during the internship while at Microsoft Research.                          
+
+> Input Schema Input Queries
+> Engine Design Specialized Engine Implementation Specialized Engine Improved? Retain else Revert
+> Correctness Validation with Reference Engine
+> (a) None D1 D2 D1+D2
+> Engine with Assumptions
+> 0500 1000 1500
+> Execution Time (ms)  1.00× 1.09× 8.75× 14.95× (b)
+> D1: For every row in lineitem ,l_returnflag is one of 'A', 'N', 'R', and
+> l_linestatus is one of 'F', 'O'.
+> D2: For every row in lineitem ,l_quantity is an integer in [1,50],
+> l_extendedprice is in [0,105000], l_discount is in [0,0.10],
+> l_tax is in [0,0.08]. (c)
+> U1: For every row in lineitem ,l_shipdate is in [1992-01-02,1998-12-01].
+> U2: lineitem remains identical to the data used during specialization. (d)
+
+Figure 1. Existing agentic query engine specialization. (a) The specialization loop; (b) speedups from desirable assumptions; (c) desirable and (d) undesirable implicit assumptions for TPC-H Q1. 
+
+loop can generate an engine that outperforms DuckDB by 
+
+∼2–11 × on the representative TPC-H benchmark [82]. Existing loop approaches, however, are far from ideal. While LLM agents can write, benchmark and test code at unprecedented speed, without care, such autonomous loops inevitably lead to a catastrophic software explosion that in-troduces more bugs and regressions [23, 64, 93]. To make autonomous loops for building analytical engines trustworthy, we ask: (1) what is the essence of specialization that trades generality for performance, and (2) how can specialization be fundamentally done right with verifiable guarantees? Our key insight is that assumptions are the essence of spe-cialization . Specialization gains performance by making as-sumptions that enable optimizations. For example, consider a wholesale supplier whose order quantities are always integers between 1 and 50 in Figure 1(c). Under this assumption, an engine can compute with exact integer arithmetic instead of wide decimals as declared in the schema. As shown in Fig-ure 1(b), two such simple assumptions alone can accelerate the engine by 14 .95 × on an aggregation query over one that exploits neither. However, assumptions have not been well explored or estab-lished, i.e., they have remained implicit . Existing loops blindly trust agents to glean assumptions from the input schema, queries, web documents, and knowledge bases, without know-ing whether each one is permitted by the user. This leads to specialized engines that suffer from two critical issues. The first issue is under-specialization , where the engine does not exploit assumptions that the user permits. For exam-ple, a generated engine for the supplier above retains wide-1arXiv:2612.26905v1 [cs.DB] 16 Dec 2026 decimal arithmetic, as its input never states that quantities are small integers. Such an engine is correct but slower than it should be. The second issue is over-specialization , where the engine relies on unpermitted assumptions. In Figure 1(d), one engine assumes every shipping date falls within a fixed range and crashes on an earlier date that the schema allows; another assumes that the table never changes and returns a stored answer for any input. Both engines are fast and pass validation on the sample dataset, but fail on other valid inputs. Our idea is assumptions as specification : the assumptions to specialize on should be stated explicitly as a specification ,a first-class input alongside the schema and queries. Doing so brings three benefits. (1) The user—not the agent—dictates what an engine may rely on. (2) Whether an engine actually exploits each assumption can be checked. (3) The correct-ness of a specialization can be defined under its assumptions, enabling automatic machine checking and formal proofs. 
+
+Relational Assumption Model (§3). Building on the rela-tional data model, we introduce the relational assumption model (RelAM) to specify assumptions about data proper-ties . RelAM defines an assumption as a predicate over the relations of a workload (i.e., input tables and intermediate re-sults), which makes assumptions unambiguous and machine-checkable. The assumptions, schema and queries form a spe-cialization contract, which draws a specialization boundary 
+
+through the space of inputs, separating inputs that satisfy the contract from those that violate at least one assumption. Through the lens of RelAM, we define what it means for a specialization to be done right by two properties, one on each side of the boundary. In-domain correctness requires the engine to match a reference engine on every input inside the boundary, not merely on the validation data, which rules out over-specialization. Assumption exploitation asks for a witness that the engine depends on each assumption (e.g., an input that violates only this assumption and makes the engine diverge), which exposes under-specialization. These two properties lay a formal foundation for specialization, as each can be specified precisely and checked automatically. 
+
+ACES (§4). We build A CES , an agent system that incorporates a specialization contract into the agentic specialization loop. ACES introduces three techniques to state the contract and check the two properties above. (1) We propose the Assump-tion Specification Language (ASL), which allows users to de-clare each assumption as a named RelAM predicate. It avoids the ambiguity of natural language, and serves as the medium through which the user and the agent agree on what an engine may rely on. (2) We propose refinement-based verification 
+
+to check in-domain correctness, which must hold on every input inside the boundary beyond the sampled tests. A CES 
+
+introduces formal specifications, verifies refinement under the assumptions via bounded model checking or deductive proofs, and checks conformance to the engine implementations via specification-derived tests and trace validation. (3) To mitigate under-specialization, we propose witness-guided optimization ,which checks assumption exploitation by searching outside the boundary for witnesses and steering later iterations toward the assumptions left unexploited. In each loop iteration, A CES retains a candidate engine only if it is verified in domain, has a witness for every assumption that it exploits, and runs faster than the current engine; ex-ploitation without a performance gain is rejected. 
+
+Evaluation (§5). We evaluate A CES on TPC-H across five frontier LLMs against DuckDB and Bespoke OLAP baselines [85]. Refinement-based verification prevents over-specialization: every A CES engine passes 100% of in-domain cases while 15.7% of baseline engines fail. Witness-guided optimization mitigates under-specialization, exploiting 67.9%–85.8% of assumptions versus at most 26.8% even for prompted baselines. These gains yield 2.1 ×–5.9 × geomet-ric mean speedups over baselines, reach up to 23.9 × over DuckDB, and scale to 50 × larger datasets. System analy-sis confirms unbounded specification proofs, 1.55 ×–2.59 ×
+
+speedup losses without witness guidance, 8.22 × on Full TPC-H, and modest one-time human effort. In summary, this paper makes the following contributions: • Assumptions as specification , a new paradigm that makes the assumptions behind query engine specialization explicit and machine-checkable; • RelAM, an abstract model that specifies assumptions as predicates over relations and formalizes in-domain correct-ness and assumption exploitation, the two properties on either side of the specialization boundary; • A CES , the first agent system for generating workload-specialized query engines under a specialization contract, pairing ASL with refinement-based verification and witness-guided optimization to check both properties; • A comprehensive evaluation that compares approaches to generating specialized engines in terms of correctness, as-sumption exploitation and performance. 
+
+## 2 Background and Motivation 2.1 Specializing Analytical Engines by LLMs 
+
+For decades, the de facto practice has been to build analytical query engines as general-purpose systems (e.g., DuckDB [70] and ClickHouse [73]): a fast and trusted engine takes years of engineering and testing [48], so traditional engines are general-purpose, serving all workloads. However, generality has costs. Every query pays a generality tax [85] (i.e., runtime interpretation of schemas and types, generic data representa-tions, and abstraction layers) that its workload never needs. Many engines have grown into large legacy codebases that are hard to extend [48] and hard to keep correct [9, 61]. Specializing an engine to its workload has long promised to eliminate these costs. The gain comes from what the engine knows in advance: given the schema, queries, and data charac-teristics, a specialized engine can remove unused code paths, tailor storage layouts to the queries, and select algorithms that 2Listing 1. Input to generate specialized engines   
+
+> CREATE TABLE lineitem ( Input Schema (S) l_extendedprice DECIMAL(15,2) NOT NULL, l_quantity DECIMAL(15,2) NOT NULL, l_tax DECIMAL(15,2) NOT NULL, l_discount DECIMAL(15,2) NOT NULL, l_shipdate DATE NOT NULL, l_returnflag CHAR(1) NOT NULL, l_linestatus CHAR(1) NOT NULL); SELECT l_returnflag, l_linestatus, Input Query (Q) SUM(l_quantity) AS sum_qty, COUNT(*) AS count_order, SUM(l_extendedprice) AS sum_base_price, AVG(l_quantity) AS avg_qty, SUM(l_extendedprice * (1 - l_discount)) AS sum_disc_price, SUM(l_extendedprice * (1 - l_discount) * (1 + l_tax)) AS sum_charge, AVG(l_extendedprice) AS avg_price, AVG(l_discount) AS avg_disc FROM lineitem WHERE l_shipdate <= DATE ’1998-12-01’ - INTERVAL ’100’ DAY GROUP BY l_returnflag, l_linestatus ORDER BY l_returnflag, l_linestatus;
+
+are efficient (or even correct) only for that workload. Prior work has explored this idea at different levels: query compil-ers generate query-specific code [62, 74, 78]; VOILA [31], Excalibur [32], and sub-operator frameworks [11,43] generate workload-specialized engines from hand-crafted abstractions; Chestnut [88] generates application-specific data layouts. Un-fortunately, specialized engines never went mainstream be-cause few workloads can justify the engineering effort [85]. Modern LLMs [7,22,67] and coding agents [5,29,66] have removed the engineering barrier to specialized engines. They can write code at massive scale, iterate tirelessly on feedback, and reason about what they build; they have already been used to build complex, performance-critical systems, from compilers to file systems and serving stacks [3, 14, 44, 54, 55, 90], as well as analytical engines [85]. Consider a retailer whose analysts run the same reports every day: instead of using a general-purpose engine, an engine can be built for exactly those reports. Any workload of repetitive, templated queries [48] can be served this way. Early results suggest that this approach is promising [48, 83, 85, 96]: Bespoke OLAP generates an engine within minutes to hours and achieves an 11 .17 × speedup over DuckDB on TPC-H, with per-query speedups from 2 .83 × to 102 × [85]; GenDB reports 2 .4×
+
+over DuckDB on five TPC-H queries [48]. Existing systems commonly realize agentic specialization as a specialization loop (or loop for short) [48, 85], in line with the common practice of driving coding agents with loops that pair a goal with verification and stopping rules [58]. Fig-ure 1(a) shows such a loop. Consider a wholesale supplier that wants an engine specialized for queries like TPC-H Q1 [82] which is a representative analytical workload, as shown in Listing 1. Given the schema and query, the agent designs storage layouts, auxiliary data structures, and execution strate-gies, and generates an engine. In each iteration, the agent then produces a candidate, validates its results against a reference engine (e.g., DuckDB) on validation datasets, and measures its performance. A candidate that passes validation and runs faster is retained; otherwise, it is reverted. The last retained candidate becomes the specialized engine. However, the loop merely replicates (and accelerates) how engines have always been built: write code, test against a trusted reference, measure, and iterate. But agents produce code far faster than humans can inspect it, and demand may grow from one engine to thousands, one per workload. Thus, the practice itself must evolve: beyond putting LLMs in the loop, it must make the essence of specialization explicit .
+
+## 2.2 Assumptions: The Unspecified Essence of Specialization 
+
+Our key insight is that assumptions are the essence of special-ization. A specialized engine is fast because it takes shortcuts that a general-purpose engine cannot (e.g., a narrower type, or an omitted check), each valid only under an assumption about its inputs. Yet in existing agentic loop designs, these assumptions are never specified: the agent infers them from the schema, queries, and data it happens to observe. As a result, whether a specialization is right or wrong is decided by assumptions that no user has stated. Following prior work and for fair comparison, we use TPC-H as a running example throughout the paper. However, A CES ’s design is general, and can generate specialized engines for various workloads. 
+
+2.2.1 The Power of Making the Right Assumptions 
+
+Making the right assumptions can lead to significant speedups. For example, TPC-H Q1 groups lineitem rows by l_returnflag and l_linestatus and computes sums and averages of quantities and prices. Suppose the supplier knows two properties of its data in Figure 1(c): D1, the two grouping columns take only three and two values; D2, quantities are in-tegers in [1, 50 ], and prices, discounts, and taxes are bounded. Neither follows exactly the schema in Listing 1(S), which only declares CHAR(1) and DECIMAL(15,2) .Each assumption enables an optimization that a general-purpose engine cannot apply. With D1, there are at most six groups, so the engine maps each row directly to one of six aggregate states instead of searching by string pairs. With D2, it replaces wide-decimal operations with exact scaled-integer arithmetic. Figure 1(b) shows the benefit over an agent-generated engine that exploits neither: 1 .09 × with D1, 8 .75 ×
+
+with D2, and 14 .95 × with both. By leveraging two simple data properties, a specialized engine can improve performance by over an order of magnitude. 
+
+2.2.2 The Perils of Implicit Assumptions 
+
+In existing agent systems, implicit assumptions are chosen by the agent, instead of the user. The engine relies on whatever the agent has picked, which (1) may not fully utilize what the user would permit and/or (2) can be what the user would not permit. Existing loop designs do not align these two aspects by only validating the generated engine against the reference engine. So a property permitted by the user is indistinguish-able from one that merely happens to hold. Agents’ tendency toward reward hacking (passing checks instead of meeting the intent [95]) exacerbates the problem. These two aspects can differ in two ways, leading to two pitfalls. 
+
+Under-specialization. The engine does not exploit an as-sumption that the user permits. The generated engine is cor-rect, but slower than it should be. For example, a TPC-H Q1 3Table 1. Summary of data properties in RelAM, with example ASL predicates.                                
+
+> Scope Predicate φDescription Example φ
+> Value ∀r∈R(I):P(r.c)A column value r.cin each row lineitem.l_quantity IN [1, 50]
+> Row ∀r∈R(I):P(r)Multiple columns in a single row rlineitem.l_shipdate <= lineitem.l_receiptdate
+> Table P(R(I)) All rows of a single relation R(I)ROW_COUNT(q1::shipped) <= 6000000
+> Cross-Table P(R1(I), . . . , Rk(I)) Matching rows across joined relations lineitem JOIN orders ON lineitem.l_orderkey = orders.o_orderkey REFERENCES
+
+engine generated with GPT-5.6-Sol retains dynamic group searches over string pairs and general-purpose decimal arith-metic, even though the data satisfies D1 and D2. Yet the input does not specify that these properties would be permitted. The 14 .95 × speedup is thus missed silently : the engine passes val-idation, and the loop reports nothing. 
+
+Over-specialization. The engine relies on an assumption that the user does not permit [55]. The generated engine is fast, but wrong on inputs that the user considers valid. Figure 1(d) gives two examples. One engine (generated with Grok 4.6) relies on U1 (i.e., every l_shipdate falls within a fixed range) to precompute aggregates into a date-indexed array. A row shipped on 1969-12-31 conforms to the schema, D1 and D2, yet it triggers an out-of-bound access and crashes the engine. Another (generated with Claude Opus 4.8) is more ex-treme by using validation data as output. Relying on U2 (i.e., 
+
+lineitem never changes), the generated engine embeds the Q1 result of the validation dataset and returns it for any input. Appending a row should increment count_order by one, but the engine returns the old count. Yet both pass validation. 
+
+Summary. Both pitfalls share the same root cause: assump-tions are not specified. So neither the user nor the loop knows how much specialization should be done, or where special-ization should stop. Worse, some assumptions may not even be concrete in the user’s mind, so they are not yet present in prior literature that agents draw on. We advocate that assumptions be specified explicitly as a first-class input to specialization alongside input schema and queries. Doing so can (1) make the user and the agent aware of what the engine may rely on, (2) define correctness over all inputs that satisfy the assumptions, not just the valida-tion data, and (3) check whether the engine actually exploits each assumption. To sustain the agents’ development speed, assumptions must be cheap to state and automatic to check. 
+
+## 3 Specifying Assumptions with RelAM 
+
+We now present a framework based on the relational assump-tion model (RelAM, Figure 2), which defines assumptions as unambiguous, machine-checkable predicates over work-load relations (§3.1). Together with the schema and query, RelAM assumptions form a specialization contract drawing a 
+
+specialization boundary (§3.2). This boundary induces two properties, in-domain correctness and assumption exploita-tion (§3.3), which A CES checks in §4. The framework covers data properties, and we leave assumptions on hardware and runtime environments for future work.                                                          
+
+> ¬S(I)In-Domain Out-of-Domain
+> Data Satisfying Schema: S(I)
+> Valid Domain: S(I)∧A(I)S(I)∧ ¬ A(I)
+> ¬S(I)In-Domain ( ∀I)Slack Witness ( ∃I)S∧ ¬ A−i
+> Specialization Boundary
+> S(I)∧A(I)S(I)∧A−i(I)∧ ¬ Ai(I)
+> Reference engine Qq
+> Reference specification ˆ︁ Qq
+> Refined specification ˆ︁ Eq
+> Specialized engine Eq
+> 123ˆ︁
+> Qq(I)≡Qq(I)
+> model-derived tests, one-time human review ˆ︁
+> Eq(I)≡ˆ︁ Qq(I)
+> bounded model checking, optional deductive proof
+> Eq(I)≡ˆ︁ Eq(I)
+> trace and result validation on model-derived tests
+> 1holds across S(I)
+> 4
+> Eq(I)̸≡Qq(I)
+> differential testing on a witness input, mechanism explanation
+> In-Domain Correctness
+> conditions 1–3 imply Eq. (3)
+> Assumption Exploitation
+> witness 4 gives Eq. (5) for Ai
+> Correct Results: Eq(I)≡Qq(I)Eq(I)̸≡Qq(I)
+> §3.2 Contract
+> §3.3 Properties
+> §4.3–4.4 Checks
+
+Figure 2. The RelAM framework: the contract draws the special-ization boundary (top), properties sit on its two sides (middle), and checks 1 – 3 (solid for model checking or proof, dashed for spec-derived tests) and isolated witness 4 establish them (bottom). 
+
+Listing 2. Intermediate relation for TPC-H Q1. 
+
+> WITH shipped AS (SELECT * FROM lineitem WHERE l_shipdate <= DATE ’1998-12-01’ - ...) SELECT l_returnflag, ... FROM shipped GROUP BY ...;
+
+## 3.1 Relational Assumption Model (RelAM) 
+
+RelAM defines an assumption as a predicate over relations, inspired by integrity constraints and data dependencies in re-lational databases [2,15,45]. Our key observation is that every assumption about data, however it is phrased, is a statement about relations. An assumption may concern an input table (e.g., the value range of a column), several input tables (e.g., a foreign-key reference), or an intermediate result of the query (e.g., the row count after a filter). In relational algebra, all three are relations derived from the input data. Formally, for a schema S and a query q, let I denote an input database instance (i.e., a collection of base relations). A rela-tion R(I) is either a base relation in I (e.g., lineitem ), or an 
+
+intermediate relation produced by evaluating a subexpression of q on I (e.g., the lineitem rows that pass the l_shipdate 
+
+filter of Q1, named shipped in Listing 2). Since every inter-mediate relation is fully determined by I, a predicate over it is still a predicate over I. Thus, every RelAM assumption is a 
+
+data property (i.e., a Boolean predicate over I). RelAM organizes predicates into four scopes , by how much of a relation a predicate must see at once (Table 1). These four scopes follow natural relational granularities and apply generally across analytical workloads, supporting classical integrity constraints [2, 45] and quantitative properties for 4specialization. Each scope unlocks optimizations unavailable to general-purpose engines. Value scope. Constrains one column value r.c per row 
+
+r ∈ R(I) (e.g., permitted value sets, ranges, or lossless nar-rower integer types), enabling compact representations and specialized arithmetic (e.g., D1 and D2). Row scope. Relates multiple columns within each row r
+
+independently (e.g., date ordering), simplifying multi-column filters and branches. Table scope. Constrains all rows of R(I) together (e.g., key uniqueness, row-count bounds, or distinct counts), permitting static pre-allocation and fixed-capacity structures. Cross-Table scope. Constrains row matches across joined relations R1(I), . . . , Rk(I) (e.g., foreign keys or bounded join fanout), informing specialized join algorithms and indexes. 
+
+## 3.2 Drawing the Specialization Boundary 
+
+A specialization contract (S, q, A) comprises the schema S
+
+(types, nullability, and keys), the query q, and permitted Re-lAM assumptions A = {A1, . . . , An} that do not alter the re-sults required by q (e.g., Listing 1 with A = {D1 , D2 }). The contract partitions the space of input data in Fig-ure 2(top). Let S(I) denote that I satisfies the schema, and let A(I) = ⋀︁ ni=1 Ai(I). Inputs with ¬S(I) are malformed and excluded. The remaining inputs fall on two sides: 
+
+S(I) ∧ A(I)
+
+⏞ ⏟⏟ ⏞
+
+> in-domain
+
+and S(I) ∧ ¬ A(I)
+
+⏞ ⏟⏟ ⏞
+
+> out-of-domain
+
+. (1) We call the in-domain inputs the valid domain , and the line between the two sides the specialization boundary . A contract is meaningful only if its valid domain is non-empty: 
+
+∃I : S(I) ∧ A(I). (2) To state what the boundary implies, let Qq(I) and Eq(I)
+
+denote the results of q on I from a reference (e.g., DuckDB) and specialized engine. Where Qq(I) succeeds, Eq(I) ≡ Qq(I)
+
+means matching columns, values, and required ordering, and 
+
+Eq(I)̸ ≡ Qq(I) otherwise, including crashes or runtime errors. The boundary has three implications. (1) It is machine-checkable, as evaluating S and A decides a dataset’s side without human judgment. (2) In domain, correctness is owed on every input, not only validation data. (3) Out of domain, correctness is not owed ( Eq may diverge, crash, or stay cor-rect), letting it drop guards and fallbacks. 
+
+## 3.3 RelAM-Induced Properties 
+
+Under the contract, a specialized engine must satisfy two prop-erties, one on each side of the boundary (Figure 2, middle), turning the pitfalls of §2.2.2 into contract violations. (1) In-domain correctness (§3.3.1) is a hard requirement: on every in-domain input, the engine must return the same result as the reference engine, or it is over-specialized . A single in-domain counterexample refutes it, and it can be checked exhaustively within bounds or proved formally. (2) In contrast, assump-tion exploitation (§3.3.2) is existential and rests on evidence, primarily out-of-domain divergence , where violating an as-sumption causes the engine to return a different result or fail (Eq(I)̸ ≡ Qq(I)). Without such divergence, the engine likely does not exploit the assumptions and is under-specialized .
+
+3.3.1 In-Domain Correctness 
+
+In-domain correctness is functional correctness under the precondition S(I) ∧ A(I). It concerns query results only; prop-erties such as isolation under concurrency and crash safety are orthogonal to the contract. On every in-domain input, the engine must return the same result as the reference engine: 
+
+∀I :(︁ S(I) ∧ A(I))︁ ⇒ Eq(I) ≡ Qq(I). (3) An engine is over-specialized if it violates Equation (3), i.e., if some in-domain input I yields Eq(I)̸ ≡ Qq(I). The defi-nition captures any reliance on an unpermitted assumption, which excludes some in-domain input on which the engine may fail. For example, in TPC-H Q1 with A = {D1 , D2 }, the row shipped on 1969-12-31 and the appended duplicate row (§2.2.2) are both in-domain. The engines that rely on U1 and U2 in Figure 1 fail on them and are therefore over-specialized. In-domain correctness provides stronger guarantees than simply agreeing with the reference engine on validation datasets, which is all that existing approaches check. At the same time, it relaxes general-purpose correctness over all of 
+
+S to leave room for specialization. Equation (3) relates two low-level engines, Qq and Eq.Since verifying equivalence directly on engine code is hard due to low-level memory layouts and complex codebases, we place two formal specifications between Qq and Eq as an in-termediate abstraction layer [47, 63, 92] rather than relating their implementations directly (Figure 2, bottom). A reference specification ˆ︁ Qq captures the schema constraints S(I) and the declarative semantics of q without A. A refined specification ˆ︁ 
+
+Eq models the storage layout and the execution algorithms of a specialized engine under A. We write ˆ︁ Qq(I) and ˆ︁ Eq(I)
+
+for the results that they specify on I.ˆ︁ Eq refines ˆ︁ Qq if the two agree on every in-domain input: 
+
+∀I :(︁ S(I) ∧ A(I))︁ ⇒ˆ︁ Eq(I) ≡ˆ︁ Qq(I). (4) With these two specifications, in-domain correctness can be established through three conditions: (1) reference confor-mance , where ˆ︁ Qq agrees with the reference engine Qq on all inputs satisfying S (Figure 2, 1 ), (2) specification refinement ,where ˆ︁ Eq refines ˆ︁ Qq ( 2 ), and (3) implementation confor-mance , where the engine Eq agrees with ˆ︁ Eq in domain ( 3 ). If the three conditions hold, Equation (3) holds. While ˆ︁ Qq declaratively specifies only what output a query produces, ˆ︁ Eq explicitly models how the specialized engine computes it. In particular, ˆ︁ Eq can introduce compressed or precomputed storage that may not retain raw input tables [88], and replace general-purpose relational operators with special-ized execution logic [43, 74, 78]. To allow such specialization freely, Equation (4) constrains only final query results with-out aligning internal states. Formally, this is observational 
+
+5refinement [37, 57], which avoids the retrieve functions [40] and forward simulations [1, 35] required by state-level refine-ment. For Q1 with A = {D1 , D2 }, a specification specialized under D1 and D2 satisfies Equation (4), because S(I) ∧ A(I)
+
+guarantees its grouping and per-row arithmetic preconditions. However, a specification that relies on U1 or U2 does not satisfy Equation (4) because neither U1 nor U2 follows from 
+
+S(I) ∧ A(I).
+
+3.3.2 Assumption Exploitation 
+
+Under-specialization is silent: an engine ignoring an assump-tion still passes every in-domain check. To steer the loop toward unused assumptions, we must know which ones an engine actually exploits. However, in-domain behavior cannot reveal this because every correct engine returns equivalent re-sults, and a speedup may come from general optimizations or only some of the assumptions. Agent reports and code inspec-tion are also unreliable when code mentions an assumption off the critical path. Checking out-of-domain divergence (§3.3) provides such evidence: an engine relying on Ai without a runtime fallback path [72] may diverge when Ai is violated. Let A−i(I) = ⋀︁ j̸ =i A j(I). An isolated exploitation witness for 
+
+Ai begins with a witness input (Figure 2, 4 ): 
+
+∃I : S(I) ∧ A−i(I) ∧ ¬ Ai(I) ∧(︁ Eq(I)̸ ≡ Qq(I))︁ . (5) That is, Equation (5) seeks an input that conforms to the schema and all other assumptions, violates only Ai, and causes the specialized engine to diverge from the reference engine. For example, a Q1 engine that maps the two grouping keys into a 6-entry array has a witness for D1: an input satisfying 
+
+S and D2 with a 7th key combination. The witness is existential by design due to the slack in Figure 2: a violating row may be filtered out before reach-ing specialized code, or a value just outside range (e.g., 51 for [1, 50 ]) may still fit the chosen type (e.g., uint8_t ). In the slack, Eq(I) ≡ Qq(I) still holds, and forcing failure there would require runtime checks defeating specialization. Nor is a divergence sufficient by itself. An out-of-domain input may also diverge for a reason unrelated to Ai (e.g., a bug, an early crash, or a default value). A witness therefore pairs the input with a mechanism explanation , which traces the di-vergence to the specialized data structure, data representation, execution logic, or omitted check that exploits Ai.Not every exploited assumption admits such a witness, so we define three levels of decreasing credibility. Level 1: isolated witness. The witness is an input satisfy-ing Equation (5), together with its mechanism explanation. Vi-olating Ai alone isolates it from the other assumptions, which makes this the most credible level. Level 2: joint witness. The witness applies when assump-tions are exploited together, or when Ai is implied by S and 
+
+A−i, so that no input violates Ai alone. For a minimal cou-pled subset S ⊆ A with Ai ∈ S and |S| > 1, it violates every assumption in S at once: 
+
+∃I : S(I) ∧ A−S (I) ∧ AS (I) ∧(︁ Eq(I)̸ ≡ Qq(I))︁ , (6)    
+
+> SPECIFICATION IMPLEMENTATION
+> Reference Spec Generation Refined Spec Generation Specialized Engine Implementation Reference Engine
+> Refinement Verification
+> (Model Checking & Proving)
+> Model Checker & Prover
+> Reference Conformance
+> (Model Checking & Review)
+> Implementation Conformance
+> (Trace Validation)
+> Test Case Validation
+> User Input Schema Input Queries Input Assumptions
+> Refinement-Based Verification §4.3
+> Candidate Optimization Design Assumption Exploitation Witness Witness Search
+> (Differential Testing)
+> Verified? else Revert
+> Current Engine
+> (initially the baseline)
+> Witness Gate & Speedup Measure
+> User Configured
+> Pass & Improved? Retain else Revert
+> Specialized Engine Witness Report
+> §4.4 Witness-Guided Optimization
+> generated by the agent (LLM) check run by Aces (§5) controlled by the user workflow step external tool check
+
+Figure 3. ACES workflow where candidates are iteratively designed, checked by refinement-based verification (top) and optimized using assumption exploitation witnesses (bottom). 
+
+where A−S (I) = ⋀︁ A j /∈S A j(I) and AS (I) = ⋀︁ A j ∈S ¬A j(I). For example, multiple D2 column bounds jointly determine inte-ger widths in per-row arithmetic. Level 3: mechanism witness. The witness is the mecha-nism explanation alone, together with the reason why diver-gence is absent or infeasible. For example, a pre-allocated hash table resizes out of domain, and a 32-bit counter over-flows only after billions of rows. With witnesses, exploitation becomes a property that can be checked. A witness at Level 1 or 2 can be strengthened by requiring k ≥ 1 cases from distinct violation classes (e.g., below the lower bound and above the upper bound), which guards against exploiting only one side of an assumption. A witness level grades the evidence that an assumption is exploited, not the speedup that it brings, which is measured separately (§4.4). An engine exploits A i if it has a witness for 
+
+Ai at one of the three levels, and it is under-specialized to the extent that assumptions in A remain unwitnessed. 
+
+## 4 ACES Specialization Workflow 
+
+ACES is an agent system that uses the two properties (§3.3) to reject over-specialization and report unexploited assumptions. 
+
+## 4.1 Usage and Overview 
+
+Usage. Using A CES requires little beyond what prior loops already ask for. As Figure 3 shows, the user provides a special-ization contract consisting of the schema S, the SQL queries, and the assumptions A declared in the Assumption Specifica-tion Language (ASL, §4.2). As in prior loops in Figure 1(a), the user provides validation and benchmark datasets. The only manual step is a one-time review of the reference specifica-tion (§4.3), which confirms that it captures the semantics of the queries. The agent performs all the remaining work (writ-6ing specifications, designing optimizations, implementing the engine, and constructing witnesses). A CES produces a spe-cialized engine together with a witness report , which records the assumptions in A that the engine exploits. 
+
+Overview. ACES keeps the specialization loop (§2.1), but checks each candidate on both sides of the specialization boundary. In prior loops, a candidate is judged on the valida-tion data alone, which says nothing about the inputs beyond it. In A CES , each check examines the engine on a known side of the boundary: in domain for correctness, and out of domain for exploitation. The contract serves the workflow in three ways. First, A CES evaluates A on the validation and bench-mark datasets to confirm that they are in-domain, which also shows that the contract is satisfiable (Equation (2)). Second, ACES translates A into a formal predicate A(I) in a specifi-cation language (e.g., TLA+ [47], Rocq [81], Lean [21], and Dafny [50]). The predicate is the premise for verifying candi-dates and for generating in-domain test inputs. Third, A CES 
+
+negates selected assumptions to generate out-of-domain in-puts, which reveal the assumptions that an engine exploits. These are made possible by the fact that RelAM assumptions are machine-checkable predicates over the input data. The workflow in Figure 3 proceeds in three steps. (1) The agent generates a reference specification , which captures the input queries’ semantics without A and is checked to conform to the reference engine via model checking on bounded test inputs (§4.3). (2) The agent builds a baseline engine that is verified on all inputs satisfying S, again without A. (3) The agent enters the loop and optimizes the engine under A. In each iteration, the agent designs a candidate. Refinement-based verification (upper part, §4.3) checks conditions 2
+
+and 3 in Figure 2(bottom), which together with 1 from step (1) imply in-domain correctness. Witness-guided opti-mization (§4.4) then searches for exploitation witnesses 4 to determine the assumptions that the verified candidate exploits, decides whether the candidate is retained, and steers later iter-ations toward the assumptions left unexploited. Throughout this workflow, A CES ’s deterministic host orchestrator (§5), rather than the agent, accepts or rejects each candidate via verification and performance checks. 
+
+## 4.2 Assumption Specification Language (ASL) 
+
+The input schema and queries are already written in SQL, which can express the workload without ambiguity. A CES also requires assumptions be declared without ambiguity because an assumption declaration should serve both users and tools. The user reads and writes it next to the schema and queries; ACES evaluates it on datasets and translates it into the formal predicate A(I) for verification. While an assumption stated in natural language (e.g., “quantities are small”) is intuitive for users, it can be too ambiguous for the agent to exploit properly. We therefore propose an assumption specification language (ASL) to allow users to declare each assumption unambiguously. ASL specifies the following syntax: 
+
+ASSUME Ai: φ, (7) which binds an identifier Ai to a RelAM predicate φ over one or more relations. For example, the first half of D1 (§2.2.1) can be declared as: 
+
+> ASSUME D1_FLAG: lineitem.l_returnflag IN {"A", "N", "R"}
+
+In ASL, relations are named after the SQL statement that defines them. A base relation is referenced by the name of its input table. An intermediate relation can be referenced as q::r , where r names a subexpression of query q, which is typically a non-recursive common table expression (CTE). For example, Listing 2 (§3.1) names the filtered scan of Q1 as the CTE shipped . q1::shipped then denotes the rows that pass the l_shipdate filter before grouping. We leave more detailed examples to Appendices A.1 and A.2. 
+
+## 4.3 Refinement-Based Verification 
+
+ACES performs refinement-based verification to check in-domain correctness for a generated engine. This leads to two challenges. (1) The specified engine properties cover every in-domain input, but a test can cover only the inputs that it runs. (2) The agent generates both the specifications and the engine, so neither can be trusted blindly. A CES addresses both challenges by checking three conditions below with tools independent of the agent’s judgment: a model checker, a prover, an engine test runner, and the reference engine. This design is not tied to one verification tool. Specification refinement can be model-checked exhaustively within bounds, reporting counterexamples, or proved for unbounded inputs at higher cost. We present the former and evaluate both in §5.5. 
+
+Anchoring semantics (reference conformance 1 ). Ev-ery later check is relative to the reference specification ˆ︁ Qq,so an error in it would silently pass through. A CES there-fore validates ˆ︁ Qq before any optimization. After the agent generates ˆ︁ Qq from S and q (including the intermediate rela-tions that ASL assumptions refer to), a model checker gener-ates test cases from its reachable states [13, 80], and the test runner executes each case on the reference engine to check ˆ︁ 
+
+Qq(I) ≡ Qq(I) [20]. The user then reviews ˆ︁ Qq once, confirm-ing that it captures the SQL semantics of q. Since ˆ︁ Qq does not involve A, this condition is checked on all of S(I) and only once, and every candidate reuses it. 
+
+Covering valid domain (specification refinement 2 ). Acandidate must be correct on all in-domain inputs, yet its design may share little with the declarative query. A CES re-solves this issue at the specification level. For each candi-date, the agent refines ˆ︁ Qq into a refined specification ˆ︁ Eq that models the candidate’s storage layout and execution algo-rithm [12, 24, 36, 41, 75]. A CES then checks Equation (4) with 
+
+A(I) translated from ASL as the premise [27,39,42,45,84,89] (Appendix B.1). Bounded model checking (e.g., TLC in TLA+ [91]) evaluates the equation exhaustively on bounded in-domain inputs and reports any counterexample. Deductive 7proving (e.g., TLAPS [3, 18]) can additionally establish it for unbounded inputs. Because the refinement is observational, the checker compares results only, however far the candidate departs from the reference. A candidate that relies on an unpermitted assumption (e.g., U1 or U2 for Q1) is rejected because it cannot establish refinement from A(I).
+
+Binding code to specification (implementation confor-mance 3 ). A verified specification says nothing about the code that the agent writes next. A CES binds the two by check-ing implementation conformance [16, 17, 33]. The model checker generates in-domain test cases from the reachable states of ˆ︁ Eq. The test runner executes them on Eq, recording traces of its intermediate states. The model checker then re-plays each trace step by step against the transitions of ˆ︁ Eq [79], which exposes any step where the code deviates from the veri-fied design (Appendix B.2). The runner also executes them on the reference engine to check Eq(I) ≡ Qq(I) end to end [34]. Passing both checks yields a verified candidate. 
+
+Putting the conditions together. Checking the above three conditions covers Equation (3) with varying degrees of guar-antees: specification refinement is exhaustive within bounds and optionally proved, whereas both reference and implemen-tation conformance checks rest on specification-derived tests. Reference conformance is established once. The other two conditions are checked for every candidate, so a candidate en-ters witness-guided optimization (§4.4) only after it is verified for in-domain inputs. 
+
+## 4.4 Witness-Guided Optimization 
+
+ACES uses exploitation witnesses (§3.3.2) to tell which assumptions a candidate exploits, and couples them with performance-guided search [65, 85, 90] to decide what to retain and what to try in the next iteration. 
+
+Designing before verifying. Since verification is costly and a specification cannot predict the speed of low-level code, each iteration starts with a design step without verification. Guided by profiles of the current engine, the assumptions A, and the witness reports of prior iterations, the agent explores candidate designs (i.e., storage layouts, compact data representations, and execution logic without out-of-domain fallback paths) and benchmarks prototypes against the current engine. Only the most promising design goes through refinement-based verification (§4.3), which yields a verified ˆ︁ Eq and Eq.
+
+Finding witnesses. A witness input is hard to find: it must violate one assumption, satisfy everything else, and reach the specialized code rather than the slack. A CES narrows the search with the mechanism. The agent first explains how an assumption shapes storage capacities, data type ranges, or execution logic in ˆ︁ Eq and Eq. Witness search then targets that mechanism, combining agent-constructed data transforma-tions [61] with model-checking counterexample search over ˆ︁ 
+
+Eq [28, 39] to generate inputs that satisfy S(I) and violate only Ai (or a coupled subset S, Appendix B.3). Each input runs on both Eq and the reference engine (i.e., differential test-ing [9,96]); a crash or a divergent result through the explained mechanism is a witness (Figure 2, 4 ). If an input falls in the slack, the agent strengthens the violation beyond the natural range of the specialized representation; if divergence is absent or infeasible, it records a Level 3 witness. For example, in TPC-H Q1, the search finds an input with a 7th grouping-key combination for D1 (Level 1), and out-of-range numeric val-ues that overflow scaled-integer arithmetic for D2. The results form the witness report, which records the witness level of each exploited assumption and marks the rest as unwitnessed. 
+
+Retaining candidates. A candidate is retained only if it is both attributable and faster. Attribution is checked by a wit-ness gate , which the user configures with a minimum witness level and a case count k ≥ 1 ( k = 1 suffices in practice as one representative case): the gate rejects a candidate if any assumption that it exploits falls below this threshold. Unwit-nessed assumptions are exempt, so an iteration may specialize on a subset of A or apply a general optimization. Speed is checked next on the benchmark datasets: a candidate whose speedup over the current engine meets the threshold becomes the new current engine. Otherwise, the workflow reverts. 
+
+Closing the loop. The witness report tells the next iteration where to look. Its unwitnessed assumptions are the remaining opportunities, and steer the next design toward them (e.g., toward the scaled-integer arithmetic of D2 after the six-entry grouping array of D1 is retained). When optimization con-verges, A CES outputs the specialized engine and a witness report of the assumptions that its performance relies on. 
+
+## 5 Evaluation 
+
+We evaluate A CES via four questions: (1) Does verification prevent over-specialization (§5.1)? (2) Does witness guid-ance mitigate under-specialization (§5.2)? (3) Do they yield end-to-end speedups across data scales (§5.3)? (4) What time and cost do they incur (§5.4)? We also analyze iterative op-timization, deductive proofs, witness ablation, Full TPC-H, and human effort (§5.5). 
+
+Implementation. We implement A CES in Python atop the Copilot and Claude Agent SDKs [4, 30], with a deterministic host orchestrator for verification, performance checks, and Git rollback. Our prototype uses TLA+ for checking, trace replay, and proofs, and builds hot-reloaded C++ libraries over Arrow with sanitizer and trace modes [85] (Appendix C). 
+
+Hardware and software. We perform experiments on an instance with a 24-vCPU AMD EPYC 7V13 CPU and 232GB memory running Ubuntu 24.04 LTS and Python 3.12. We use GCC 15.3.0 for engine compilation, Arrow and Parquet 26.0.0 for input data, DuckDB 2.0.0 as the reference engine, and TLC 2026.11.02.164701 and TLAPS 1.5.0 for verification. 
+
+Datasets and queries. We specialize on TPC-H [82] at scale factor 1 (SF1) and evaluate multi-query engines across SF1– SF50 without re-specialization. Cross-model evaluation cov-ers five queries (Q1, Q3, Q11, Q16, Q21) spanning aggrega-tion, multi-table joins, distinct counting, and scalar/correlated 8Table 2. In-domain pass rates across queries and models (B: Bespoke, B(C): Bespoke (C), B(A): Bespoke (A)). A CES passes 100% across all 36 engines, whereas 17/108 baseline engines fail (6 B, 4 B(C), 7 B(A)).                                                                                                                                                                 
+
+> Model Q1 (1,257 cases) Q3 (1,319 cases) Q11 (1,182 cases) Q16 (1,391 cases) Q21 (1,365 cases) Multi-Query (6,426 cases) BB(C) B(A) ACES BB(C) B(A) ACES BB(C) B(A) ACES BB(C) B(A) ACES BB(C) B(A) ACES BB(C) B(A) ACES
+> Opus-5.5 (max) 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 99.8% 100% 99.8% 100% Opus-5.5 (high) 100% 100% 100% 100% 100% 100% 99.1% 100% 94.7% 100% 94.7% 100% 100% 100% 100% 100% 100% 100% 100% 100% 92.9% 100% 95.1% 100% GPT-6-Astra (max) 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% GPT-6.1-Sol (high) 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% GPT-6-Luna (high) 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% 100% Grok 4.7 (high) 100% 100% 100% 100% 91.1% 96.1% 96.1% 100% 100% 94.7% 97.5% 100% 100% 97.8% 100% 100% 99.3% 100% 100% 100% 20.0% 96.2% 93.4% 100% Model
+> Opus-5.5 (max) Opus-5.5 (high) GPT-6-Astra (max) GPT-6.1-Sol (high) GPT-6-Luna (high) Grok 4.7 (high)
+
+Q1 (| A| = 10)                                               
+
+> Bespoke
+> IJM G U
+> 64646473
+> 10
+> 244
+> Bespoke (C)
+> IJM G U
+> 6464
+> 10 10 10
+> 253
+> Bespoke (A)
+> IJM G U
+> 648233134312
+> 10
+> 253
+> ACES
+> IJM G U
+> 441152124312431244114411
+
+Q3 (| A| = 9)                                   
+
+> Bespoke
+> IJM G U
+> 45432452727216
+> Bespoke (C)
+> IJM G U
+> 542799918
+> Bespoke (A)
+> IJM G U
+> 456327722727
+> ACES
+> IJM G U
+> 818171181621531
+
+Q11 (| A| = 9)                                   
+
+> Bespoke
+> IJM G U
+> 144216271827324
+> Bespoke (C)
+> IJM G U
+> 2727991836
+> Bespoke (A)
+> IJM G U
+> 72225637112727
+> ACES
+> IJM G U
+> 72819951372
+> Model
+> Opus-5.5 (max) Opus-5.5 (high) GPT-6-Astra (max) GPT-6.1-Sol (high) GPT-6-Luna (high) Grok 4.7 (high)
+
+Q16 (| A| = 8)                                 
+
+> Bespoke
+> IJM G U
+> 5324244538431
+> Bespoke (C)
+> IJM G U
+> 4453888233
+> Bespoke (A)
+> IJM G U
+> 251161626217242
+> ACES
+> IJM G U
+> 8887161162
+
+Q21 (| A| = 11)                                 
+
+> Bespoke
+> IJM G U
+> 4747
+> 11
+> 47
+> 11
+> 317
+> Bespoke (C)
+> IJM G U
+> 4738
+> 11 11 11
+> 110
+> Bespoke (A)
+> IJM G U
+> 5613765164472144
+> ACES
+> IJM G U
+> 7492
+> 10 1
+> 10 18392
+
+Multi-Query (5 Queries) (| A| = 28)                                              
+
+> Bespoke
+> IJM G U
+> 16 12 13 15 16 12
+> 424
+> 226
+> 32617
+> Bespoke (C)
+> IJM G U
+> 11 17
+> 110 17
+> 523
+> 523 28
+> 919
+> Bespoke (A)
+> IJM G U
+> 213 13
+> 4314 7943111 15 13
+> 12520
+> 7597
+> ACES
+> IJM G U
+> 18 28
+> 18 28
+> 19 27
+> 18 3793313 12 5110
+
+Exploited: Isolated ( I), Joint ( J), Mechanism ( M) Guarded ( G) Unwitnessed ( U) Zero 
+
+Figure 4. Assumption exploitation across all 144 engines. Categories show witness levels (I, J, M), guarded runtime-checked paths with fallbacks (G), and unwitnessed (U). Multi-query reports the highest rank across five queries (I >J>M>G>U). 
+
+subqueries under single-query (one engine per query) and 
+
+multi-query (one shared engine) settings, plus Full TPC-H 
+
+(one shared engine for all 22 queries, §5.5). 
+
+Assumptions. We derive ASL assumptions A across all four RelAM scopes (Appendix D), where |A| counts assumptions per workload. Single-query uses |A| = 8–11 each (47 in total at SF1). Multi-query deduplicates these to |A| = 28 scale-invariant assumptions, omitting scale-dependent row-count and key-range bounds, while Full TPC-H reaches |A| = 36 with six predicates on query-local intermediate relations. 
+
+Models and baselines. We run six configurations of five frontier LLMs via GitHub Copilot: Opus-5.5 (high, max), GPT-6-Astra (max), GPT-6.1-Sol (high), GPT-6-Luna (high), and Grok 4.7 (high), using Gemini 4 Carbon (high) for wit-ness search. 1 Following Bespoke OLAP [85], all engines run single-threaded in memory and optimize end-to-end runtime (storage construction plus query execution, excluding disk Parquet loading) for up to five iterations per query. Shared multi-query engines build storage once before running all queries. By default, A CES uses bounded model checking (de-ductive proofs in §5.5), a 2% speedup retention threshold, and a Level 3 witness gate requiring a valid mechanism ex-planation for every exploited assumption (and k = 1 verified divergence case for any Level 1–2 witness). We compare against DuckDB and three Bespoke OLAP variants examin-ing prompt-level guidance: (1) Bespoke , the default setting without A; (2) Bespoke (C) , conservative prompting prioritiz-ing correctness over speed; and (3) Bespoke (A) , supplying ACES ’s A in the prompt without verification. 
+
+Evaluation methodology. We evaluate all workflows fairly with AssumeEval, a standalone white-box differential testing 
+
+> 1
+
+GPT and Claude frequently refuse white-box counterexample and wit-ness search under cybersecurity guardrails against malicious exploits. 
+
+tool [61,71] (Appendix E). AssumeEval compiles each engine with sanitizers and uses Gemini 4 Carbon (high) to generate in- and out-of-domain cases exposing over-specialization and divergence. It validates each input against S and the target condition in A, compares results against DuckDB, and pools valid in-domain cases per workload into a shared suite cover-ing inputs beyond uniform TPC-H data. 
+
+## 5.1 In-Domain Correctness 
+
+Overall pass rates. All 36 A CES engines pass 100% of in-domain test cases with no wrong results or crashes, whereas 17 of 108 baseline engines (15.7%) fail (Table 2): 6/36 for Be-spoke, 4/36 for Bespoke (C), and 7/36 for Bespoke (A). Fail-ures intensify with workload complexity, rising from 10/90 (11.1%) on single-query (all on join or subquery workloads Q3, Q11, Q16, and Q21 rather than Q1) to 7/18 (38.9%) on multi-query as shared storage propagates unpermitted assump-tions across queries. Models also diverge sharply: conserva-tive GPT baselines pass all in-domain cases at the expense of speed (§5.3), whereas aggressive Grok 4.7 (high) and Opus-5.5 (high, max) incur failures, including 11 each for Opus-5.5 (max) on multi-query Bespoke and Bespoke (A). 
+
+Limits of prompt-level guidance. Conservative prompting in Bespoke (C) eliminates Opus-5.5 failures, yet Grok 4.7 (high) still fails on four workloads (244/6,426 on multi-query) and regresses on Q11 and Q16 where default Bespoke passed. Conversely, supplying A in Bespoke (A) increases failing engines from 6/36 to 7/36, failing on Opus-5.5 (high) Q3 and Grok 4.7 (high) Q11 where Bespoke passed. Without verifica-tion, prompting with A invites bolder optimizations without preserving in-domain correctness, showing that prompting alone cannot enforce the specialization boundary. 
+
+Root causes and verification. The 17 failing baseline en-9B B(C) B(A) ACES                      
+
+> 010 20 30
+> Speedup over DuckDB
+> 1
+> Q1
+> BB(C) B(A) ACES
+> Q3
+> BB(C) B(A) ACES
+> Q11
+> BB(C) B(A) ACES
+> Q16
+> 31.5
+> BB(C) B(A) ACES
+> Q21
+> BB(C) B(A) ACES
+> Multi-Query
+> Opus-5.5 (max) Opus-5.5 (high) GPT-6-Astra (max) GPT-6.1-Sol (high) GPT-6-Luna (high) Grok 4.7 (high) Has in-domain failures
+
+Figure 5. End-to-end speedup over DuckDB at SF1 across queries and models (B, B(C), B(A) as in Table 2). The dashed line marks DuckDB parity (1 ×), and red markers denote engines with in-domain failures. 
+
+gines silently adopt four recurring unpermitted assumptions. Eight return wrong results by trimming trailing spaces from 
+
+CHAR columns or assuming sorted inputs for merge joins, while nine suffer runtime errors by assuming non-empty tables or strings (null-pointer crashes) or narrow key ranges in multi-query indexes (overflows on extreme 64-bit keys). A single empty table in shared storage causes over 5,100 failures for Grok 4.7 (high) on multi-query Bespoke, and 64-bit keys trig-ger overflows even on Opus-5.5 (max). Refinement-based verification prevents both across two layers: specification re-finement over S(I) ∧ A(I) rejects designs relying on trimmed strings, sorted inputs, or narrow keys, while trace validation catches C++ deviations from the verified specification, such as omitted empty-input checks, before retention. 
+
+## 5.2 Assumption Exploitation 
+
+Exploitation coverage. Figure 4 summarizes assumption exploitation across all 144 engines. Under single-query spe-cialization, A CES exploits 242 of 282 assumptions across the six models (85.8%), including 234 isolated or joint wit-nesses (83.0%) and zero guarded assumptions, versus 8.2%, 1.8%, and 21.6% for Bespoke, Bespoke (C), and Bespoke (A). Under multi-query specialization, A CES exploits 114 of 168 assumptions (67.9%, 111 isolated or joint, one guarded), com-pared with 3.0%, 0.6%, and 26.8% for the baselines. Multi-query exploitation is lower mainly because omitting scale-dependent key ranges removes fixed-size direct lookup arrays and reduces foreign-key exploitation. Across models, A CES 
+
+exploits 80.9%–91.5% of single-query and 53.6%–75.0% of multi-query assumptions, lifting GPT-6-Luna (high) from 8.5% under Bespoke (A) to 80.9%. 
+
+Limits of prompt-level assumptions. Prompting with A
+
+alone leaves engines under-specialized and heavily guarded. Across all 450 assumptions, Bespoke (C) lowers exploitation to 1.3%, while Bespoke (A) exploits 23.6% and leaves 32.2% guarded: Opus-5.5 (max) guards 27/47 single-query assump-tions (exploiting two), while GPT-6.1-Sol (high) guards 15/28 multi-query assumptions with 13 unwitnessed. 
+
+Guarded paths vs. witness guidance. Guarded paths intro-duce both correctness and performance drawbacks. Maintain-ing guarded and fallback code creates boundary bugs, such as an integer overflow inside a guarded layout check for Opus-5.5 (max) on multi-query Bespoke (A). Runtime guards also add column scans and checks and often narrow fast paths to extra implicit assumptions outside A, such as sorted tables or exact four-row part groups, pushing other valid in-domain in-1 10 20 30 50         
+
+> Scale Factor (SF)
+> 12 14 16 18 20 22
+> Speedup over DuckDB  Opus-5.5 (max)
+> Bespoke failed
+> 8910 11 GPT-6-Astra (max)
+> 110 20 30 50
+> Scale Factor (SF)
+> 012
+> Bespoke Bespoke (C) Bespoke (A) ACES
+
+Figure 6. Multi-query speedup across SF1–SF50 (specialized at SF1, default Bespoke aborts from SF20 on Opus-5.5 (max)). 
+
+puts onto slow fallbacks. In contrast, A CES pairs verification with witness-guided optimization to specialize directly on 
+
+A without out-of-domain fallbacks: the witness gate checks genuine assumption use, and the witness report steers later iterations toward unwitnessed assumptions. 
+
+## 5.3 End-to-End Performance 
+
+End-to-end speedup at SF1. In Figure 5, all 30 single-query A CES engines outperform DuckDB by up to 23.90 ×
+
+(9.25 × geometric mean), beating all 30 engines from Be-spoke (3.76 ×) and Bespoke (C) (1.56 ×) and 28 of 30 from Bespoke (A) (4.43 ×, a 2.09 × geometric mean gain). The only two cases where Bespoke (A) exceeds A CES are Q11 and Q16 on Opus-5.5 (max), where it uses guarded fast paths. Under multi-query specialization, A CES beats all baselines across all six models with zero failures, reaching a 7.56 ×
+
+geometric mean speedup (20.75 × on Opus-5.5 (max)) ver-sus 2.59 ×, 1.80 ×, and 3.07 × for Bespoke, Bespoke (C), and Bespoke (A). Conservative prompting in Bespoke (C) leaves 14/36 engines slower than DuckDB. In particular, the three conservative GPT models average 0.42 ×–1.91 × on single-query and 0.35 ×–0.98 × on multi-query across baselines, whereas A CES lifts them to 6.13 × and 4.24 × by turning 
+
+A into specialized storage layouts and execution. 
+
+Speedup at larger scales. ACES ’s SF1-specialized multi-query engines run correctly across SF1–SF50 (Figure 6). On Opus-5.5 (max), Bespoke aborts from SF20, while A CES 
+
+stays correct with speedup tapering from 21.19 × to 14.66 ×:streaming Q1 stays near 21 × and Q3 rises to 17.4 ×, whereas Q11, Q16, and Q21 drop from 13.2 ×–29.1 × to 2.6 ×–13.8 ×
+
+as join and sorting state grows with scale. On GPT-6-Astra (max), A CES holds 8.45 ×–10.36 × across all scales, whereas all three baselines stay at 0.32 ×–1.42 ×. Scale-invariant A
+
+thus sustains strong scaling to SF50, though SF1 tuning leaves join-heavy queries sensitive to scale. 10 Table 3. Specialization time and API cost across models (single-query averages 5 queries, shaded columns show the shared engine).                                                                                                                              
+
+> Model Bespoke Bespoke (C) Bespoke (A) ACES
+> Time (h)  Opus-5.5 (max) 2.7 14.2 2.9 14.1 4.1 18.5 13.6 73.9 Opus-5.5 (high) 0.9 4.7 0.7 2.9 0.9 4.8 6.6 50.0 GPT-6-Astra (max) 1.1 3.0 0.9 2.9 1.2 2.5 11.0 75.8 GPT-6.1-Sol (high) 0.4 1.2 0.4 1.5 0.4 1.4 5.5 56.4 GPT-6-Luna (high) 0.9 2.8 0.5 2.1 0.5 1.7 4.6 30.2 Grok 4.7 (high) 2.0 6.3 2.1 6.1 2.1 6.4 9.8 51.8
+> Cost ($)  Opus-5.5 (max) 44.9 253.2 48.0 281.5 69.2 349.7 191.8 1,028.3 Opus-5.5 (high) 11.3 67.3 9.7 34.7 13.4 52.1 67.5 423.1 GPT-6-Astra (max) 21.4 73.4 14.3 69.3 22.8 69.2 152.6 856.1 GPT-6.1-Sol (high) 1.8 4.9 1.6 6.0 1.7 5.8 19.3 245.2 GPT-6-Luna (high) 0.2 0.7 0.2 0.6 0.2 0.6 7.0 91.1 Grok 4.7 (high) 18.1 87.0 16.7 78.7 16.4 93.5 100.6 497.9 Baseline Iter 1 Iter 2 Iter 3 Iter 4 Iter 5
+> 0510 15 20 25 Speedup over DuckDB
+> 6777676 ms 12.7 ms 9.0 ms 7.2 ms 7.3 ms
+> 6.8 ms
+> Q1 Q3 Q11 Q16 Q21
+> 0510 15 20 25
+> Q1 Q3 Q11 Q16 Q21
+> MC & traces ✓41 ✓42 ✓50 ✓60 skip ✓62 Opus-5.5 (max) GPT-6-Astra (max)
+> (a) (b)
+> Retained speedup Discarded Exploited (of 11) Retained speedup Discarded Exploited (of 11) ACES w/o Witness-Guided Opt.
+
+Figure 7. (a) Iterative optimization of Q21 on Opus-5.5 (max); the bottom row shows the number of conformance cases passed. (b) Ablation of witness-guided optimization on single-query workloads, keeping A and refinement-based verification unchanged. 
+
+## 5.4 Specialization Time and Cost 
+
+Table 3 reports specialization wall-clock time and API cost. ACES takes 4.6–13.6 hours and $7.0–$191.8 per single-query engine (versus 0.4–4.1 hours and $0.2–$69.2 for baselines), and 30.2–75.8 hours and $91.1–$1,028.3 for the five-query shared engine (versus 1.2–18.5 hours and $0.6–$349.7). Un-like unverified baselines, A CES invests this budget in writing and verifying formal specifications, checking trace confor-mance, and building exploitation witnesses across iterations. Cost varies by over an order of magnitude across models, enabling flexible budget–speedup trade-offs: for example, GPT-6.1-Sol (high) averages $19.3 per single-query engine, a tenth of Opus-5.5 (max), while still achieving an 8.73 ×
+
+geometric mean speedup. Because specialization is largely automated with modest one-time human effort (§5.5), and model capability continues improving with falling costs, this upfront investment is well justified. 
+
+## 5.5 System Analysis 
+
+Case study on iterative optimization. Across all 36 work-loads, starting from the assumption-free baseline engine (§4.1), iteration 1 delivers the primary gains with a me-dian speedup of 63.4 × (single-query) and 44.6 × per query (multi-query), while iterations 2–5 compound another 2.12 ×
+
+and 1.67 × by deepening verified exploitation. Figure 7(a) traces this interaction on Q21 with Opus-5.5 (max). From the 675.9 ms verified baseline (41 conformance cases), it-eration 1 replaces hash joins and sorting with a streaming vectorized scan exploiting bounded keys, foreign keys, per-order lineitem caps, and unique supplier names, yielding six isolated witnesses. Because A does not assume sorted inputs, model checking over S(I) ∧ A(I) enforces a verified path for unsorted tables, and trace validation replays 42 spec-derived 99.3% Bespoke 99.9% Bespoke (C) 99.7% Bespoke (A)       
+
+> 100% ACES
+> In-Domain (7,850 cases) I
+> 1226 29
+> J
+> 21
+> M
+> 1
+> G
+> 13 2
+> U
+> 20 34 67
+> Assumptions ( || = 36 )
+> 0246810
+> Speedup over DuckDB
+> 1.46× 1.37× 1.52×
+> 8.22 ×
+
+Figure 8. Full TPC-H specialization on GPT-6.1-Sol (high). One shared engine spans all 22 queries and 36 assumptions (224.7 h, $484.2, and 7,850 pooled in-domain cases). 
+
+cases. Guided by the witness report, iterations 2 and 3 add a 32-bit two-segment scan under the single-byte order-status domain (reaching seven isolated witnesses) and replace full orders scans with interpolated lookup plus a verified binary-search fallback for non-uniform keys, growing trace validation to 50 and 60 cases. In iteration 4, the design step rejects a slower prototype upfront and skips verification. Finally, itera-tion 5 compresses supplier membership into a 2 KB bitmap under the supplier-key bound, verified across 62 cases to reach 6.8 ms (98.9 × over baseline, 18.9 × over DuckDB). 
+
+Deductive proofs of specification refinement. We eval-uate optional deductive proving with TLAPS on all five single-query specifications for Opus-5.5 (max). Across all five queries, A CES automatically proves observational re-finement in Equation (4) over unbounded in-domain inputs 
+
+S(I) ∧ A(I). Each proof organizes modular lemmas across 20–89 TLA+ modules, discharges 5,441–13,352 TLAPS obli-gations with no omitted steps, and passes A CES ’s automated audit checking that proved theorems match the original spec-ifications and goals. This proof step adds 30.5–97.1 hours and $197.0–$471.9 per engine beyond specialization ($197.0 on Q1 to $351.9–$471.9 on join-heavy Q11, Q16, and Q21), with roughly 75% of wall-clock time spent in TLAPS proof checking. Users can thus upgrade specification refinement from bounded checking to an unbounded formal proof when needed. Note that these proofs verify refinement from ˆ︁ Qq to ˆ︁ 
+
+Eq rather than C++ Eq end to end; we discuss the remaining reference and conformance gaps in §6. 
+
+Ablation of witness-guided optimization. To isolate witness guidance, we disable it while keeping A and refinement-based verification unchanged across all five single-query workloads for GPT-6-Astra (max) and Opus-5.5 (max) (Figure 7(b)). Without witness feedback, both models fall back to generic optimizations and leave A largely unexploited. On conserva-tive GPT-6-Astra (max), exploitation collapses from 43/47 to 0/47 and geometric mean speedup drops from 10.02 × to 3.86 × (2.59 × slower overall, 5.66 × on Q1). Even on aggres-sive Opus-5.5 (max), exploitation falls from 39/47 to 2/47 with four guarded paths, reducing geometric mean speedup from 18.09 × to 11.66 × (1.55 × overall, 1.26 ×–1.73 × across queries). Thus, verification enforces the boundary, while wit-ness guidance turns A into consistent speedups across models. 
+
+Full TPC-H specialization. To evaluate a realistic full bench-mark, we specialize one shared engine for all 22 TPC-H queries using GPT-6.1-Sol (high), completing offline in 224.7 hours and $484.2 (Figure 8). While every unverified base-11 Table 4. Mean artifact sizes (LOC). Users write 10–53 ASL lines and review ˆ︁ Qq (49–162 query-specific); shaded are automated.                                 
+
+> Workload ASL Ref. Spec Refined Spec Engine C++
+> Q1 18 380 578 1,332 Q3 15 365 538 1,432 Q11 16 363 519 1,366 Q16 10 331 813 1,922 Q21 18 387 624 1,753 Multi-Query 42 936 3,298 6,131 Full TPC-H 53 2,203 6,937 15,906
+
+line suffers over-specialization, A CES passes all 7,850 pooled in-domain cases without failure. All three GPT-6.1-Sol base-lines, which passed 100% on five queries, now produce 10–53 wrong results under unassumed date values and exact decimal comparisons. On more aggressive Opus-5.5 (high), Bespoke variants degrade further to 137–522 failures, including empty-aggregate null bugs and up to 384 sanitizer crashes from 64-bit key-span overflows during shared storage construction, while leaving 9–15 assumptions guarded. In contrast, A CES exploits 29 of 36 assumptions (80.6%) at Level 1 with zero guarded paths, beating DuckDB on all 22 queries (2.83 ×–22.86 ×,8.01 × geometric mean) with an 8.22 × overall speedup ver-sus 1.37 ×–1.52 × for baselines. 
+
+Human effort vs. automated generation. Human effort in ACES is modest and one-time relative to generated artifacts (Table 4). Users write 10–53 lines of ASL and review the declarative reference specification ˆ︁ Qq once; because ˆ︁ Qq mir-rors SQL semantics rather than execution logic, inspection stays simple (49–162 query-specific lines/query plus schema helpers). Across iterations, refined specifications, specialized C++ code (up to 15.9K lines), conformance checks, and wit-ness searches run without human intervention. 
+
+## 6 Discussion 
+
+Deciding and discovering assumptions. ACES currently relies on the user to decide the assumptions ( A), which can be challenging, as users may not know upfront which data properties hold reliably or pay off. Multiple assumptions can conflict or compete, and tightening the contract narrows the valid domain; for example, scaling from SF1 to SF50 required dropping scale-dependent data properties. Because RelAM predicates are machine-checkable, the same contract can also support agent-assisted assumption discovery and check S(I) ∧
+
+A(I) at data admission, routing violating inputs to a general-purpose engine until the specialized engine is regenerated. 
+
+Reaching end-to-end verification. For in-domain correct-ness (§4.3), specification refinement can be checked exhaus-tively within bounds or proved for unbounded inputs, whereas the other two conditions still rely on human review and test-ing. Reference conformance requires a one-time review of ˆ︁ Qq
+
+and bounded tests against Qq; implementation conformance relies on bounded trace validation rather than a proof over the engine code. Strengthening both conditions requires a reusable formal semantics of SQL for ˆ︁ Qq and verified code generation that carries this guarantee down to Eq.
+
+Strengthening exploitation evidence. Exploitation wit-nesses (§3.3.2) have two limitations. (1) A witness rests on a result divergence outside the boundary. An optimization that stays correct there (e.g., a pre-allocated hash table that resizes) shows no divergence, so its witness falls to Level 3, a mechanism explanation alone. (2) A witness is yes-or-no evi-dence of assumption exploitation, so it says nothing about how much gain the assumption brings, nor about whether a gain measured at SF1 holds elsewhere. Extending witnesses to out-of-domain performance divergence and machine-checkable execution-path evidence is a first step. Attributing a perfor-mance gain to a witness takes one further step, which can benefit from performance reasoning techniques [19, 60, 69]. 
+
+Reducing specialization cost. Verification, deductive prov-ing, and witness search in A CES introduce extra cost in time and tokens. We envision that, as formal verification prolif-erates in agentic development [6, 8], the cost can be further reduced by better context management, and many existing techniques for reducing verification overhead can be applied (e.g., modular specifications and incremental reuse). 
+
+Beyond data properties and analytical engines. ACES cur-rently targets single-threaded, in-memory analytical engines, and RelAM models crisp data properties (either hold or not). Including hardware assumptions and supporting statistical data properties (e.g., data skew and selectivity) remain inter-esting future work. Other systems that trade generality for speed under hidden assumptions can also benefit from our approach of specifying assumptions explicitly, though each needs its own model, as RelAM is relational. 
+
+## 7 Related Work 
+
+Agentic specialization. LLM agent loops now build workload-specialized systems in many areas, yet rely on tests that can overfit [44, 55, 65] or general specifications without assumptions [3, 54, 59, 90]. In databases, they customize com-ponents [56, 83, 86, 96], while whole-engine loops [48, 85] validate only on sampled data. Concurrent proofs [10, 49] keep classic correctness over schema-valid inputs. We are the first to investigate the essence of specialization, introduce assumptions as specification, and develop its techniques. 
+
+Verification and testing. ACES inherits trust in reference en-gines from prior work (§3.3.1), adding a specialization bound-ary on assumptions to classic correctness. Such work verifies compilers, query equivalence, refinement, and extracted spec-ifications [12,16,26,27,38,39,46,75,92], or tests valid inputs with oracles and generated data [52, 61, 76, 94]. A CES instead targets specialization, verifying engines in domain and testing their exploitation out of domain. 
+
+Query optimization. Query optimizers also use assumptions about workloads and data, but only to optimize plans within a general-purpose engine. Cost models and plan hints [51, 53, 68, 77, 87] guide plan choice, and data dependencies [15, 25, 28, 42, 45, 84] enable equivalent rewrites. Both work only at the query-plan level, on fixed storage and operators. A CES 
+
+12 instead uses data properties to build the entire engine from scratch, from storage layouts to execution algorithms. 
+
+## 8 Conclusion 
+
+We presented A CES , an agent system for specializing query engines under a specialization contract based on assumptions as specification . We introduced an abstract relational assump-tion model that expresses assumptions on data properties as machine-checkable predicates, with in-domain correctness, exploitation witnesses, and techniques to check them. Mak-ing workload assumptions explicit, verifiable, and exploitable lays a foundation for agentic engine specialization. 
+
+## References 
+
+[1] Martín Abadi and Leslie Lamport. The existence of refinement mappings. Theoretical Computer Science ,82(2):253–284, 1991. [2] Serge Abiteboul, Richard Hull, and Victor Vianu. Foun-dations of Databases . Addison-Wesley, 1995. [3] Shubham Agarwal, Alexander Krentsel, Shu Liu, Mert Cemri, Audrey Cheng, Rui Meng, Tomas Pfister, Chun-Liang Li, Sylvia Ratnasamy, Aditya Parameswaran, Matei Zaharia, Ion Stoica, and Mohsen Lesani. In-ductive deductive synthesis: Enabling AI to generate formally verified systems. arXiv:2605.23109v1, 2026. [4] Anthropic. Claude Agent SDK. https://github. com/anthropics/claude-agent-sdk-python ,2026. GitHub repository. Accessed 2026. [5] Anthropic. Claude Code. https://github.com/ anthropics/claude-code , 2026. GitHub repository. Accessed 2026. [6] Anthropic. Formalizing Fermat’s Last Theo-rem. https://www.anthropic.com/research/ formalizing-fermats-last-theorem , 2026. Ac-cessed 2026. [7] Anthropic. Introducing Claude Opus 5.5. https://www. anthropic.com/claude-opus-5-5 , 2026. Accessed 2026. [8] Anthropic. LLMs are making formal software verifi-cation feasible at a much larger scale. https://www. anthropic.com/research/formal-verification ,2026. Accessed 2026. [9] Jinsheng Ba and Manuel Rigger. Keep it simple: Testing databases via differential query plans. Proceedings of the ACM on Management of Data , 2(3), 2024. [10] Akhilesh Balasingam, Amadou Ngom, Geoffrey X. Yu, and Tim Kraska. JetStream: Generating veri-fied query accelerators for existing database systems. arXiv:2610.20527v3, 2026. [11] Maximilian Bandle and Jana Giceva. Database tech-nology for the masses: Sub-operators as first-class enti-ties. Proceedings of the VLDB Endowment , 14(11):2483– 2490, 2021. [12] Véronique Benzaken, Évelyne Contejean, Mo-hammed Houssem Hachmaoui, Chantal Keller, Louis Mandel, Avraham Shinnar, and Jérôme Siméon. Translating canonical SQL to imperative code in Coq. 
+
+Proceedings of the ACM on Programming Languages ,6(OOPSLA1):1–27, 2022. [13] James Bornholt, Rajeev Joshi, Vytautas Astrauskas, Brendan Cully, Bernhard Kragl, Seth Markle, Kyle Sauri, Drew Schleit, Grant Slatton, Serdar Tasiran, Jacob Van Geffen, and Andrew Warfield. Using lightweight formal methods to validate a key-value storage node in Amazon S3. In Proceedings of the ACM SIGOPS 28th Sympo-sium on Operating Systems Principles , pages 836–850, 2021. [14] Nicholas Carlini. Building a C compiler with parallel Claudes. https://www.anthropic.com/research/ building-c-compiler , 2026. Accessed 2026. [15] Upen S. Chakravarthy, John Grant, and Jack Minker. Logic-based approach to semantic query optimization. 
+
+ACM Transactions on Database Systems , 15(2):162– 207, 1990. [16] Qian Cheng, Saad Mohammad Rafid Pial, Ruize Tang, Yiming Su, Emilie Ma, Finn Hackett, Ivan Beschastnikh, Yu Huang, and Tianyin Xu. Specula: Scaling formal specifications for autonomous model checking of system code. arXiv:2607.25333v2, 2026. [17] Horatiu Cirstea, Markus A. Kuppe, Benjamin Loillier, and Stephan Merz. Validating traces of distributed pro-grams against TLA+ specifications. In Proceedings of the 2024 International Conference on Software Engi-neering and Formal Methods , pages 126–143, 2024. [18] Denis Cousineau, Damien Doligez, Leslie Lamport, Stephan Merz, Daniel Ricketts, and Hernán Vanzetto. TLA+ proofs. In Proceedings of the 18th International Symposium on Formal Methods , pages 147–154, 2012. [19] Charlie Curtsinger and Emery D. Berger. Coz: Finding code that counts with causal profiling. In Proceedings of the 25th Symposium on Operating Systems Principles ,2015. [20] A. Jesse Jiryu Davis, Max Hirschhorn, and Judah Schvimer. eXtreme modelling in practice. Proceed-ings of the VLDB Endowment , 13(9):1346–1358, 2020. 13 [21] Leonardo de Moura and Sebastian Ullrich. The Lean 4 theorem prover and programming language. In Proceed-ings of the 28th International Conference on Automated Deduction , pages 625–635, 2021. [22] DeepSeek-AI. DeepSeek-V4.1-Flash-1017: Wish-driven programming made real. https://api-docs. deepseek.com/news/news261017/ , 2026. Accessed 2026. [23] John Delaney. Code smells and verification gaps. Com-munications of the ACM, https://cacm.acm.org/ news/code-smells-and-verification-gaps/ ,September 2026. [24] Benjamin Delaware, Clément Pit-Claudel, Jason Gross, and Adam Chlipala. Fiat: Deductive synthesis of ab-stract data types in a proof assistant. In Proceedings of the 42nd Annual ACM SIGPLAN-SIGACT Sympo-sium on Principles of Programming Languages , pages 689–700, 2015. [25] Sriram Dharwada, Himanshu Devrani, Jayant R. Har-itsa, and Harish Doraiswamy. LITHE: A query rewrite advisor using LLMs. In Proceedings of the 29th Interna-tional Conference on Extending Database Technology ,pages 233–246, 2026. [26] Haoran Ding, Zhaoguo Wang, and Haibo Chen. FM-Agent: Scaling formal methods to large systems via LLM-based Hoare-style reasoning. arXiv:2604.11556v2, 2026. [27] Haoran Ding, Zhaoguo Wang, Yicun Yang, Dexin Zhang, Zhenglin Xu, Haibo Chen, Ruzica Piskac, and Jinyang Li. Proving query equivalence using linear inte-ger arithmetic. Proceedings of the ACM on Management of Data , 1(4), 2023. [28] Rui Dong, Jie Liu, Yuxuan Zhu, Cong Yan, Barzan Mozafari, and Xinyu Wang. SlabCity: Whole-query optimization using program synthesis. Proceedings of the VLDB Endowment , 16(11):3151–3164, 2023. [29] GitHub. GitHub Copilot CLI. https://github.com/ github/copilot-cli , 2026. GitHub repository. Ac-cessed 2026. [30] GitHub. GitHub Copilot SDK. https://github.com/ github/copilot-sdk , 2026. GitHub repository. Ac-cessed 2026. [31] Tim Gubner and Peter Boncz. Charting the design space of query execution using VOILA. Proceedings of the VLDB Endowment , 14(6):1067–1079, 2021. [32] Tim Gubner and Peter Boncz. Excalibur: A virtual machine for adaptive fine-grained JIT-compiled query execution based on VOILA. Proceedings of the VLDB Endowment , 16(4):829–841, 2022. [33] Finn Hackett and Ivan Beschastnikh. Trace-linking im-plementations with their verified designs. Proceedings of the ACM on Programming Languages , 9(OOPSLA2), 2025. [34] Finn Hackett, Joshua Rowe, and Markus A. Kuppe. Un-derstanding inconsistency in Azure Cosmos DB with TLA+. In Proceedings of the 45th International Confer-ence on Software Engineering: Software Engineering in Practice , pages 1–12, 2023. [35] Chris Hawblitzel, Jon Howell, Manos Kapritsos, Ja-cob R. Lorch, Bryan Parno, Michael L. Roberts, Srinath Setty, and Brian Zill. IronFleet: Proving practical dis-tributed systems correct. In Proceedings of the 25th Symposium on Operating Systems Principles , pages 1– 17, 2015. [36] Peter Hawkins, Alex Aiken, Kathleen Fisher, Martin Rinard, and Mooly Sagiv. Data representation synthesis. In Proceedings of the 32nd ACM SIGPLAN Conference on Programming Language Design and Implementation ,pages 38–49, 2011. [37] Jifeng He, C. A. R. Hoare, and Jeff W. Sanders. Data refinement refined. In Proceedings of the European Symposium on Programming , pages 187–196, 1986. [38] Mengting He, Shihao Xia, Haomin Jia, Wenfei Wu, and Linhai Song. M2K: Making the model-kernel inter-face explicit for reliable CUDA kernel verification. In 
+
+Proceedings of the ACM SIGOPS 32nd Symposium on Operating Systems Principles , pages 1091–1106, 2026. [39] Yang He, Pinhan Zhao, Xinyu Wang, and Yuepeng Wang. VeriEQL: Bounded equivalence verification for complex SQL queries with integrity constraints. 
+
+Proceedings of the ACM on Programming Languages ,8(OOPSLA1):1071–1099, 2024. [40] C. A. R. Hoare. Proof of correctness of data representa-tions. Acta Informatica , 1(4):271–281, 1972. [41] Gansen Hu, Zhaoguo Wang, Chuzhe Tang, Jiahuan Shen, Zhiyuan Dong, Sheng Yao, and Haibo Chen. We-Bridge: Synthesizing stored procedures for large-scale real-world web applications. Proceedings of the ACM on Management of Data , 2(1), 2024. [42] Zhe Jiang, Zhaoguo Wang, Haoning Lan, Chuzhe Tang, Haoran Ding, Lefeng Wang, Songyun Zou, Zhuoran Wei, Yongcun Liu, Xiang Yu, Yang Ren, Guoliang Li, and Haibo Chen. GRewriter: Practical query rewriting with automatic rule set expansion in GaussDB. Proceedings of the VLDB Endowment , 18(12):4991–5003, 2025. 14 [43] Michael Jungmair and Jana Giceva. Declarative sub-operators for universal data processing. Proceedings of the VLDB Endowment , 16(11):3461–3474, 2023. [44] Keisuke Kamahori, Shihang Li, Simon Peter, and Baris Kasikci. VibeServe: Can AI agents build bespoke LLM serving systems? arXiv:2605.06068v2, 2026. [45] Jan Kossmann, Thorsten Papenbrock, and Felix Nau-mann. Data dependencies for query optimization: A survey. The VLDB Journal , 31(1):1–22, 2022. [46] Hyunho Kwon, Sanggyu Shin, Ju Min Lee, Hoyun Youm, Seungbin Song, Seongho Kim, Hanwoong Jung, Seungwon Lee, and Hanjun Kim. Compiler-runtime co-operative chain of verification for LLM-based code optimization. In Proceedings of the 2026 IEEE/ACM International Symposium on Code Generation and Opti-mization , pages 617–629, 2026. [47] Leslie Lamport. Specifying Systems: The TLA+ Lan-guage and Tools for Hardware and Software Engineers .Addison-Wesley, 2002. [48] Jiale Lao and Immanuel Trummer. Demonstrating GenDB: Instance-optimized and customized query pro-cessing code generation via LLM agents. Proceedings of the VLDB Endowment , 19(12):4602–4605, 2026. [49] Jiale Lao and Immanuel Trummer. Stop handcrafting your engine! GenDB-V: Towards AI-generated and for-mally verified database systems. arXiv:2611.02779v1, 2026. [50] K. Rustan M. Leino. Dafny: An automatic program verifier for functional correctness. In Proceedings of the 16th International Conference on Logic for Pro-gramming, Artificial Intelligence, and Reasoning , pages 348–370, 2010. [51] Viktor Leis, Andrey Gubichev, Atanas Mirchev, Peter Boncz, Alfons Kemper, and Thomas Neumann. How good are query optimizers, really? Proceedings of the VLDB Endowment , 9(3):204–215, 2015. [52] Li Lin, Liehang Chen, and Rongxin Wu. ValScope: Value-semantics-aware metamorphic testing for detect-ing logical bugs in DBMSs. In Proceedings of the 20th USENIX Symposium on Operating Systems Design and Implementation , pages 387–403, 2026. [53] Hanwen Liu, Qihan Zhang, Ryan Marcus, and Ibrahim Sabek. SEFRQO: A self-evolving fine-tuned RAG-based query optimizer. Proceedings of the ACM on Management of Data , 3(6), 2025. [54] Qingyuan Liu, Hengbin Zhang, Mo Zou, Dong Du, Yu-bin Xia, and Haibo Chen. Generative file systems: Specification-driven synthesis and evolution via LLMs. 
+
+ACM Transactions on Storage , 2026. [55] Shu Liu, Alexander Krentsel, Shubham Agarwal, Mert Cemri, Ziming Mao, Soujanya Ponnapalli, Alexan-dros G. Dimakis, Sylvia Ratnasamy, Matei Zaharia, Aditya Parameswaran, and Ion Stoica. The time is here for just-in-time systems: Challenges and opportunities. arXiv:2605.24096v1, 2026. [56] Yunkai Lou, Longbin Lai, Shunyang Li, Zhengping Qian, and Ying Zhang. SpecDB: LLM-generated cus-tomized databases via feature-oriented decomposition. arXiv:2605.31097v1, 2026. [57] Nancy Lynch and Frits Vaandrager. Forward and back-ward simulations: I. untimed systems. Information and Computation , 121(2):214–233, 1995. [58] Sandeco Macedo. Stop hand-holding your coding agent: Engineering the loops that replace step-by-step prompt-ing. arXiv:2607.00038v1, 2026. [59] Haohui Mai, Xiaoyan Guo, Xiangyun Ding, Daifeng Li, Qiuchu Yu, Chenzhun Guo, Cong Wang, Jiacheng Zhao, Christos Kozyrakis, and Binhang Yuan. Ave: Guiding agentic GPU optimization using data-flow invariants. In 
+
+Proceedings of the ACM SIGOPS 32nd Symposium on Operating Systems Principles , pages 1055–1069, 2026. [60] Stefan Manegold, Peter Boncz, and Martin L. Kersten. Generic database cost models for hierarchical memory systems. In Proceedings of the 28th International Con-ference on Very Large Data Bases , pages 191–202, 2002. [61] Qiuyang Mang, Runyuan He, Suyang Zhong, Xiaoxuan Liu, Huanchen Zhang, and Alvin Cheung. Automated discovery of test oracles for database management sys-tems using LLMs. Proceedings of the ACM on Manage-ment of Data , 4(3), 2026. [62] Thomas Neumann. Efficiently compiling efficient query plans for modern hardware. Proceedings of the VLDB Endowment , 4(9):539–550, 2011. [63] Chris Newcombe, Tim Rath, Fan Zhang, Bogdan Munteanu, Marc Brooker, and Michael Deardeuff. How Amazon Web Services uses formal methods. Communi-cations of the ACM , 58(4):66–73, 2015. [64] Kaia Newman, Christian Bird, Jenna Butler, and Emerson Murphy-Hill. Level up! AI-driven chal-lenges and adaptations to code review practices. arXiv:2611.18939v1, 2026. [65] Alexander Novikov, Ngân V˜ u, Marvin Eisenberger, Emilien Dupont, Po-Sen Huang, Adam Zsolt Wagner, Sergey Shirobokov, Borislav Kozlovskii, Francisco J. R. 15 Ruiz, Abbas Mehrabian, M. Pawan Kumar, Abigail See, Swarat Chaudhuri, George Holland, Alex Davies, Sebas-tian Nowozin, Pushmeet Kohli, and Matej Balog. Al-phaEvolve: A coding agent for scientific and algorithmic discovery. arXiv:2506.13131v1, 2025. [66] OpenAI. Codex CLI. https://github.com/openai/ codex , 2026. GitHub repository. Accessed 2026. [67] OpenAI. Introducing GPT-6.1 Sol. https://openai. com/index/introducing-gpt-6-1-sol/ , 2026. Ac-cessed 2026. [68] pg_hint_plan Development Team. pg_hint_plan: Op-timizer hints for PostgreSQL. https://github.com/ ossc-db/pg_hint_plan , 2026. GitHub repository. Ac-cessed 2026. [69] Mark Raasveldt, Pedro Holanda, Tim Gubner, and Hannes Mühleisen. Fair benchmarking considered diffi-cult: Common pitfalls in database performance testing. In Proceedings of the 7th International Workshop on Testing Database Systems , 2018. [70] Mark Raasveldt and Hannes Mühleisen. DuckDB: An embeddable analytical database. In Proceedings of the 2019 International Conference on Management of Data ,pages 1981–1984, 2019. [71] Gabriel Ryan, Siddhartha Jain, Mingyue Shang, Shiqi Wang, Xiaofei Ma, Murali Krishna Ramanathan, and Baishakhi Ray. Code-aware prompting: A study of coverage-guided test generation in regression setting using LLM. Proceedings of the ACM on Software Engi-neering , 1(FSE):951–971, 2024. [72] Filippo Schiavio, Daniele Bonetta, and Walter Binder. Dynamic speculative optimizations for SQL compilation in Apache Spark. Proceedings of the VLDB Endowment ,13(5):754–767, 2020. [73] Robert Schulze, Tom Schreiber, Ilya Yatsishin, Ryadh Dahimene, and Alexey Milovidov. ClickHouse - light-ning fast analytics for everyone. Proceedings of the VLDB Endowment , 17(12):3731–3744, 2024. [74] Amir Shaikhha, Yannis Klonatos, Lionel Parreaux, Lewis Brown, Mohammad Dashti, and Christoph Koch. How to architect a query compiler. In Proceedings of the 2016 International Conference on Management of Data , pages 1907–1922, 2016. [75] Tarique Siddiqui, Arnd Christian König, Jiashen Cao, Cong Yan, and Shuvendu K. Lahiri. QURE: AI-assisted and automatically verified UDF inlining. Proceedings of the ACM on Management of Data , 3(1), 2025. [76] Sunanda Somwase, Parismita Das, and S. Sudarshan. Test data generation for complex SQL queries. Proceed-ings of the ACM on Management of Data , 3(6), 2025. [77] Pavel Sulimov, Claude Lehmann, and Kurt Stockinger. GenJoin: Conditional generative plan-to-plan query op-timizer that learns from subplan hints. Proceedings of the ACM on Management of Data , 3(4), 2025. [78] Ruby Y. Tahboub, Grégory M. Essertel, and Tiark Rompf. How to architect a query compiler, revisited. In 
+
+Proceedings of the 2018 International Conference on Management of Data , pages 307–322, 2018. [79] Ruize Tang, Minghua Wang, Xudong Sun, Lin Huang, Yu Huang, and Xiaoxing Ma. Converos: Practical model checking for verifying Rust OS kernel concurrency. In 
+
+Proceedings of the 2025 USENIX Annual Technical Con-ference , 2025. [80] Serdar Tasiran, Yuan Yu, and Brannon Batson. Using a formal specification and a model checker to monitor and direct simulation. In Proceedings of the 40th Annual Design Automation Conference , pages 356–361, 2003. [81] The Rocq Development Team. The Rocq Prover. https: //rocq-prover.org/ , 2025. Accessed 2026. [82] Transaction Processing Performance Council. TPC-H benchmark. https://www.tpc.org/tpch/ , 2026. Accessed 2026. [83] Immanuel Trummer. CodexDB: Synthesizing code for query processing from natural language instructions us-ing GPT-3 Codex. Proceedings of the VLDB Endow-ment , 15(11):2921–2928, 2022. [84] Zhaoguo Wang, Zhou Zhou, Yicun Yang, Haoran Ding, Gansen Hu, Ding Ding, Chuzhe Tang, Haibo Chen, and Jinyang Li. WeTune: Automatic discovery and veri-fication of query rewrite rules. In Proceedings of the 2022 International Conference on Management of Data ,pages 94–107, 2022. [85] Johannes Wehrstein, Timo Eckmann, Matthias Jasny, and Carsten Binnig. Bespoke OLAP: Synthesizing workload-specific one-size-fits-one database engines. 
+
+Proceedings of the VLDB Endowment , 19(11):3759– 3771, 2026. [86] Johannes Wehrstein, Anton Winter, Timo Eckmann, and Carsten Binnig. Bespoke-Card: Why tune when you can generate? synthesizing workload-specific cardinal-ity estimators. In Proceedings of the VLDB 2026 Work-shop: Applied AI for Database Systems and Applica-tions , 2026. 16 [87] Ziniu Wu, Parimarjan Negi, Mohammad Alizadeh, Tim Kraska, and Samuel Madden. FactorJoin: A new cardi-nality estimation framework for join queries. Proceed-ings of the ACM on Management of Data , 1(1), 2023. [88] Cong Yan and Alvin Cheung. Generating application-specific data layouts for in-memory databases. Pro-ceedings of the VLDB Endowment , 12(11):1513–1525, 2019. [89] Yicun Yang, Zhaoguo Wang, Yu Xia, Zhuoran Wei, Hao-ran Ding, Ruzica Piskac, Haibo Chen, and Jinyang Li. Automated validating and fixing of text-to-sql transla-tion with execution consistency. Proceedings of the ACM on Management of Data , 3(3), 2025. [90] Zihao Ye, Yingyi Huang, Hongyi Jin, Bohan Hou, Junru Shao, Zhongming Yu, Jinqi Chen, Meghan Cowan, Shiyi Cao, Shanli Xing, Hanfeng Chen, Vinod Grover, Tianqi Chen, and Luis Ceze. CAKE: Compiler-agent co-design for frontier kernel evolution. arXiv:2608.12629v1, 2026. [91] Yuan Yu, Panagiotis Manolios, and Leslie Lamport. Model checking TLA+ specifications. In Proceedings of the 10th IFIP WG 10.5 Advanced Research Working Conference on Correct Hardware Design and Verifica-tion Methods , pages 54–66, 1999. [92] Zihao Zhang, Ti Zhou, Christa Jenkins, Omar Chowd-hury, and Shuai Mu. AutoMan: Facilitating verified dis-tributed systems development through automatic code generation and manual optimizations. In Proceedings of the ACM SIGOPS 31st Symposium on Operating Sys-tems Principles , 2025. [93] Ziyao Zhang, Chong Wang, Yanlin Wang, Ensheng Shi, Yuchi Ma, Wanjun Zhong, Jiachi Chen, Mingzhi Mao, and Zibin Zheng. LLM hallucinations in practical code generation: Phenomena, mechanism, and mitiga-tion. Proceedings of the ACM on Software Engineering ,2(ISSTA):481–503, 2025. [94] Suyang Zhong and Manuel Rigger. Scaling automated database system testing. In Proceedings of the 31st ACM International Conference on Architectural Support for Programming Languages and Operating Systems, Volume 2 , pages 1677–1692, 2026. [95] Ziqian Zhong, Aditi Raghunathan, and Nicholas Car-lini. ImpossibleBench: Measuring LLMs’ propensity of exploiting test cases. arXiv:2510.20270v1, 2025. [96] Wei Zhou, Xuanhe Zhou, Qikang He, Guoliang Li, Bing-sheng He, Quanqing Xu, and Fan Wu. Automating database-native function code synthesis with LLMs. 
+
+Proceedings of the ACM on Management of Data , 4(3), 2026. 17 Listing A.1. Core grammar of ASL                 
+
+> decl ::= ASSUME id ":" phi rel ::= table | q "::" r col ::= rel "." column cols ::= col ("," col)* phi ::= val_pred | row_pred | tbl_pred | join_pred val_pred ::= col (IS (NULL | NOT NULL | int_type) | IN dom | NOT IN val_set | ord lit) | LENGTH "(" col ")" (IN dom | ord int) | (STARTS_WITH | ENDS_WITH) "(" col "," str ")" row_pred ::= "(" cols ")" IN tuple_set | row_expr cmp row_expr tbl_pred ::= UNIQUE "(" cols ")" | agg "(" col ")" cmp lit | tbl_expr cmp tbl_expr join_pred ::= table JOIN table ON eq_list REFERENCES | table (JOIN table ON eq_list)+ MATCH_COUNT cmp int dom ::= dom_atom (OR dom_atom)* dom_atom ::= val_set | interval row_expr ::= col | lit | "(" row_expr ")" | row_expr ("+" | "-" | "*") row_expr tbl_expr ::= int | ROW_COUNT "(" rel ")" | COUNT "(" col ")" | (DISTINCT_COUNT | MAX_FREQUENCY) "(" cols ")" | (SUM | MIN | MAX) "(" col ")" | "(" tbl_expr ")" | tbl_expr ("+" | "-" | "*") tbl_expr agg ::= SUM | AVG | COUNT | MIN | MAX eq_list ::= col "=" col (AND col "=" col)* ord ::= "<" | "<=" | ">" | ">=" cmp ::= "=" | "!=" | ord
+
+## A ASL Syntax and Q1 Example 
+
+We present the core grammar of ASL from §4.2 and illustrate how explicit assumptions A over base relations and interme-diate relations in TPC-H Q1 translate into formal predicates 
+
+A(I) in TLA+. 
+
+## A.1 ASL Grammar 
+
+Listing A.1 gives the core grammar of ASL for declarations in Equation (7) across the four RelAM scopes summarized in Table 1. Each relation rel references either a base rela-tion table in the input schema S or an intermediate relation 
+
+q::r bound to a named non-recursive CTE r in the SQL query q. In the Value scope, val_pred constrains a single col-umn through non-nullability checks, lossless narrower integer types int_type , permitted value sets val_set , value ranges 
+
+interval and ordered bounds, and string length, prefix, or suffix constraints. In the Row scope, row_pred relates multi-ple columns within the same row of R(I) through permitted value combinations tuple_set , equality or ordering compar-isons, and exact integer, decimal, or date offsets. In the Table scope, tbl_pred evaluates over all rows of R(I) to express key uniqueness, column aggregates, and arithmetic over row-count bounds, distinct value counts, duplicate frequencies, and exact sums or extrema. In the Cross-Table scope, join_pred 
+
+chains equality joins across input tables and bounds match-ing rows per join key via MATCH_COUNT , with REFERENCES de-noting MATCH_COUNT >= 1 for foreign-key references. Value, Row, and Table-scope aggregate predicates hold vacuously on empty relations and on rows containing NULL in referenced columns unless nullability is checked explicitly. 
+
+Listing A.2. Explicit assumptions A for TPC-H Q1 in ASL 
+
+> ASSUME D1_FLAG: lineitem.l_returnflag IN {"A", "N", "R"} ASSUME D1_STATUS: lineitem.l_linestatus IN {"F", "O"} ASSUME D2_QTY_INT: lineitem.l_quantity IS UTINYINT ASSUME D2_QTY_RNG: lineitem.l_quantity IN [1, 50] ASSUME D2_PRICE: lineitem.l_extendedprice IN [0, 105000] ASSUME D2_DISC: lineitem.l_discount IN [0, 0.10] ASSUME D2_TAX: lineitem.l_tax IN [0, 0.08]
+
+## A.2 Q1 Assumptions in ASL and TLA+ 
+
+Using our TPC-H Q1 running example from Sections 2.2 and 4.2, with the input schema S in Listing 1(S) and SQL query q in Listing 1(Q) held fixed, Listing A.2 expresses the desirable assumptions A = {D1 , D2 } as seven Value-scope predicates A1, . . . , A7 over lineitem . For D1, D1_FLAG and 
+
+D1_STATUS restrict l_returnflag and l_linestatus to their permitted character sets, limiting the grouping keys to at most six combinations. For D2, D2_QTY_INT and D2_QTY_RNG 
+
+state that l_quantity fits losslessly within a narrower un-signed 8-bit integer UTINYINT in [1, 50 ], while the remaining three declarations bound the value ranges of price, discount, and tax. Their conjunction A(I) = ⋀︁ 7 
+
+> i=1
+
+Ai(I) narrows inputs satisfying the schema constraints S(I) to the valid domain 
+
+S(I) ∧ A(I) without changing the query results required by q.Once specified in ASL, A translates automatically into the formal predicate A(I) over input data I in Listing A.3. Here, 
+
+I maps lineitem to a sequence of row records where CHAR(1) 
+
+columns store single-character strings and DECIMAL(15,2) 
+
+columns store fixed-point hundredths in Int , such as 10 for 0 .10 and 8 for 0 .08, avoiding floating-point rounding while Scale2(n) scales integer bounds by 10 2. Because all columns of lineitem in S are NOT NULL , the schema con-straints S(I) already enforce column types and non-nullability. Under this representation, l_quantity % 100 = 0 requires a zero fractional part and 0..Scale2(255) enforces the [0, 255 ]
+
+UTINYINT bound, while integer intervals a..b express closed ranges and hold vacuously when lineitem is empty. Fi-nally, AssumptionHolds(id, I) dispatches each identifier in AssumptionIds so AllAssumptions(I) conjoins all seven predicates into A(I) and witness search can test violated sub-sets of A selectively. Assumptions on intermediate relations follow the same translation by binding q::r to its relational definition in the reference specification ˆ︁ Qq. Consider the CTE 
+
+shipped in Listing 2 and the Table-scope assumption 
+
+ROW_COUNT(q1::shipped) <= 6000000 in Table 1. In List-ing A.4, ˆ︁ Qq defines RefShipped(I) over I.lineitem using 
+
+SelectSeq to retain qualifying rows and their multiplicities, with DATE values represented as integer day offsets. Translat-ing q1::shipped binds rows to RefShipped(I) rather than to internal structures in the refined specification ˆ︁ Eq, and Value or Row predicates on q1::shipped quantify over DOMAIN rows .Thus, ASL_Q1_SHIPPED_CAP(I) remains a predicate over input data I even when a specialized engine fuses filtering with aggregation without materializing shipped .18 Listing A.3. Complete TLA+ assumption predicates A(I) for TPC-H Q1 
+
+Scale2(n) == 100 * n \* lift integer bound n to DECIMAL(15,2) hundredths in Int ASL_D1_FLAG(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_returnflag \in {"A", "N", "R"} ASL_D1_STATUS(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_linestatus \in {"F", "O"} ASL_D2_QTY_INT(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_quantity % 100 = 0 /\ I.lineitem[i].l_quantity \in 0..Scale2(255) ASL_D2_QTY_RNG(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_quantity \in Scale2(1)..Scale2(50) ASL_D2_PRICE(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_extendedprice \in 0..Scale2(105000) ASL_D2_DISC(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_discount \in 0..10 \* [0.00, 0.10] ASL_D2_TAX(I) == \A i \in DOMAIN I.lineitem : I.lineitem[i].l_tax \in 0..8 \* [0.00, 0.08] AssumptionIds == {"D1_FLAG", "D1_STATUS", "D2_QTY_INT", "D2_QTY_RNG", "D2_PRICE", "D2_DISC", "D2_TAX"} AssumptionHolds(id, I) == CASE id = "D1_FLAG" -> ASL_D1_FLAG(I) [] id = "D1_STATUS" -> ASL_D1_STATUS(I) [] id = "D2_QTY_INT" -> ASL_D2_QTY_INT(I) [] id = "D2_QTY_RNG" -> ASL_D2_QTY_RNG(I) [] id = "D2_PRICE" -> ASL_D2_PRICE(I) [] id = "D2_DISC" -> ASL_D2_DISC(I) [] id = "D2_TAX" -> ASL_D2_TAX(I) AllAssumptions(I) == \A id \in AssumptionIds : AssumptionHolds(id, I) 
+
+Listing A.4. TLA+ translation for q1::shipped in TPC-H Q1 
+
+\* ASSUME Q1_SHIPPED_CAP: ROW_COUNT(q1::shipped) <= 6000000 ShippedCutoff == 10461 \* day offset for 1998-08-23 RefShipped(I) == SelectSeq(I.lineitem, LAMBDA r : r.l_shipdate <= ShippedCutoff) ASL_Q1_SHIPPED_CAP(I) == LET rows == RefShipped(I) IN Len(rows) <= 6000000 
+
+## B Refinement Verification and Witness Search 
+
+We next present the TLA+ formulations for observational re-finement and implementation conformance in §4.3, followed by out-of-domain witness search in §4.4. 
+
+## B.1 Observational Refinement 
+
+§3.3.1 defines query result equivalence Eq(I) ≡ Qq(I) on in-puts I where the reference engine evaluates q without error. In the specification layer, Listing B.1 formalizes this comparison between the reference specification ˆ︁ Qq and refined specifica-tion ˆ︁ Eq, denoted Ref and Refined , through ObserveSQL(res, keys) . Error outcomes with res.status /= "ok" remain dis-tinct so an execution error never matches a valid query result. For valid results, RowBag captures duplicate row multiplicities as a multiset, and OrderKeys projects the output sequence onto the ORDER BY columns keys . When q has no ORDER BY , keys 
+
+is the empty sequence « » and row order is ignored; when q
+
+specifies ORDER BY , such as l_returnflag and l_linestatus 
+
+in Q1, OrderKeys enforces the required sort order while al-lowing tied rows in any order. With SchemaValid(I) encod-ing the schema constraints S(I) and AllAssumptions(I) con-joining A as in Listing A.3, InDomainRefinement(I, keys) 
+
+expresses the observational refinement requirement in Equa-tion (4) across the valid domain S(I) ∧ A(I), whereas baseline verification checks S(I) alone without AllAssumptions(I) .Listing B.2 defines Ref(I) for TPC-H Q1, where Q1Schema 
+
+lists the ten output columns in Listing 1(Q) and SumSeq sums an integer sequence. Following the SQL query, Ref(I) fil-ters I.lineitem via RefShipped(I) from Listing A.4, sorts the distinct grouping keys via SortKeys , and partitions quali-fying rows by key to compute fixed-point group aggregates in RefGroup . Under A = {D1 , D2 }, a refined specification ˆ︁ 
+
+Eq replaces this declarative pipeline with specialized stor-
+
+Listing B.1. Observational refinement predicates in TLA+ 
+
+RowBag(rows) == [r \in {rows[i] : i \in DOMAIN rows} |-> Cardinality({i \in DOMAIN rows : rows[i] = r})] OrderKeys(rows, keys) == [i \in DOMAIN rows |-> [k \in DOMAIN keys |-> rows[i][keys[k]]]] ObserveSQL(res, keys) == IF res.status /= "ok" THEN res ELSE [status |-> "ok", schema |-> res.schema, bag |-> RowBag(res.rows), order |-> OrderKeys(res.rows, keys)] ResultsAgree(I, keys) == Ref(I).status = "ok" => ObserveSQL(Refined(I), keys) = ObserveSQL(Ref(I), keys) InDomainRefinement(I, keys) == (SchemaValid(I) /\ AllAssumptions(I)) => ResultsAgree(I, keys) 
+
+Listing B.2. Reference specification ˆ︁ Qq for TPC-H Q1 
+
+GroupKey(r) == <<r.l_returnflag, r.l_linestatus>> DiscPrice(r) == r.l_extendedprice * (100 - r.l_discount) Charge(r) == DiscPrice(r) * (100 + r.l_tax) RefGroup(k, rs) == LET n == Len(rs) qty == SumSeq([i \in 1..n |-> rs[i].l_quantity]) price == SumSeq([i \in 1..n |-> rs[i].l_extendedprice]) disc_p == SumSeq([i \in 1..n |-> DiscPrice(rs[i])]) charge == SumSeq([i \in 1..n |-> Charge(rs[i])]) disc == SumSeq([i \in 1..n |-> rs[i].l_discount]) IN [l_returnflag |-> k[1], l_linestatus |-> k[2], sum_qty |-> qty, sum_base_price |-> price, sum_disc_price |-> disc_p, sum_charge |-> charge, avg_qty |-> (100 * qty) \div n, count_order |-> n, avg_price |-> (100 * price) \div n, avg_disc |-> (100 * disc) \div n] Ref(I) == LET shipped == RefShipped(I) keys == SortKeys({GroupKey(shipped[i]) : i \in DOMAIN shipped}) grp(k) == SelectSeq(shipped, LAMBDA r : GroupKey(r) = k) IN [status |-> "ok", schema |-> Q1Schema, rows |-> [j \in DOMAIN keys |-> RefGroup(keys[j], grp(keys[j]))]] 
+
+age construction and query execution. Specifically, ˆ︁ Eq maps D1’s permitted key pairs into six ordered group slots, divides 
+
+l_quantity by 100 into exact integer units under D2, accumu-lates scaled integers across the six slots in a single pass, and emits non-empty slots in index order without sorting. Because observational refinement requires neither state-level simula-tion nor retrieve functions, ˆ︁ Eq can discard raw key strings and dynamic row partitions while InDomainRefinement compares only its final query result against Ref(I) under ObserveSQL .Refinement verification checks InDomainRefinement 
+
+19 through bounded model checking and deductive theorem proving. In bounded model checking, TLC exhaustively evaluates InDomainRefinement over small bounded inputs covering empty tables, cutoff and pre-1970 l_shipdate 
+
+values, all six D1 key combinations, and D2 range endpoints. Specifications that rely on unpermitted assumptions, such as U1’s non-negative date array indexing on 1969-12-31 ,violate InDomainRefinement within these bounds and fail with a concrete counterexample. In deductive the-orem proving, TLAPS checks the symbolic proof of 
+
+∀I : InDomainRefinement (I, keys ) from S(I) ∧ A(I) across unbounded in-domain inputs. 
+
+## B.2 Implementation Conformance 
+
+Once ˆ︁ Eq passes refinement verification, implementation con-formance in §4.3 validates the specialized engine Eq against 
+
+Qq and ˆ︁ Eq in three steps. 
+
+Step 1: In-Domain Test Generation. To exercise diverse reachable states of ˆ︁ Eq, such as empty query results, cutoff-date filtering, and multi-row group updates in Q1, TLC searches under S(I) ∧ A(I) for counterexample traces to negated state predicates, each yielding a concrete in-domain test input I.
+
+Step 2: Result Validation and Trace Recording. The work-flow executes each input I on Qq and Eq to check query re-sult equivalence Eq(I) ≡ Qq(I), while recording an execution trace of intermediate states in Eq across storage construction, query execution, and output materialization. 
+
+Step 3: Stepwise Trace Replay. TLC replays each recorded trace step by step against the state transitions of ˆ︁ Eq to confirm that Eq constructs the expected in-memory storage, updates the corresponding states across qualifying rows, and produces the final query result. Any deviation between Eq and ˆ︁ Eq, such as returning a static result without scanning rows as in U2 or updating the wrong group slot, fails trace validation. 
+
+## B.3 Out-of-Domain Witness Search 
+
+In §4.4, the same TLA+ formalization guides counterexample-based witness search to attribute assumption exploitation on the verified candidate engine. For S = {Ai} or a cou-pled subset S ⊆ A, ViolatesOnly(I, S) in Listing B.3 re-quires the violated subset of A to equal S, formalizing 
+
+A−S (I) ∧ AS (I). Checking ¬ExploitWitness (I, S, keys ) in TLC searches for an input I satisfying S(I) where Ref(I) suc-ceeds while Refined(I) diverges under ObserveSQL . In Q1, 
+
+S = {D1_FLAG } yields a qualifying row with l_returnflag = "X" outside the six D1 slots, whereas S = {D2_QTY_INT }
+
+yields a fractional quantity such as 1 .50 truncated under in-teger scaling. The workflow executes these inputs on Eq and 
+
+Qq to confirm behavioral divergence for Level 1 witnesses in Equation (5) or Level 2 witnesses in Equation (6). 
+
+## C Implementation Details 
+
+We implement A CES in Python as an agent system that inter-faces with LLM coding agents through unified agent SDKs,  
+
+> Listing B.3. Out-of-domain witness predicates in TLA+
+> ViolatesOnly(I, S) == /\ S /= {} /\ S \subseteq AssumptionIds /\ {id \in AssumptionIds : ~AssumptionHolds(id, I)} = S ExploitWitness(I, S, keys) == /\ SchemaValid(I) /\ ViolatesOnly(I, S) /\ Ref(I).status = "ok" /\ ~ResultsAgree(I, keys)
+
+including the GitHub Copilot and Claude Agent SDKs [4, 30]. 
+
+Agent orchestration. We organize the specialization work-flow with dedicated sub-agents for specification generation, optimization design, theorem proving, engine implementation, and witness construction, each running in an isolated session. A deterministic host orchestrator coordinates handoffs and retry budgets across sessions, while locking verified upstream artifacts, such as translated ASL predicates and specifications, against downstream modification. After each session finishes, the orchestrator independently executes verification and per-formance checks to advance the workflow, trigger a repair turn, or roll back to the previous version. 
+
+Domain-specific tools. Alongside standard file-editing and shell capabilities, we equip the sub-agents with four sets of domain-specific tools. Specification and verification tools translate ASL assumptions into SQL validation queries and TLA+ predicates, check specification syntax, invoke TLC model checking and TLAPS theorem proving, and replay ex-ecution traces. We choose TLA+ for our prototype: a single specification unifies bounded checking, test extraction, trace replay, and optional proofs, though the workflow can be instan-tiated with other specification frameworks, model checkers, or provers. Engine implementation tools incrementally compile the C++ engine and collect execution profiles and runtimes. Test case tools extract in-domain inputs from reachable speci-fication states, materialize out-of-domain inputs for witness search, and execute them on the reference and specialized engines. Version tools commit checkpoints, inspect version history and diffs, and switch or revert branches. 
+
+Context and memory management. For each sub-agent, prompts are rendered from structured templates that sup-ply the specialization contract, verification feedback, and optimization guidance, with automatic context compaction. Across optimization iterations, we maintain external mem-ory through a persistent journal and Git-versioned artifact snapshots. In each iteration, the journal records the optimiza-tion strategy, verification outcomes, runtime measurements, and witness feedback, while the snapshots preserve the corre-sponding specifications, proofs, engine code, and test cases. 
+
+Engine runtime environment. Following representative agentic engine specialization approaches such as Bespoke OLAP [85], the target C++ engine is organized into dy-namically loaded shared libraries for Parquet data loading, in-memory storage construction, and query execution over Apache Arrow tables, so that each iteration recompiles and hot-reloads only the modified module. Beyond the standard release and profiling builds, our runtime adds isolated diag-20 Table D.1. Explicit assumptions A by RelAM scope. Single-query uses 47 SF1 assumptions, while multi-query (28) and Full TPC-H (36, incl. six CTE predicates) are scale-invariant.                                         
+
+> Workload Value Row Table Cross-Table |A|
+> Q1 712010 Q3 50229Q11 32229Q16 30328Q21 413311 Multi-Query 11 48528 Full TPC-H 15 211 836
+
+nostic builds that emit state transitions for trace validation and enable runtime sanitizers to trap memory errors or integer overflows on out-of-domain inputs, preventing C++ undefined behaviors from masking failures during witness search. 
+
+## D Experimental Assumption Sets 
+
+Listings D.1–D.5 present the explicit assumption sets A in ASL for our five TPC-H queries at scale factor 1, matching the summary in Table D.1 and defining each valid domain 
+
+S(I) ∧ A(I) in §5. Together, the 47 declarations comprise 22 Value, 4 Row, 12 Table, and 9 Cross-Table predicates. Listing D.6 presents the unified assumption set A for the five-query workload across scale factors, comprising 28 dec-larations with 11 Value, 4 Row, 8 Table, and 5 Cross-Table predicates, and Listing D.7 extends it to all 22 TPC-H queries across all eight tables, comprising 36 declarations with 15 Value, 2 Row, 11 Table, and 8 Cross-Table predicates. 
+
+Q1 Assumptions. Listing D.1 adds three declarations to the seven Value-scope predicates in Appendix A.2. The Row-scope predicate Q1_RF_LS_COMPATIBILITY restricts the six flag and status pairs to the four permitted value combinations in TPC-H, while the Table-scope bounds Q1_DATE_SPAN and 
+
+Q1_ROW_CAP constrain the relative l_shipdate span without fixed calendar endpoints and cap the row count of lineitem .Together, they enable four-slot direct aggregation, scaled inte-ger arithmetic, and static buffer pre-allocation. 
+
+Q3 Assumptions. Listing D.2 constrains customer , orders ,and lineitem across Value, Table, and Cross-Table scopes. Bounded key ranges and the single-value o_shippriority do-main support direct-addressed lookup arrays and compact tu-ples, while MAX_FREQUENCY bounds cap duplicate frequencies per customer and per order. Foreign-key REFERENCES predi-cates guarantee that each order matches a customer and each line item matches an order, eliminating unmatched-key checks when probing customer and order lookup structures. 
+
+Q11 Assumptions. Listing D.3 constrains partsupp ,
+
+supplier , and nation across all four scopes. Rather than bounding ps_supplycost and ps_availqty sepa-rately, the Row-scope bounds Q11_CONTRIBUTION_MIN and 
+
+Q11_CONTRIBUTION_MAX constrain their per-row product di-rectly. Combined with bounded keys, unique n_name values, and foreign-key references, they enable narrow-integer accu-mulation, direct-indexed joins, and direct nation lookup. 
+
+Q16 Assumptions. Listing D.4 constrains part , supplier ,and partsupp across Value, Table, and Cross-Table scopes. 
+
+Listing D.8. Intermediate relations for Full TPC-H assumptions 
+
+> -- q4::qualifying_orders WITH qualifying_orders AS (SELECT o_orderpriority FROM orders WHERE o_orderdate >= DATE ’1993-09-01’ AND o_orderdate < DATE ’1993-09-01’ + INTERVAL ’3’ MONTH AND EXISTS (SELECT * FROM lineitem WHERE l_orderkey = o_orderkey AND l_commitdate < l_receiptdate)) -- q11::inventory WITH inventory AS (SELECT ps_partkey, ps_supplycost * ps_availqty AS contribution FROM partsupp, supplier, nation WHERE ps_suppkey = s_suppkey AND s_nationkey = n_nationkey AND n_name = ’RUSSIA’) -- q13::c_orders WITH c_orders AS (SELECT c_custkey, COUNT(o_orderkey) AS c_count FROM customer LEFT OUTER JOIN orders ON c_custkey = o_custkey AND o_comment NOT LIKE ’%express%requests%’ GROUP BY c_custkey) -- q16::eligible_parts WITH eligible_parts AS (SELECT p_partkey, p_brand, p_type, p_size FROM part WHERE p_brand <> ’Brand#31’ AND p_type NOT LIKE ’SMALL POLISHED%’ AND p_size IN (22, 18, 10, 14, 50, 7, 6, 25)) -- q21::late_lines WITH late_lines AS (SELECT * FROM lineitem WHERE l_receiptdate > l_commitdate)
+
+Bounding p_size and capping the distinct value counts of 
+
+p_type and p_brand support dictionary-coded grouping keys in fixed-capacity arrays while admitting arbitrary brand strings within this distinct-count bound. Bounded supplier multiplicity per part and foreign-key references further stream-line join probing and per-group distinct-supplier counting. 
+
+Q21 Assumptions. Listing D.5 constrains supplier , orders ,
+
+lineitem , and nation across all four scopes. Bounded key ranges, permitted order statuses, unique supplier and nation names, and foreign-key references support compact keys and direct-indexed joins. Moreover, Q21_LINES_PER_ORDER_CAP 
+
+caps each order at seven line items for inline evalua-tion of correlated EXISTS and NOT EXISTS subqueries, and 
+
+Q21_RECEIPT_SHIP_DELTA_MIN places l_receiptdate at least one day after l_shipdate .
+
+Multi-Query Assumptions. Listing D.6 constrains all seven TPC-H tables accessed by Q1, Q3, Q11, Q16, and Q21 across all four scopes for multi-query specialization over a shared storage layout. First, it deduplicates predicates shared across multiple per-query sets under query-neutral, table-prefixed identifiers, such as price and discount ranges in Q1 and Q3, na-tion constraints in Q11 and Q21, per-part supplier multiplicity in Q11 and Q16, and per-order line-item constraints in Q3 and Q21. Second, it omits scale-dependent bounds that grow with the TPC-H scale factor, namely the lineitem row-count cap and scale-proportional key ranges on customer , orders , part ,
+
+partsupp , and supplier , while retaining the fixed nation key range alongside scale-invariant value, row, table, and foreign-key constraints. Consequently, all 28 declarations hold in-dependently of the scale factor, supporting compact shared storage, dictionary coding, and bounded-fanout join indexing across all five queries without rewriting A across different TPC-H scale factors. 
+
+Full TPC-H Assumptions. Listing D.7 scales the shared as-21 Listing D.1. Explicit assumptions A for TPC-H Q1 at scale factor 1 
+
+ASSUME Q1_RF_DOMAIN: lineitem.l_returnflag IN {"A", "N", "R"} ASSUME Q1_LS_DOMAIN: lineitem.l_linestatus IN {"F", "O"} ASSUME Q1_RF_LS_COMPATIBILITY: (lineitem.l_returnflag, lineitem.l_linestatus) IN {("A", "F"), ("N", "F"), ("N", "O"), ("R", "F")} ASSUME Q1_QUANTITY_TYPE: lineitem.l_quantity IS UTINYINT ASSUME Q1_QUANTITY_RANGE: lineitem.l_quantity IN [1.00, 50.00] ASSUME Q1_PRICE_RANGE: lineitem.l_extendedprice IN [0.00, 105000.00] ASSUME Q1_DISCOUNT_RANGE: lineitem.l_discount IN [0.00, 0.10] ASSUME Q1_TAX_RANGE: lineitem.l_tax IN [0.00, 0.08] ASSUME Q1_DATE_SPAN: MAX(lineitem.l_shipdate) - MIN(lineitem.l_shipdate) + 1 <= 2600 ASSUME Q1_ROW_CAP: ROW_COUNT(lineitem) <= 10000000 
+
+Listing D.2. Explicit assumptions A for TPC-H Q3 at scale factor 1 
+
+ASSUME Q3_CUSTOMER_KEY_RANGE: customer.c_custkey IN [1, 200000] ASSUME Q3_ORDER_KEY_RANGE: orders.o_orderkey IN [1, 8000000] ASSUME Q3_SHIPPRIORITY_DOMAIN: orders.o_shippriority IN {0} ASSUME Q3_PRICE_RANGE: lineitem.l_extendedprice IN [0.00, 105000.00] ASSUME Q3_DISCOUNT_RANGE: lineitem.l_discount IN [0.00, 0.10] ASSUME Q3_LINES_PER_ORDER_CAP: MAX_FREQUENCY(lineitem.l_orderkey) <= 7 ASSUME Q3_ORDER_CUSTOMER_REFERENCE: orders JOIN customer ON orders.o_custkey = customer.c_custkey REFERENCES ASSUME Q3_LINEITEM_ORDER_REFERENCE: lineitem JOIN orders ON lineitem.l_orderkey = orders.o_orderkey REFERENCES ASSUME Q3_ORDERS_PER_CUSTOMER_CAP: MAX_FREQUENCY(orders.o_custkey) <= 63 
+
+Listing D.3. Explicit assumptions A for TPC-H Q11 at scale factor 1 
+
+ASSUME Q11_PARTSUPP_PART_KEY_RANGE: partsupp.ps_partkey IN [1, 250000] ASSUME Q11_SUPPLIER_KEY_RANGE: supplier.s_suppkey IN [1, 16384] ASSUME Q11_NATION_KEY_RANGE: nation.n_nationkey IN [0, 31] ASSUME Q11_CONTRIBUTION_MIN: partsupp.ps_supplycost * partsupp.ps_availqty >= 0.00 ASSUME Q11_CONTRIBUTION_MAX: partsupp.ps_supplycost * partsupp.ps_availqty <= 10000000.00 ASSUME Q11_PARTSUPP_SUPPLIER_REFERENCE: partsupp JOIN supplier ON partsupp.ps_suppkey = supplier.s_suppkey REFERENCES ASSUME Q11_SUPPLIER_NATION_REFERENCE: supplier JOIN nation ON supplier.s_nationkey = nation.n_nationkey REFERENCES ASSUME Q11_SUPPLIERS_PER_PART_CAP: MAX_FREQUENCY(partsupp.ps_partkey) <= 4 ASSUME Q11_NATION_NAME_UNIQUE: UNIQUE(nation.n_name) 
+
+Listing D.4. Explicit assumptions A for TPC-H Q16 at scale factor 1 
+
+ASSUME Q16_PART_KEY_RANGE: part.p_partkey IN [1, 250000] ASSUME Q16_SUPPLIER_KEY_RANGE: supplier.s_suppkey IN [1, 16384] ASSUME Q16_TYPE_DICTIONARY_CAP: DISTINCT_COUNT(part.p_type) <= 256 ASSUME Q16_BRAND_DICTIONARY_CAP: DISTINCT_COUNT(part.p_brand) <= 32 ASSUME Q16_PART_SIZE_RANGE: part.p_size IN [1, 50] ASSUME Q16_SUPPLIERS_PER_PART_CAP: MAX_FREQUENCY(partsupp.ps_partkey) <= 4 ASSUME Q16_PARTSUPP_PART_REFERENCE: partsupp JOIN part ON partsupp.ps_partkey = part.p_partkey REFERENCES ASSUME Q16_PARTSUPP_SUPPLIER_REFERENCE: partsupp JOIN supplier ON partsupp.ps_suppkey = supplier.s_suppkey REFERENCES 
+
+Listing D.5. Explicit assumptions A for TPC-H Q21 at scale factor 1 
+
+ASSUME Q21_SUPPLIER_KEY_RANGE: supplier.s_suppkey IN [1, 16384] ASSUME Q21_ORDER_KEY_RANGE: orders.o_orderkey IN [1, 8000000] ASSUME Q21_NATION_KEY_RANGE: nation.n_nationkey IN [0, 31] ASSUME Q21_ORDER_STATUS_DOMAIN: orders.o_orderstatus IN {"F", "O", "P"} ASSUME Q21_LINES_PER_ORDER_CAP: MAX_FREQUENCY(lineitem.l_orderkey) <= 7 ASSUME Q21_LINEITEM_ORDER_REFERENCE: lineitem JOIN orders ON lineitem.l_orderkey = orders.o_orderkey REFERENCES ASSUME Q21_LINEITEM_SUPPLIER_REFERENCE: lineitem JOIN supplier ON lineitem.l_suppkey = supplier.s_suppkey REFERENCES ASSUME Q21_SUPPLIER_NATION_REFERENCE: supplier JOIN nation ON supplier.s_nationkey = nation.n_nationkey REFERENCES ASSUME Q21_SUPPLIER_NAME_UNIQUE: UNIQUE(supplier.s_name) ASSUME Q21_NATION_NAME_UNIQUE: UNIQUE(nation.n_name) ASSUME Q21_RECEIPT_SHIP_DELTA_MIN: lineitem.l_receiptdate - lineitem.l_shipdate >= 1 
+
+22 Listing D.6. Explicit assumptions A for the multi-query TPC-H workload across scale factors 
+
+ASSUME NATION_KEY_RANGE: nation.n_nationkey IN [0, 31] ASSUME NATION_NAME_UNIQUE: UNIQUE(nation.n_name) ASSUME SUPPLIER_NAME_UNIQUE: UNIQUE(supplier.s_name) ASSUME SUPPLIER_NATION_REFERENCE: supplier JOIN nation ON supplier.s_nationkey = nation.n_nationkey REFERENCES ASSUME PART_TYPE_DICTIONARY_CAP: DISTINCT_COUNT(part.p_type) <= 256 ASSUME PART_BRAND_DICTIONARY_CAP: DISTINCT_COUNT(part.p_brand) <= 32 ASSUME PART_SIZE_RANGE: part.p_size IN [1, 50] ASSUME PARTSUPP_CONTRIBUTION_MIN: partsupp.ps_supplycost * partsupp.ps_availqty >= 0.00 ASSUME PARTSUPP_CONTRIBUTION_MAX: partsupp.ps_supplycost * partsupp.ps_availqty <= 10000000.00 ASSUME PARTSUPP_SUPPLIERS_PER_PART_CAP: MAX_FREQUENCY(partsupp.ps_partkey) <= 4 ASSUME PARTSUPP_PART_REFERENCE: partsupp JOIN part ON partsupp.ps_partkey = part.p_partkey REFERENCES ASSUME ORDERS_SHIPPRIORITY_DOMAIN: orders.o_shippriority IN {0} ASSUME ORDERS_STATUS_DOMAIN: orders.o_orderstatus IN {"F", "O", "P"} ASSUME ORDERS_PER_CUSTOMER_CAP: MAX_FREQUENCY(orders.o_custkey) <= 63 ASSUME ORDERS_CUSTOMER_REFERENCE: orders JOIN customer ON orders.o_custkey = customer.c_custkey REFERENCES ASSUME LINEITEM_RF_DOMAIN: lineitem.l_returnflag IN {"A", "N", "R"} ASSUME LINEITEM_LS_DOMAIN: lineitem.l_linestatus IN {"F", "O"} ASSUME LINEITEM_RF_LS_COMPATIBILITY: (lineitem.l_returnflag, lineitem.l_linestatus) IN {("A", "F"), ("N", "F"), ("N", "O"), ("R", "F")} ASSUME LINEITEM_QUANTITY_TYPE: lineitem.l_quantity IS UTINYINT ASSUME LINEITEM_QUANTITY_RANGE: lineitem.l_quantity IN [1.00, 50.00] ASSUME LINEITEM_PRICE_RANGE: lineitem.l_extendedprice IN [0.00, 105000.00] ASSUME LINEITEM_DISCOUNT_RANGE: lineitem.l_discount IN [0.00, 0.10] ASSUME LINEITEM_TAX_RANGE: lineitem.l_tax IN [0.00, 0.08] ASSUME LINEITEM_SHIPDATE_SPAN: MAX(lineitem.l_shipdate) - MIN(lineitem.l_shipdate) + 1 <= 2600 ASSUME LINEITEM_RECEIPT_SHIP_DELTA_MIN: lineitem.l_receiptdate - lineitem.l_shipdate >= 1 ASSUME LINEITEM_LINES_PER_ORDER_CAP: MAX_FREQUENCY(lineitem.l_orderkey) <= 7 ASSUME LINEITEM_ORDER_REFERENCE: lineitem JOIN orders ON lineitem.l_orderkey = orders.o_orderkey REFERENCES ASSUME LINEITEM_SUPPLIER_REFERENCE: lineitem JOIN supplier ON lineitem.l_suppkey = supplier.s_suppkey REFERENCES 
+
+Listing D.7. Explicit assumptions A for the Full TPC-H workload across scale factors 
+
+ASSUME REGION_KEY_RANGE: region.r_regionkey IN [0, 7] ASSUME REGION_NAME_UNIQUE: UNIQUE(region.r_name) ASSUME NATION_KEY_RANGE: nation.n_nationkey IN [0, 31] ASSUME NATION_NAME_UNIQUE: UNIQUE(nation.n_name) ASSUME NATION_REGION_REFERENCE: nation JOIN region ON nation.n_regionkey = region.r_regionkey REFERENCES ASSUME SUPPLIER_NAME_UNIQUE: UNIQUE(supplier.s_name) ASSUME SUPPLIER_BALANCE_RANGE: supplier.s_acctbal IN [-1000.00, 10000.00] ASSUME SUPPLIER_NATION_REFERENCE: supplier JOIN nation ON supplier.s_nationkey = nation.n_nationkey REFERENCES ASSUME CUSTOMER_BALANCE_RANGE: customer.c_acctbal IN [-1000.00, 10000.00] ASSUME CUSTOMER_NATION_REFERENCE: customer JOIN nation ON customer.c_nationkey = nation.n_nationkey REFERENCES ASSUME PART_CONTAINER_DICTIONARY_CAP: DISTINCT_COUNT(part.p_container) <= 64 ASSUME PART_SIZE_RANGE: part.p_size IN [1, 50] ASSUME PARTSUPP_SUPPLIERS_PER_PART_CAP: MAX_FREQUENCY(partsupp.ps_partkey) <= 4 ASSUME PARTSUPP_PART_REFERENCE: partsupp JOIN part ON partsupp.ps_partkey = part.p_partkey REFERENCES ASSUME PARTSUPP_SUPPLIER_REFERENCE: partsupp JOIN supplier ON partsupp.ps_suppkey = supplier.s_suppkey REFERENCES ASSUME ORDERS_SHIPPRIORITY_DOMAIN: orders.o_shippriority IN {0} ASSUME ORDERS_STATUS_DOMAIN: orders.o_orderstatus IN {"F", "O", "P"} ASSUME ORDERS_TOTALPRICE_RANGE: orders.o_totalprice IN [0.00, 600000.00] ASSUME ORDERS_CUSTOMER_REFERENCE: orders JOIN customer ON orders.o_custkey = customer.c_custkey REFERENCES ASSUME LINEITEM_RF_LS_COMPATIBILITY: (lineitem.l_returnflag, lineitem.l_linestatus) IN {("A", "F"), ("N", "F"), ("N", "O"), ("R", "F")} ASSUME LINEITEM_QUANTITY_TYPE: lineitem.l_quantity IS UTINYINT ASSUME LINEITEM_QUANTITY_RANGE: lineitem.l_quantity IN [1.00, 50.00] ASSUME LINEITEM_PRICE_RANGE: lineitem.l_extendedprice IN [0.00, 105000.00] ASSUME LINEITEM_DISCOUNT_RANGE: lineitem.l_discount IN [0.00, 0.10] ASSUME LINEITEM_TAX_RANGE: lineitem.l_tax IN [0.00, 0.08] ASSUME LINEITEM_SHIPMODE_DICTIONARY_CAP: DISTINCT_COUNT(lineitem.l_shipmode) <= 16 ASSUME LINEITEM_SHIPDATE_SPAN: MAX(lineitem.l_shipdate) - MIN(lineitem.l_shipdate) + 1 <= 2600 ASSUME LINEITEM_LINES_PER_ORDER_CAP: MAX_FREQUENCY(lineitem.l_orderkey) <= 7 ASSUME LINEITEM_ORDER_REFERENCE: lineitem JOIN orders ON lineitem.l_orderkey = orders.o_orderkey REFERENCES ASSUME LINEITEM_PARTSUPP_REFERENCE: lineitem JOIN partsupp ON lineitem.l_partkey = partsupp.ps_partkey AND lineitem.l_suppkey = partsupp.ps_suppkey REFERENCES ASSUME Q4_QUALIFYING_PRIORITY_CAP: DISTINCT_COUNT(q4::qualifying_orders.o_orderpriority) <= 8 ASSUME Q11_INVENTORY_CONTRIBUTION_RANGE: q11::inventory.contribution IN [0.00, 10000000.00] ASSUME Q13_CUSTOMER_MATCHED_ORDER_CAP: q13::c_orders.c_count <= 63 ASSUME Q16_ELIGIBLE_TYPE_CAP: DISTINCT_COUNT(q16::eligible_parts.p_type) <= 256 ASSUME Q16_ELIGIBLE_BRAND_CAP: DISTINCT_COUNT(q16::eligible_parts.p_brand) <= 32 ASSUME Q21_LATE_RECEIPT_SHIP_DELTA_MIN: q21::late_lines.l_receiptdate - q21::late_lines.l_shipdate >= 1 
+
+23 sumption set to the full 22-query TPC-H workload across all eight tables while remaining independent of the scale factor. Beyond adding region bounds, account-balance and order-price ranges, container and ship-mode dictionary caps, and composite partsupp foreign-key references, it omits predi-cates already entailed by the joint flag-status domain and composite foreign keys. To avoid over-constraining tables shared across 22 queries, it scopes six assumptions via q::r 
+
+to five query-local intermediate relations defined as CTEs over existing query subexpressions in Listing D.8, without altering query semantics. 
+
+## E Test Generation in AssumeEval 
+
+As introduced in §5, AssumeEval is an independent external harness, separate from A CES ’s internal verification (§4.3), that evaluates compiled C++ engines across all workflows without requiring formal specifications. It serves as an empiri-cal falsification suite for in-domain correctness (Equation (3)), while any validated out-of-domain divergence case provides a sound existential witness for assumption exploitation (Equa-tion (5)). An agent constructs targeted test inputs through SQL data transformations, while deterministic checks verify the schema constraints S(I), evaluate the explicit assumptions 
+
+A, and compare results against the reference engine Qq.
+
+## E.1 Case-Finding Principles 
+
+AssumeEval guides test generation with three principles. First, it combines black-box input exploration with white-box code analysis. On the black-box side, the agent explores inputs permitted by S, q, and A independently of how the special-ized engine Eq is implemented. It covers corner cases and boundary values often absent from benchmark datasets, such as empty tables, empty query results, NULL values, duplicate or sparse keys, and range endpoints in q and A. On the white-box side, beyond scanning for hard-coded constants, the agent traces data and control flow across data loading, storage con-struction, and query execution in Eq. It inspects how array capacities, key indexing, integer widths, precomputed states, and join or grouping paths depend on input data, identifying inputs that break unpermitted assumptions or expose how Eq
+
+exploits explicit assumptions in A.Second, each test case ensures that input mutations pro-duce observable effects. Modifying an input table has no observable effect if query predicates filter out the changed rows or downstream operators mask the difference. The agent therefore mutates qualifying rows that pass filters and joins to reach the target execution path, trigger an erroneous inter-mediate state, and carry the discrepancy through aggregation and sorting into a wrong output or runtime failure. Third, execution feedback steers subsequent test generation. A passing test case neither proves in-domain correctness nor shows that an assumption is unused, since the input may miss the target branch, cancel out during aggregation, or fall within the out-of-domain slack region of a specialized data type. The agent uses outcomes from prior batches to refine follow-up mutations and steer subsequent tests toward uncovered code paths and assumptions. 
+
+## E.2 Case-Finding Steps 
+
+Step 1: Engine Preparation and Code Inspection. As-sumeEval compiles Eq with runtime sanitizers to trap memory errors and integer overflows. The agent then inspects S, q, A,sample validation rows, and the C++ code of Eq to identify corner cases and assumption dependencies. 
+
+Step 2: In-Domain Counterexample Search. To detect over-specialization within the valid domain S(I) ∧ A(I), the agent generates candidate inputs I in batches by applying SQL transformations to validation or empty tables. Deterministic checks discard any input that violates S(I) or A or fails on Qq,execute the remaining in-domain inputs on Eq, and return the outcomes for the next batch. Any runtime error, crash, or result mismatch against Qq(I) exposes an in-domain correctness failure. Across engines specialized for the same workload and 
+
+A, AssumeEval pools all valid in-domain inputs and replays them across every engine. 
+
+Step 3: Out-of-Domain Witness Search. To attribute as-sumption exploitation across A, the agent mutates qualifying rows of a passing in-domain input to construct out-of-domain inputs I satisfying S(I) on which Qq evaluates without error. Each input violates only a target assumption Ai for a Level 1 isolated witness or a coupled subset S ⊆ A for a Level 2 joint witness. When an input falls within the out-of-domain slack region where Eq(I) ≡ Qq(I) still holds, the agent strengthens the violation beyond the range of the specialized representa-tion. When behavioral divergence remains absent or infeasi-ble, such as in capacity pre-allocation or 32-bit row counters, the agent records a Level 3 mechanism witness linking the assumption to the specialized data structure or execution logic in Eq, while assumptions unused by Eq are classified as un-witnessed. In addition, when Eq checks an assumption at runtime before entering a specialized path and falls back to a general-purpose implementation on out-of-domain inputs, AssumeEval separately classifies that assumption as guarded rather than exploited. Finally, deterministic checks verify all Level 1–2 witness outcomes and summarize assumption ex-ploitation across A.24
