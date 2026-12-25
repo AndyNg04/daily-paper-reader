@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-24</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-25</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 35 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 31 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>15</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>20</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>17</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>14</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-24 20:56:48 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-25 20:12:08 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 24 日论文日报：收录 35 篇，精选 15 篇精读、20 篇速读，聚焦 AI 如何从听懂讨论走向协作执行。</p>
-<p>最值得看的是两篇同获 9.0 分的精读：Omni-CoWork 探索如何把音视频讨论转化为工作区编辑，ClarifyVA 则关注视觉分析助手如何在不确定时主动提问。</p>
-<p>不妨从自己的需求选读：想让会议讨论落到文档修改，先看 Omni-CoWork；更在意 AI 何时该问而不是猜，先看 ClarifyVA。</p>
+<p>12 月 25 日论文日报：精读 17 篇、速读 14 篇，从大模型“讨好”读到机器人力估计。</p>
+<p>最值得看的是两篇精读：人们对语言模型讨好行为的偏好（10/10），以及如何用摩擦补偿改善 dVRK-Si 的无传感器力估计（9/10）。</p>
+<p>如果只读一篇，先看满分那篇，再想想：AI 附和你时，你会不会更容易相信它？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">15 篇</strong>
+    <strong class="dpr-home-dashboard-count">17 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Omni-CoWork: From Collaborative Audio-Visual Discussions to Workspace Edits">Omni-CoWork: From Collaborative Audio-Visual Discussions to Workspace Edits</span></li><li><span class="dpr-home-dashboard-paper-title" title="ClarifyVA: Uncertainty-Aware Proactive Clarification for Human-LLM Agent Collaborative Visual Analytics">ClarifyVA: Uncertainty-Aware Proactive Clarification for Human-LLM Agent Collaborative Visual Analytics</span></li><li><span class="dpr-home-dashboard-paper-title" title="Who Thinks What About Whom? Recursive Mental Models of Other Agents in Human-Agent Interaction">Who Thinks What About Whom? Recursive Mental Models of Other Agents in Human-Agent Interaction</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Human Preferences of Sycophantic Behavior in Language Models">Human Preferences of Sycophantic Behavior in Language Models</span></li><li><span class="dpr-home-dashboard-paper-title" title="Friction Compensation for Improved Sensorless Force Estimation in dVRK-Si">Friction Compensation for Improved Sensorless Force Estimation in dVRK-Si</span></li><li><span class="dpr-home-dashboard-paper-title" title="No AI, AI Before, AI After, or AI Throughout? How AI Workflow Configuration Shapes Experiences and Outcomes in Workplace Tasks">No AI, AI Before, AI After, or AI Throughout? How AI Workflow Configuration Shapes Experiences and Outcomes in Workplace Tasks</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>4</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>2</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>2</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">20 篇</strong>
+    <strong class="dpr-home-dashboard-count">14 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Edited, Rejected, Remembered: Conversation and Photo Editing with Generative AI in Everyday Remembering">Edited, Rejected, Remembered: Conversation and Photo Editing with Generative AI in Everyday Remembering</span></li><li><span class="dpr-home-dashboard-paper-title" title="EvolveSPI: A Self-Recursive Multi-Agent Framework for Social Proactive Intelligence in Embodied Agents">EvolveSPI: A Self-Recursive Multi-Agent Framework for Social Proactive Intelligence in Embodied Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="WorkX: A Privacy-first and Cost-efficient AI Assistant">WorkX: A Privacy-first and Cost-efficient AI Assistant</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Living with Domestic Volumetric AI Companions: Feature and Role Expectations in Early-Adopter Communities">Living with Domestic Volumetric AI Companions: Feature and Role Expectations in Early-Adopter Communities</span></li><li><span class="dpr-home-dashboard-paper-title" title="Sustaining Peer Review in AI-Native Academia: A Dynamic Model and Three-Layer Architecture">Sustaining Peer Review in AI-Native Academia: A Dynamic Model and Three-Layer Architecture</span></li><li><span class="dpr-home-dashboard-paper-title" title="Lambda Meta Genesis: A Self-Programming Agent Framework with Scoped Procedural Memory">Lambda Meta Genesis: A Self-Programming Agent Framework with Scoped Procedural Memory</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>7</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>1</strong></span></div>
 </section>
 </div>
 

@@ -1,0 +1,266 @@
+Title: InteractionGym: Closed-Loop Simulation for Real-Time Omni Agents
+
+URL Source: https://arxiv.org/pdf/2612.40251v1
+
+Published Time: Fri, 25 Dec 2026 01:54:53 GMT
+
+Number of Pages: 8
+
+Markdown Content:
+# InteractionGym: Closed-Loop Simulation for Real-Time Omni Agents 
+
+Yinhong Liu 
+
+University of Cambridge 
+
+A real-time omni agent can listen, speak, watch a changing scene and act on it while a user is still talking. Its actions change what the user sees and what the user says next. We present InteractionGym , a closed-loop simulator that puts these events on a shared virtual clock. A small kernel delivers timestamped observations to each participant. Plugins define the participants, their behaviour and the world they share, from a service accessed through tools to a desktop, a phone, a simulated robot or a game. The clock separates the time a model takes to compute an action from the time that action takes in the interaction. This lets offline models generate full-duplex demonstrations in which a caller can interrupt speech or revise a request while an operation is pending. We describe the implementation and trace an OSWorld episode from a partial spoken request to a keyboard action, an interruption and a final state check. The resulting trajectory preserves the timing needed to construct training examples from what the agent could observe at each decision.     
+
+> Date: December 2026
+> Code: https://github.com/williamLyh/InteractionGym
+> Project page: https://yinhongliu.com/InteractionGym/
+> Correspondence: williamliuyinhong@gmail.com
+
+1 Introduction 
+
+A caller asks a voice assistant to change the line wrapping in a code editor. As the assistant starts to confirm the change, the caller cuts in with a request about Auto Save. The assistant stops speaking and starts searching the settings while it listens (Section 6). An assistant that talked over the caller could leave the editor in exactly the same state. The difference lies in when the two assistants listen, speak and act. We use omni agent for an agent that can combine speech, visual observations and actions in one ongoing interaction. Full-duplex models can listen while they speak [3, 4]. An open-loop test replays a recording to compare how agents handle the same interruption. But a recorded correction plays even if the agent got the setting right. A closed-loop caller can react to what the agent actually did [2, 14]. This creates a timing problem. If the caller model takes several seconds to generate an interruption, the agent may finish speaking before it arrives. We present InteractionGym , a closed-loop simulator for real-time omni agents. Its virtual clock separates the time a model spends computing from the time its actions take in the interaction (Figs. 1 and 2). The clock can pause while an offline model generates the caller’s interruption. During data synthesis it can also pause for the agent, so a slow model can demonstrate a timely response. To study the effect of delay, the simulator can instead advance the interaction by the agent’s measured or modelled latency. While the agent deliberates, the caller may speak again or a moving object may slip out of reach. 
+
+Contributions. 
+
+• A shared clock for speech and action. An event-driven kernel schedules speech, observations and tool results. An agent that acts at regular intervals can still hear a correction that starts between decisions (Section 3). • Composable participants and worlds. We separate who speaks, what each participant perceives and how actions change the world. A caller can react to what an agent says, to a shared screen or to a camera view (Sections 4 and 5). • Data synthesis from timed interactions. We show how to construct a training example without exposing future speech and how to estimate the inference speed needed to reproduce its timing (Sections 6 and 6.1). arXiv:2612.40251v1 [cs.AI] 24 Dec 2026 InteractionGym Technical Report 2
+
+2 Related Work  
+
+> Full-duplex models and serving.
+
+Moshi represents speakers on parallel audio streams [4]. MiniCPM-o 4.5 aligns vision, speech and generation on one timeline [3]. We contributed input-clocked sessions to vLLM-Omni [7, 15]. The server reports model time after each audio append (Section 3.3). 1 
+
+> What a benchmark holds fixed.
+
+Full-Duplex-Bench probes turn-taking and distinguishes interruptions from backchannels and background speech [10, 11]. Easy Turn and HumDial also test decisions about when to speak [8, 19]. Longer tasks introduce different demands. Audio MultiChallenge tests whether an agent tracks revisions and audio cues across turns [5], and Full-Duplex-Bench-v3 pairs disfluent human requests with multi-step tool use [12]. Full-Duplex-Bench-v2 (FDB-v2) uses a live examiner with staged goals [9]. Our Full-Duplex-Bench-v3 adapter starts replay and simulation from the same recording. The simulated caller can then answer a question or challenge a mistake.  
+
+> Simulated users and interactive worlds.
+
+τ -bench grounds conversations in tool use and domain rules [18], and τ 2-bench lets both participants change a shared world [1]. τ -Voice separates the user’s generation time from the audio clock [14]. We apply this control to the agent during synthesis and can count its latency during evaluation or reinforcement learning (RL) (Section 3.4). DuplexWorld-Omni tests how agents respond to audiovisual cues as their actions change the scene [2]. For computer use, we run the OSWorld checker [17] during the call. If the caller misspeaks and the agent implements the wrong value, the checker can trigger a correction by comparing the desktop state with both the spoken and intended goals. The caller model supplies the wording.  
+
+> Learning from interactions.
+
+Ohashi et al. [13] optimise separate rewards for conversational behaviours on short speech segments. FDGym trains CharDuplex through exchanges with a simulated user [16], while Kim et al. [6] study degradation over extended dialogues and use self-distillation to improve stability. Table 1 places these uses of interaction in context. In InteractionGym , a labelled user turn specifies the expected reaction, so a scorer can distinguish a brief acknowledgement from an attempt to take the floor even when both overlap the agent’s speech.               
+
+> Table 1. How interactive environments elicit and use feedback. Environment Source of feedback Use FDB-v2 [9] Examiner advances staged goals Evaluate multi-turn task performance
+> τ-Voice [14] Caller reacts to streaming speech Check task completion and dialogue quality FDGym [16] User reacts to the policy Train a persona-conditioned policy with RL DuplexWorld-Omni [2] Actions change the scene Test perception and action during conversation
+> InteractionGym Caller and world react to actions Synthesise data, evaluate and collect RL rollouts
+
+3 Design and Implementation 
+
+The kernel answers two questions for each participant. What has happened by time t? Which of those events can this participant observe? Plugins decide how to respond. For example, a phone adapter can publish a new alarm setting, a caller can ask to change it and an agent can stop its confirmation mid-sentence (Fig. 1). The kernel needs no knowledge of alarms or dialogue.  
+
+> 3.1 One event queue, two time scales
+
+A Frame carries a timestamp, a stream name and a payload. Each Node has its own state, subscribes to streams and can request a wake-up time. The simulator advances to the earliest queued frame or wake-up. It delivers frames with equal timestamps in insertion order and steps all nodes that received input or requested that instant. Nodes can run concurrently. The simulator collects their outputs in node order, so a faster network response cannot win a tie. New frames due at the same instant go through another round before time advances. The external policy acts at regular intervals. Here a synchronous policy steps the environment and receives observations, the reward since its previous step and a termination flag. 
+
+env = Env({"user": user, "tools": tools}, spec, max_ms=120_000) obs, done = await env.reset(task, seed=0), False while not done: action = agent.act(env.t, obs) obs, reward, done = await env.step(action)  
+
+> 1vLLM-Omni pull requests #8485 (protocol), #10788 (MiniCPM-o 4.5) and #8638 (per-session audio features). InteractionGym Technical Report 3“Set an alarm for seven a.m.” “I’ll set it for seven a.m.”
+
+Simulated user 
+
+> Persona, voice, turn-taking
+
+Controlled agent 
+
+> Duplex model, cascade or API
+
+7:00 AM 
+
+World 
+
+> Shared screen Action Observation
+
+Simulation kernel Virtual clock Timestamped frames Episode trajectory 
+
+Data synthesis 
+
+> Full-duplex traces
+
+Evaluation 
+
+> Per-turn metrics
+
+RL rollouts   
+
+> Time-tagged rewards
+> Figure 1. A closed-loop episode in InteractionGym. The user sees the alarm the agent sets and can correct it. User, agent and world plugins share one clock. Configuration also selects the driver and scorers.
+
+The policy interval ( chunk_ms ) determines how often the agent can act. If a tool result arrives at 350 ms and the policy acts every 200 ms, subscribed nodes receive the result at 350 ms. The policy first sees it at 400 ms with its original timestamp. 
+
+3.2 What a participant can know 
+
+Stream subscriptions control which observations reach the policy. A caller can know the intended alarm time and a checker can read the phone’s state. The agent might receive only the caller’s speech, screen frames and tool results. Adapter authors must keep private fields out of these streams, including text summaries attached to screenshots. Playback controls how much of a message has arrived. A speech synthesiser may produce a complete utterance in one call. The simulator represents it as a timed Segment . By default, the policy receives only the slice played since its previous step. If the speaker stops early, a replacement with the same segment identifier shortens playback. The unplayed suffix can remain in a diagnostic record without entering the conversation history. 
+
+3.3 Virtual time and wall time 
+
+The kernel owns the interaction clock. An adapter determines when the result of a computation becomes available on that clock. A model may take seconds of wall time to generate a short acknowledgement. The simulator can wait for that computation and then play the acknowledgement at the intended point in the other speaker’s sentence (Fig. 2). If every component runs quickly, the kernel can skip idle intervals and finish a call faster than real time. A duplex server in lockstep advances only when the client sends more input audio and acknowledges each append with its model time. This lets the simulator pause between chunks without the server hearing extra silence. A live participant or a service paced by its own clock requires wall-time pacing. A device that keeps running while the kernel waits can drift ahead of the interaction (Section 5.2). 
+
+3.4 Which computations count towards latency? 
+
+For offline synthesis, the simulator can pause for the caller, the checker and the agent. The adapter assigns a target delay to each decision. Speech still takes time to play and actions take time to execute. For evaluation or RL rollouts, the adapter can charge the controlled policy its measured or modelled latency while excluding simulator overhead. In a robot task the difference is observable. A ball advances through its flight during the charged interval, so a grasp chosen from an earlier camera frame may arrive too late. 
+
+3.5 Composing a run 
+
+A plugin factory declares a name, a configuration type and its dependencies. A YAML bundle selects factories by name and assigns an identifier to each instance. The core bundle sets the environment limits, controlled role, scorers, output writers and driver. The minimal bundle adds a replayed caller, a scripted agent and InteractionGym Technical Report 4
+
+A Speech on the simulated clock   
+
+> User Agent
+> Set an alarm for seven a.m. I’ll set it for seven a.m. Mm-hm. Backchannel 12
+
+B Elapsed time for the same episode     
+
+> Wall time Simulated time
+> Start End
+> Fast rollout Real time Offline synthesis
+> 12
+> Generate agent reply Generate backchannel
+> Figure 2. One conversation, three execution speeds (schematic). During offline synthesis, the virtual clock pauses to generate the reply (1) and the user’s backchannel (2). The extra wall time leaves the overlap in (A) intact.
+
+a weather task. The resolver validates the rows and builds them in dependency order. The driver saves the resolved configuration in meta.config , so a reader can inspect the settings that produced a particular episode.  
+
+> 3.6 Reading a trajectory
+
+Each line of episodes.jsonl describes one episode. The record links timestamped turns to the task, the configuration and, where available, tool calls and media. A turn can specify the reaction it expects. Acorrection asks the agent to yield, whereas a brief “mm-hm” can invite it to keep talking. Overlap alone cannot distinguish the two. The following commands hold the caller’s timing fixed and change whether the agent yields. 
+
+ig run minimal --out runs/minimal ig run minimal --set agent.yield_after=null --out runs/continue 
+
+At 4.0 s the caller interrupts a weather forecast with “Sorry, I meant the day after tomorrow.” The default agent stops at 4.2 s and begins a new answer at 6.4 s. With yielding disabled, it continues the original forecast until 7.094 s. The entry for turn u1 in eval.scores.events changes from yielded to kept_talking . These retrospective labels are separate from the optional task reward in eval.reward . The weather example records both turn outcomes without assigning a task reward. 
+
+4 Participants and Their Observations 
+
+A role binds an identity and a policy to a set of streams. The identity holds private information such as the caller’s goal. The streams determine what the role hears and sees. The policy can replay recorded turns, simulate a participant or delegate decisions to an external agent. Changing the caller from replay to simulation leaves the agent interface unchanged.  
+
+> 4.1 The controlled role
+
+The controlled role connects the external policy to the kernel. A speech agent can receive a microphone signal and emit speech. A screen agent can also receive sampled video frames and tool results, and send actions while it speaks. The configuration selects the streams, sample rates and decision interval. The default interval in the core bundle is 200 ms. A streaming model can use its own input chunk size. The adapter translates between the policy’s native interface and timed events. For example, a cascaded agent detects speech, transcribes it, calls a language model and synthesises the reply. The stages can contribute separate delays before the first audible sample. A screen agent may retain only a short history of images and take a fresh look while the caller is speaking. Both policies can receive the same correction even though their internal decision processes differ. InteractionGym Technical Report 5
+
+4.2 The simulated caller 
+
+An interruption requires two decisions. The listener decides whether to take the floor based on what it has heard. The turn-taking rules decide when the interruption becomes audible. Separating these decisions lets us vary reaction time without rewriting the caller’s goal. For example, at a phrase boundary a listener may choose to acknowledge a correct action, wait for more evidence or interrupt a mistake. A maximum interval between decisions gives the listener a chance to react even during long phrases.                
+
+> Table 2. How the simulated caller produces a turn. A model, a script and a timed rule can each control a different part of the same utterance. Component Input Decision or output Content source Goal, persona, dialogue so far Choose the next request or answer a clarification. Listener Speech heard so far Keep listening, acknowledge or interrupt. Turn timing Speaker activity and delays Schedule the first audible sample, a pause or a yield. Behaviour Context and frequency limits Label the event and specify the expected reaction. Voice Text and a reference voice Render speech with a consistent voice across turns. Soundscape Surroundings and seed Mix background ambience and timed noise events.
+
+The simulated role runs behaviour plugins in a fixed order at each applicable decision point. The first eligible behaviour that elects to act takes precedence. Per-behaviour random streams and limits on frequency let the role schedule incidental events, such as a nearby conversation, independently of the model that writes its next line. The event label travels with the turn (Table 2 and Section 3.6). A model that hears someone talking in the background should be able to distinguish that sound from a question addressed to it. 
+
+4.3 What reaches the microphone 
+
+Silence and changes in recording quality can inadvertently reveal where a simulated turn ends. For a call that begins with recorded speech, the simulator can use that recording as a voice reference, match the level and frequency profile of later speech and carry the original noise floor through pauses. For a fully synthetic call, the soundscape can supply a continuous background and occasional sounds such as a door closing. An optional room model adds reflections and echo from the device’s own loudspeaker. These choices change the waveform presented to the agent while preserving the underlying turn labels. 
+
+5 Connecting Tools and Interactive Worlds 
+
+An agent might look up an order, type in a desktop application or move a robot arm. Each action produces a result that becomes available at a particular time. An interactive world can also change between actions. 
+
+InteractionGym handles both cases through a common tool interface and adds an observation and control interface for worlds that evolve over time (Fig. 3). 
+
+Caller Controlled agent ToolWorld Speech Tool call Result 
+
+ToolBackend  
+
+> Function or API
+
+CUABackend CUAEnv Act, observe and check the task state 
+
+Tool use 
+
+> Search for flights
+
+Computer use (CUA) 
+
+> Set a phone alarm
+
+Robot use (RUA) 
+
+> Catch the red ball
+
+Gameplay        
+
+> Serve soup together
+> Figure 3. Agentic environments in InteractionGym. These examples share a tool interface. A call can invoke a function or an API. For interactive worlds, CUABackend delegates actions, observations and state checks to a CUAEnv
+> adapter. The caller and agent share the screen or camera view. InteractionGym Technical Report 6
+> 5.1 Functions and services
+
+A ToolWorld node receives a call on policy.tool_call , dispatches it to a ToolBackend and delivers a response on tool.result after the configured delay. A call identifier links the request to its result. While an order lookup is pending, the caller can change the order number. The result still belongs to the original request. The agent must decide whether it is still relevant before acting on it. A function backend derives tool schemas from Python signatures and docstrings and gives each episode its own state. A service adapter can instead expose an existing API. It defines which tools each participant may use and what initial context they receive. This permits a caller and an assistant to act on a common database with different permissions.  
+
+> 5.2 Computer use, robot use and games
+
+For a world with a screen or camera, CUABackend implements the tool interface and delegates to a CUAEnv 
+
+adapter. The adapter loads a task specification and opens a world instance. It lists the available actions, applies them with act , and exposes a fresh view through observe even when the agent has taken no action. The check method tests the current state against a supplied goal. The adapter closes the instance at the end of the episode. Table 3 gives examples of these operations.                  
+
+> Table 3. Examples of the same interface across worlds. Each adapter defines its own actions and success conditions. World Observation Action State check Desktop Editor window Type or use a shortcut Read the saved setting Phone Alarm screen Tap or enter a time Inspect the stored alarm Robot Camera view of a ball Move the gripper Check for a catch Cooperative game Shared kitchen Move or interact Count soups served
+> Feedback during the task.
+
+Consider a caller who means to set an alarm for 6:15 but says 6:45. A checker can test both values against the same phone state. When the spoken value matches and the intended value does not, the caller can correct the mistake. A language model supplies the wording. In a second mode the caller inspects the shared screen, so the correction depends on what the caller can see. The checker can still verify the intended time at the end. Neither mode requires sending the intended value to the agent before the caller reveals it.  
+
+> Keeping the world in time.
+
+A stepped game or physics engine advances by the elapsed simulated interval. For a virtual machine, optional pause and resume operations let the backend hold the device while models compute. A device with an independent clock may advance during inference or observation. The distinction matters whenever a deadline depends on the state of the world, as it does when a robot must catch a moving ball. 
+
+6 Data Synthesis for Real-Time Interaction 
+
+A training example for a full-duplex agent must preserve what the agent could see and hear when it acted. A transcript alone cannot tell us whether the agent began acting while the caller was still speaking. 
+
+InteractionGym generates both sides of the conversation together with the actions that change the world, all on the same timeline.  
+
+> Generating an episode.
+
+A task specifies the initial state and the caller’s goal. The caller can reveal that goal in stages, withhold a detail or correct an earlier instruction (Section 5.2). At each decision, the agent receives only the speech and observations available so far. In data mode, the kernel can pause simulated time while an offline model generates a reply or chooses an action. The adapter then charges the configured delay and schedules the result. Audio still takes time to play, so the caller can interrupt a sentence that the model has already finished generating. A pausable world advances with the simulated clock.  
+
+> Two requests on one desktop.
+
+In a staged OSWorld [17] episode (Fig. 4), the caller asks the agent to set the wrapping column in VS Code to 50 characters. At 4.6 s the agent begins a decision that takes 6.7 s of wall time. The adapter charges 0.2 s of simulated time, so the agent opens the command palette at 4.8 s, well before the request ends at 7.4 s. The 0.2 s delay specifies a training target. With measured latency the same decision would take 6.7 s. The agent changes the setting and starts to confirm it. The caller cuts in to request Auto Save with a 500 ms delay. The agent stops speaking, searches for files.autoSave while the caller is still talking and sets the delay. When the caller asks whether the mode is afterDelay , the agent checks the screen before answering. The final state passes the task checker. InteractionGym Technical Report 7
+
+VS Code Simulated time (s) 0 10 20 30 40 50            
+
+> Caller Agent Desktop
+> Wrap at 50 Auto Save Check
+> Reply cut short Confirm Verify Open palette Enter 50 Find Auto Save Enter 500 Read screen
+> Figure 4. A synthesised OSWorld interaction. Bars mark caller speech, agent speech and desktop operations. At 16.1 s the caller interrupts the confirmation. The agent begins typing the next search at 25.0 s, before the request ends at 25.5 s. Labels paraphrase the dialogue. We omit wait commands and the farewell.
+> From trajectory to supervision.
+
+The trajectory pairs timestamped turns with tool calls, results and media references. For the interrupted confirmation, only the played prefix belongs in the caller’s history. The trajectory stores the unplayed words set to 50 characters in unsaid . For supervised fine-tuning or distillation, a training pair at 4.6 s maps the visible screen and partial request to the keyboard shortcut Ctrl+Shift+P .The rest of the request, the hidden goal and the checker outputs stay outside the input. The final check can filter examples by task success, while turn-level scores can select for behaviours such as yielding to an interruption. An agent can leave the desktop in the correct state and still talk over the caller.  
+
+> 6.1 From a demonstration to an inference budget
+
+The command palette opens 200 ms after the observation that prompted the action. Could a deployed agent issue the same shortcut within that window? Where a backend reports token usage, we can estimate the work required before the action becomes available. Let Ck be the prompt length at decision k, Hk the number of cached tokens and Dk the number of tokens decoded through the first executable action, including any reasoning tokens. For serial processing, a simple estimate of the deadline constraint is 
+
+Ck − Hk
+
+Rp
+
++ Dk
+
+Rd
+
++ ok ≤ Wk, (1) where Rp and Rd are prefill and decode rates in tokens per second, Wk is the available time in seconds and 
+
+ok covers delays outside those stages, such as network transport. In the example, Wk = 0 .2 s. If the server omits cache statistics, one can vary Hk as an explicit assumption. If it reports only the total output length, that count can overestimate the work before a streamed action. The estimate describes a target for the demonstrated behaviour. Deployment also depends on batching, contention and which operations overlap. 
+
+7 Scope and Limitations  
+
+> Replay and reproducibility.
+
+A saved episode lets a reader inspect the original sequence of events. Running the configuration again requires more information. The seed controls simulator sampling, and the event queue orders simultaneous outputs. Reproducing a model-driven episode also requires the same initial world state and deterministic or recorded model responses. Live services and measured latencies can change the course of a second run.  
+
+> Transfer to live interaction.
+
+A checker can notice a mistake that a human would miss. Simulated speech and room acoustics can also introduce cues that human callers would not produce. The robot examples use simulated physics and cameras. Establishing how these behaviours transfer to people and physical devices requires separate validation. This report describes the design and its implementation. Detailed evaluation protocols and RL training methods are left for future work. 
+
+8 Conclusion 
+
+The key design choice in InteractionGym is to make the time at which an observation becomes available explicit. It lets a caller interrupt speech that an offline model has already generated and lets an agent act on a partial request while the world continues to change. The same timing information determines which observations belong in a training example and how quickly a deployed agent would have to act to reproduce it. InteractionGym Technical Report 8
+
+References 
+
+[1] Victor Barres, Honghua Dong, Soham Ray, Xujie Si, and Karthik Narasimhan. τ 2-Bench: Evaluating Conversa-tional Agents in a Dual-Control Environment. arXiv preprint arXiv:2506.07982 , 2025. [2] Aryan Vijay Bhosale, Kaousheik Jayakumar, Harshit Rajgarhia, Akhil Pothanapalli, Ramani Duraiswami, Abhishek Mukherji, and Dinesh Manocha. DuplexWorld-Omni: Live benchmarking of full-duplex audio-visual agents on everyday tasks. arXiv preprint arXiv:2612.14354 , 2026. [3] Junbo Cui, Bokai Xu, Chongyi Wang, Tianyu Yu, Weiyue Sun, Yingjing Xu, et al. MiniCPM-o 4.5: Towards Real-Time Full-Duplex Omni-Modal Interaction. arXiv preprint arXiv:2604.27393 , 2026. [4] Alexandre Défossez, Laurent Mazaré, Manu Orsini, Amélie Royer, Patrick Pérez, Hervé Jégou, Edouard Grave, and Neil Zeghidour. Moshi: a speech-text foundation model for real-time dialogue. arXiv preprint arXiv:2410.00037 , 2024. [5] Advait Gosai, Tyler Vuong, Utkarsh Tyagi, Steven Li, Wenjia You, Miheer Bavare, Arda Uçar, Zhongwang Fang, Brian Jang, Bing Liu, and Yunzhong He. Audio MultiChallenge: A Multi-Turn Evaluation of Spoken Dialogue Systems on Natural Human Interaction. arXiv preprint arXiv:2512.14865 , 2025. [6] Junho Kim, CheHyun Lee, Donghun Kang, Youngho Cho, Dongwook Lee, Heeseung Kim, and Sungroh Yoon. Diagnosing and Mitigating Long-Session Degradation in Full-Duplex Speech Models. arXiv preprint arXiv:2610.34991 , 2026. [7] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E. Gonzalez, Hao Zhang, and Ion Stoica. Efficient memory management for large language model serving with pagedattention. In Proceedings of the 29th Symposium on Operating Systems Principles (SOSP) , 2023. [8] Guojian Li, Chengyou Wang, Hongfei Xue, Shuiyuan Wang, Dehui Gao, Zihan Zhang, Yuke Lin, Wenjie Li, Longshuai Xiao, Zhonghua Fu, and Lei Xie. Easy Turn: Integrating Acoustic and Linguistic Modalities for Robust Turn-Taking in Full-Duplex Spoken Dialogue Systems. arXiv preprint arXiv:2509.23938 , 2025. [9] Guan-Ting Lin, Shih-Yun Shan Kuan, Jiatong Shi, Kai-Wei Chang, Siddhant Arora, Shinji Watanabe, and Hung-yi Lee. Full-Duplex-Bench-v2: A Multi-Turn Evaluation Framework for Duplex Dialogue Systems with an Automated Examiner. arXiv preprint arXiv:2510.07838 , 2025. [10] Guan-Ting Lin, Shih-Yun Shan Kuan, Qirui Wang, Jiachen Lian, Tingle Li, Shinji Watanabe, and Hung-yi Lee. Full-Duplex-Bench v1.5: Evaluating Overlap Handling for Full-Duplex Speech Models. arXiv preprint arXiv:2507.23159 , 2025. [11] Guan-Ting Lin, Jiachen Lian, Tingle Li, Qirui Wang, Gopala Anumanchipalli, Alexander H. Liu, and Hung-yi Lee. Full-Duplex-Bench: A Benchmark to Evaluate Full-duplex Spoken Dialogue Models on Turn-taking Capabilities. 
+
+arXiv preprint arXiv:2503.04721 , 2025. [12] Guan-Ting Lin, Chen Chen, Zhehuai Chen, and Hung-yi Lee. Full-Duplex-Bench-v3: Benchmarking Tool Use for Full-Duplex Voice Agents Under Real-World Disfluency. arXiv preprint arXiv:2604.04847 , 2026. [13] Atsumoto Ohashi, Neil Zeghidour, Alexandre Défossez, and Eugene Kharitonov. Multi-Faceted Interactivity Alignment in Full-Duplex Speech Models. arXiv preprint arXiv:2606.11167 , 2026. [14] Soham Ray, Keshav Dhandhania, Victor Barres, and Karthik Narasimhan. τ -Voice: Benchmarking Full-Duplex Voice Agents on Real-World Domains. arXiv preprint arXiv:2603.13686 , 2026. [15] vLLM-Omni Team. vLLM-Omni Technical Report: A Unified Serving Runtime for Omni-Modality Generation. 
+
+arXiv preprint arXiv:2610.09307 , 2026. [16] Donghang Wu, Yisi Liu, Chen Chen, Hexin Liu, and Eng Siong Chng. CharDuplex: Building Character-Consistent Full-Duplex Spoken Dialogue Models. arXiv preprint arXiv:2609.34461 , 2026. [17] Tianbao Xie, Danyang Zhang, Jixuan Chen, Xiaochuan Li, Siheng Zhao, Ruisheng Cao, Toh Jing Hua, Zhoujun Cheng, Dongchan Shin, Fangyu Lei, Yitao Liu, Yiheng Xu, Shuyan Zhou, Silvio Savarese, Caiming Xiong, Victor Zhong, and Tao Yu. OSWorld: Benchmarking multimodal agents for open-ended tasks in real computer environments. arXiv preprint arXiv:2404.07972 , 2024. [18] Shunyu Yao, Noah Shinn, Pedram Razavi, and Karthik Narasimhan. τ -bench: A benchmark for tool-agent-user interaction in real-world domains. arXiv preprint arXiv:2406.12045 , 2024. [19] Zhixian Zhao, Shuiyuan Wang, Guojian Li, Hongfei Xue, Chengyou Wang, Shuai Wang, et al. The ICASSP 2026 HumDial Challenge: Benchmarking Human-like Spoken Dialogue Systems in the LLM Era. arXiv preprint arXiv:2601.05564 , 2026.
