@@ -1,0 +1,3138 @@
+Knowing How to Profile: Difficulty-Adaptive Inference for Reliable User
+Profiling
+Xinchi Wei1,2
+Yinghan Shen2
+Huawei Shen2,*
+1University of Chinese Academy of Sciences
+2Institute of Computing Technology, Chinese Academy of Sciences
+weixinchi22@mails.ucas.ac.cn
+shenyinghan@ict.ac.cn
+shenhuawei@ict.ac.cn
+*Corresponding author
+Abstract
+User-profile inference derives multiple user at-
+tributes from historical interactions for person-
+alized applications. These interactions provide
+evidence for inference that can be explicit, dis-
+tributed across messages, internally conflict-
+ing, or insufficient, making inference difficulty
+user and attribute specific. Although large lan-
+guage models improve profile inference, they
+can still produce plausible but unsupported con-
+clusions when evidence is weak. Confidence
+calibration and rejection of low-confidence pre-
+dictions mitigate this risk, but post-hoc thresh-
+olding only filters existing candidates. In our
+reproduction, stricter thresholds sharply reduce
+coverage while looser thresholds leave selec-
+tive risk high. We propose Difficulty-Adaptive
+User Profile Inference (DAUPI), which diag-
+noses evidence states and routes each attribute
+to direct extraction, evidence aggregation, or
+conflict verification. Final acceptance requires
+both traceable evidence support and calibrated
+confidence, while unresolved attributes remain
+Unknown. Our experiments show that DAUPI
+achieves the highest harmonic mean of selec-
+tive accuracy and coverage among the evalu-
+ated systems, reaching 78.75%, and also the
+highest effective correct rate.
+1
+Introduction
+User profiling infers attributes such as age, location,
+preferences, and personality from historical interac-
+tions to support personalized systems (Salemi et al.,
+2024; Prottasha et al., 2025). The evidence avail-
+able for a given attribute can nevertheless differ
+sharply across users: it may be explicit, distributed
+across messages, internally conflicting, or absent
+(Staab et al., 2024; Yukhymenko et al., 2024). Plau-
+sible model outputs therefore need not be eviden-
+tially supported, which is particularly consequen-
+tial for sensitive user attributes.
+Recent LLM-based methods improve profile in-
+ference (Prottasha et al., 2025), and confidence-
+Figure 1: Different profile attributes within the same
+user history can exhibit distinct evidence states. Di-
+rect evidence supports immediate extraction, distributed
+evidence requires aggregation across messages, and con-
+flicting evidence may require verification or abstention.
+driven profiling uses confidence throughout pseudo-
+label synthesis, confidence-weighted voting, cali-
+bration, SFT, and confidence-guided reinforcement
+learning, and additionally supports confidence-
+threshold rejection at inference time (Li et al.,
+2025). Selective-prediction methods more gener-
+ally trade coverage for lower accepted risk (El-
+Yaniv and Wiener, 2010; Geifman and El-Yaniv,
+2019). In our reproduction of prior confidence-
+based profiling work (Li et al., 2025) on PAN-
+DORA (Gjurkovi´c et al., 2021), changing only
+the terminal confidence threshold sharply reduces
+coverage before accepted risk becomes low (Ap-
+pendix B.4). This motivates the separate question
+of whether candidate construction and inference
+allocation should adapt to the available evidence
+before rejection is applied.
+Our central hypothesis is that the value of ad-
+ditional inference depends on the available evi-
+dence, rather than on low confidence alone. As
+illustrated in Figure 1, distributed cues motivate
+evidence aggregation, while potentially conflicting
+self-descriptions call for verification. By contrast,
+when no relevant evidence is present, repeating
+1
+arXiv:2612.36552v1  [cs.CL]  22 Dec 2026
+
+
+inference over the same history provides no new
+factual support for an inferred value. We thus sepa-
+rate three decisions: which inference route to use,
+whether another route is worth its cost, and whether
+the resulting candidate is sufficiently supported to
+retain.
+We propose Difficulty-Adaptive User Pro-
+file Inference (DAUPI). DAUPI retrieves target-
+relevant evidence, diagnoses its state, and routes
+the attribute to direct extraction, evidence aggrega-
+tion, or conflict verification. A gain–cost controller
+governs unresolved continuations, while traceable
+support and calibrated confidence jointly determine
+final acceptance. Otherwise the attribute remains
+Unknown.
+Experiments on PANDORA show that DAUPI
+achieves an accuracy–coverage harmonic mean
+(FAC) of 78.75%, outperforming all evaluated base-
+lines. We test how routes construct candidates,
+how verification and calibration regulate accep-
+tance, and when continuation is worth its cost. Our
+contributions are:
+• We formulate reliable user profiling as
+evidence-state-aware
+selective
+inference,
+where difficulty depends on the evidence
+available for each user–attribute pair.
+• We introduce DAUPI, combining state-guided
+inference routes, gain–cost continuation, and
+evidence-supported calibrated acceptance.
+• We provide controlled evaluation of qual-
+ity, selective risk, calibration, inference cost,
+route behavior, robustness, and transfer.
+2
+Related Work
+User Profiling and Personalization
+PANDORA
+provides Reddit histories annotated with person-
+ality and demographic attributes (Gjurkovi´c et al.,
+2021), while SynthPAI provides controlled syn-
+thetic personal-attribute data (Yukhymenko et al.,
+2024). LLM user modeling spans profile construc-
+tion, retrieval-conditioned personalization, and
+sensitive-attribute inference (Tan and Jiang, 2023;
+Prottasha et al., 2025; Salemi et al., 2024; Staab
+et al., 2024).
+DAUPI focuses specifically on
+whether user-specific evidence justifies retaining
+an inferred value.
+Selective Prediction and Calibration
+Conf-
+Profile is the closest training-based profiling ap-
+proach centered on confidence.
+It combines
+confidence-hinted synthesis, parallel confidence-
+weighted voting, calibration, distillation/SFT, and
+confidence-guided GRPO (Li et al., 2025). LLM
+confidence can nevertheless be miscalibrated (Guo
+et al., 2017; Xiong et al., 2024). Selective classifica-
+tion evaluates the risk–coverage trade-off (El-Yaniv
+and Wiener, 2010; Geifman and El-Yaniv, 2019;
+Zhou et al., 2025), while uncertainty-aware fine-
+tuning and direct optimization of the area under
+the risk–coverage curve (AURC) improve selective
+behavior (Kapoor et al., 2024; Luo et al., 2026).
+Conformal methods offer complementary finite-
+sample control under their assumptions (Campos
+et al., 2024; Wang et al., 2025, 2026). DAUPI dif-
+fers by making evidence state determine candidate
+construction and by allocating additional inference
+with an evidence-conditioned gain–cost controller
+before calibrated acceptance.
+Evidence Verification and Adaptive Compute
+Traceable evidence and claim-level verification are
+central in fact verification and grounded genera-
+tion (Thorne et al., 2018; Gao et al., 2023; Zhao
+et al., 2024).
+Test-time reasoning methods ex-
+pand or score candidate trajectories through self-
+consistency, search, refinement, or learned verifica-
+tion (Wang et al., 2023; Yao et al., 2023; Madaan
+et al., 2023; Cobbe et al., 2021; Lightman et al.,
+2024). Adaptive-compute methods condition ad-
+ditional effort on expected utility or confidence
+(Schuster et al., 2022; Manvi et al., 2024; Huang
+et al., 2025). DAUPI applies these ideas to pro-
+filing by conditioning both the initial route and
+continuation on evidence state.
+3
+Difficulty-Adaptive User Profile
+Inference
+3.1
+Overview and Problem Formulation
+For user u with history Du = (d1, . . . , dnu) and
+target attributes Au, attribute ai has value space
+V+
+i = Vi ∪{Unknown}. DAUPI returns one value
+in V+
+i per requested attribute. Unknown means that
+no candidate satisfying the support and acceptance
+criteria is retained.
+DAUPI separates route selection, continuation,
+and acceptance. Evidence state chooses the ini-
+tial inference route. A gain–cost estimate deter-
+mines whether an unresolved case merits another
+route. Evidence verification and calibrated con-
+fidence determine whether a candidate enters the
+profile. We use Qwen3.5-9B (Qwen Team, 2026a)
+with SFT followed by GRPO (Ouyang et al., 2022;
+2
+
+
+Shao et al., 2024). Training data, GRPO objectives,
+and optimization settings are detailed in Appen-
+dices B.1, B.2, and B.3.
+3.2
+Target-Aware Evidence Grouping
+For each target attribute, a fixed semantic re-
+triever selects relevant message-level passages and,
+when initial evidence is inconclusive, performs
+one bounded context expansion using neighbor-
+ing and additional high-ranked messages. Retrieval
+scores determine what is inspected but are never
+treated as evidence strength or confidence. Ev-
+ery selected passage retains a message identifier
+and verbatim span so later decisions remain trace-
+able. The diagnoser then evaluates directness, suf-
+ficiency, consistency, and source attribution and
+assigns one of four evidence states: DIRECT for
+a unique explicit value without unresolved oppo-
+sition; DISTRIBUTED when at least two nonre-
+dundant evidence groups jointly support inference;
+CONFLICTED for incompatible claims whose value,
+negation, or temporal scope remains unresolved,
+and INSUFFICIENT otherwise. Appendix A.1 spec-
+ifies the ordered evidence-state assignment rules.
+3.3
+State-Guided Inference
+Direct Extraction
+Direct evidence is mapped to
+a normalized schema value only when a decisive
+supporting span can be matched exactly. Otherwise
+the route returns Unknown. Deterministic normal-
+ization and temporal eligibility rules are specified
+in Appendix A.2.
+Evidence Aggregation
+Distributed evidence is
+evaluated with K proposals generated from the
+same selected evidence. For sample k, let ˆy(k)
+u,i ∈
+V+
+i denote its proposed value and q(k)
+u,i ∈[0, 1] its
+confidence. The voting weight w(k)
+u,i equals q(k)
+u,i for
+non-Unknown proposals, while Unknown or failed
+proposals vote for Unknown with unit weight. For
+v ∈Wu,i, the set of proposed outcomes including
+Unknown,
+Su,i(v) =
+K
+∑︂
+k=1
+w(k)
+u,i 1[ˆy(k)
+u,i = v],
+ˆydist
+u,i = arg max
+v∈Wu,i
+Su,i(v).
+(1)
+Here, Su,i(v) is the total vote weight, 1[·] is
+the indicator function, and dist denotes aggrega-
+tion. Its raw confidence is the winning vote share,
+Su,i(ˆydist
+u,i )/ ∑︁K
+k=1 w(k)
+u,i , so abstaining or failed pro-
+posals reduce agreement rather than disappearing
+from the denominator. Ties, fewer than two valid
+proposals, or fewer than two proposals for the win-
+ning non-Unknown value return Unknown. A zero
+total weight also returns Unknown. Sampling, vot-
+ing rules, and evidence grouping are detailed in
+Appendix A.3.
+Conflict Verification
+For conflicting evidence,
+the verifier compares supporting and opposing
+claims in their original contexts, including negation,
+source attribution, temporal scope, and explicit cor-
+rection. A later timestamp alone cannot resolve
+a contradiction about the same target context, but
+an explicit correction or supported temporal tran-
+sition can. The route returns a value only when a
+unique admissible outcome remains and every op-
+posing claim has a rule-supported resolution. Oth-
+erwise it returns Unknown (Appendix A.4). Each
+executed route records its candidate value, source
+spans, route identity, and raw confidence, which en-
+ables replay-based calibration and policy controls
+without regenerating candidates.
+3.4
+Acceptance and Adaptive Continuation
+Evidence Support and Calibration
+A candidate
+passes the support gate only when its cited spans
+match the source text, the full candidate value is
+semantically supported, and route-specific condi-
+tions hold. Malformed verification outputs and
+Unknown always fail the gate. A failed gate rejects
+the current candidate regardless of confidence, but
+another route may still be attempted if continuation
+is permitted. Confidence is then calibrated with hi-
+erarchical isotonic maps. The 100 validation users
+are disjointly split into 40 controller-development,
+30 calibration-fitting, and 30 threshold-selection
+users so gain estimation, calibration fitting, and
+operating-point selection do not reuse the same
+users. A scope must contain at least ncal = 10
+support-passing labeled candidates. Otherwise cal-
+ibration backs off from dataset–attribute–route to
+progressively broader scopes. With calibrated con-
+fidence con(t)
+u,i = gh(u,i,t)(p(t)
+u,i), acceptance is
+Accept(c(t)
+u,i) = 1
+[︁
+s(t)
+u,i = 1
+∧con(t)
+u,i ≥τh(u,i,t)
+]︁
+.
+(2)
+Here, s(t)
+u,i ∈{0, 1} indicates whether the sup-
+port gate passes, τh is the acceptance threshold
+3
+
+
+Figure 2: Overview of DAUPI. Evidence state determines the initial route. Unresolved cases continue only when
+expected gain exceeds cost. A value is retained only after evidence verification and calibrated-confidence acceptance.
+for scope h, and 1[·] denotes the indicator func-
+tion. Thresholds are chosen only on the threshold-
+selection subset and frozen before test evaluation.
+Appendix A.5 reports support counts, fallback rates,
+and calibration diagnostics.
+Budgeted Continuation
+Let H summarize the
+current evidence, executed routes, verification out-
+come, and remaining budget, and let Q(H) be the
+applicable unexecuted routes that fit the budget.
+The controller chooses
+r∗= arg max
+r∈Q(H)
+[︁ˆ︁G(r | H) −λC(r)
+]︁
+(3)
+and continues only if
+ˆ︁G(r∗| H) −λC(r∗) > η.
+(4)
+Here ˆ︁G is a development-trace estimate of expected
+reduction in a binary correctness loss and C(r) is
+reserved call cost. State features include the diag-
+nosed evidence state, retrieval exhaustion, previous
+route, and latest verification outcome. Sparse gain
+buckets back off to broader feature combinations
+before the route-level mean, and unseen routes re-
+ceive zero estimated gain. Routes follow the mono-
+tone order direct extraction, aggregation, conflict
+verification and must fit the remaining call budget.
+The initial route follows the diagnosed evidence
+state, and the gain test governs only unresolved
+continuations. Appendix A.6 gives the estimator,
+backoff rules, call accounting, and full algorithm.
+4
+Experiments
+4.1
+Experimental Setup
+Datasets and Implementation
+We sample 500
+users from the 1,000 eligible PANDORA users
+(Gjurkovi´c et al., 2021) with the highest reference-
+label coverage and stratify them into user-disjoint
+training (300), validation (100), and test (100)
+splits.
+We require at least 200 non-empty En-
+glish comments after preprocessing and prioritize
+label coverage to support multi-attribute evalua-
+tion (Appendix B.5). Validation users are fixed as
+40 controller-development, 30 calibration-fitting,
+and 30 threshold-selection users. The 12 target at-
+tributes comprise age, gender, country, four MBTI
+dichotomies, and five Big Five personality traits.
+1,024 of 1,200 test user–attribute pairs have re-
+leased labels.
+DAUPI uses Qwen3.5-9B with
+SFT+GRPO, and seeds 2026–2028 are evaluated.
+Categorical labels use exact normalized match, age
+requires exact integer match, and Big Five uses
+a fixed ±10 percentile-point tolerance. Retrieval
+specifications are in Appendix A.1, model and
+4
+
+
+decoding configurations (including teachers and
+checkpoints) in Appendix B.5, and scoring rules in
+Appendix B.5.
+Baselines
+We compare the reproduction of Conf-
+Profile (Li et al., 2025), Qwen3.5-9B (Qwen
+Team, 2026a), Qwen3.6-Plus (Qwen Team, 2026b),
+DeepSeek-V4-Flash/Pro (DeepSeek-AI, 2026),
+gpt-5.6-luna, and gpt-5.6-sol (OpenAI, 2026). We
+train Conf-Profile on the same 300 users with
+the same Qwen3.5-9B, preserving its two-stage
+confidence-guided training pipeline. It is distinct
+from the Matched CONF inference-only control
+in Table 2. Direct systems share the same can-
+didate/Unknown/evidence/confidence schema and
+support-verification wrapper. Appendix B.5 gives
+operational definitions for all reproduced and same-
+checkpoint controls.
+Metrics
+Let N be labeled user–attribute pairs,
+Nacc accepted pairs, and Ncor correct accepted
+pairs.
+We report selective accuracy Acc
+=
+Ncor/Nacc, coverage Cov = Nacc/N, their har-
+monic mean FAC = 2AccCov/(Acc + Cov), and
+effective correct rate ECR = Ncor/N.
+Risk–
+coverage uses the same user–attribute unit: com-
+plete candidate traces are frozen, and for each
+scalar cutoff the trace is replayed in stage order so
+that the first support-passing candidate at or above
+the cutoff becomes the sole accepted outcome for
+that pair. Because systems have different reach-
+able maximum coverage, we compare normalized
+partial AURC on the common interval c ∈[0, 0.6].
+Appendix B.9 specifies the zero-coverage conven-
+tion, tie handling, and reachable-coverage bounds.
+Confidence intervals are 95% percentile intervals
+from 10,000 paired user-level bootstrap resamples,
+keeping each user’s attributes together.
+4.2
+Main Results
+Table 1 compares DAUPI with baselines on the
+100-user PANDORA test split. DAUPI attains the
+highest FAC (78.75%) and ECR (62.01%). The
+strongest direct baseline in Table 1, gpt-5.6-sol,
+reaches 71.54% FAC and 51.95% ECR under the
+same abstention-selection protocol.
+Relative to gpt-5.6-sol, it improves FAC by 7.21
+percentage points and ECR by 10.06 percentage
+points while reducing accepted errors from 302 to
+165. DAUPI improves the correctness–coverage
+balance while accepting fewer predictions (800 ver-
+sus 834). Paired user-bootstrap intervals are [4.3,
+10.1] for the FAC difference and [6.1, 14.0] for
+ECR. Complete seed-wise and attribute-wise re-
+sults are in Appendix B.10.
+On the 554 categorical labels, micro-F1 is
+71.67% for DAUPI and 59.84% for direct gpt-5.6-
+sol (Appendix B.5). A baseline that always predicts
+one constant per attribute, selected on the training
+set, gets 440 of 1,024 labels correct without read-
+ing the history. DAUPI correctly accepts 635. Ap-
+pendix C.8 further compares direct gpt-5.6-sol with
+and without reasoning enabled.
+4.3
+Controlled Experiments and Ablations
+Training and inference
+We hold the model
+weights fixed when comparing direct prompting
+with DAUPI inference (Table 25). Under direct
+prompting, training Qwen3.5-9B raises FAC from
+34.67% to 44.72%. Applying the pipeline to the
+trained model raises it further to 78.75%. With
+frozen gpt-5.6-sol, the pipeline improves both ac-
+curacy and coverage, raising FAC from 71.54% to
+73.53% without DAUPI-specific training.
+Routing and verification
+Table 2 reports policy-
+level comparisons and component ablations un-
+der the same trained checkpoint and inference al-
+lowance. The gap to Confidence-Continue (12.46
+FAC points) indicates that low confidence alone is
+not an adequate continuation signal. Confidence-
+Continue may stop when a support-passing candi-
+date fails the acceptance threshold but meets the
+continuation threshold, whereas DAUPI can still
+pursue a subsequent route when its estimated net
+gain is sufficient. Removing state diagnosis de-
+creases both accuracy and coverage. Aggregation
+and conflict verification account for 220 of 800
+accepted predictions, including 90 initially clas-
+sified as DIRECT (Table 30). Independent verifi-
+cation then checks whether the evidence supports
+the candidate. Removing this check changes cov-
+erage only from 78.13% to 79.00%, but lowers
+accuracy from 79.38% to 60.07%. Thus even at
+similar coverage the choice of which candidates to
+accept matters.
+Table 3 directly evaluates the accuracy and ro-
+bustness of the evidence-state diagnoser. Perfor-
+mance degrades most under ambiguous attribution,
+while the false-DIRECT rate among non-DIRECT
+gold cases remains 3.1%. Annotation and perturba-
+tion details are in Appendix B.6.
+5
+
+
+Table 1: Main comparison on the held-out 100-user PANDORA test split with 1,024 annotated profile entries. Direct
+baselines use the matched calibration and threshold-selection protocol described in Section 4. Acc., Cov., FAC, and
+ECR are reported as percentages.
+Profiling quality
+Outcome counts
+System
+Acc.
+Cov.
+FAC
+ECR
+Accepted
+Correct
+Conf-Profile
+56.96
+30.18
+39.45
+17.19
+309
+176
+Direct inference with matched abstention
+Qwen3.5-9B
+42.05
+29.49
+34.67
+12.40
+302
+127
+Qwen3.6-Plus
+44.77
+85.94
+58.87
+38.48
+880
+394
+DeepSeek-V4-Flash
+85.65
+21.09
+33.85
+18.07
+216
+185
+DeepSeek-V4-Pro
+62.16
+60.64
+61.39
+37.70
+621
+386
+gpt-5.6-luna
+49.45
+79.39
+60.94
+39.26
+813
+402
+gpt-5.6-sol
+63.79
+81.45
+71.54
+51.95
+834
+532
+DAUPI
+79.38
+78.13
+78.75
+62.01
+800
+635
+Table 2: Same-checkpoint policy controls and component ablations on the 1,024 labeled test entries. All metrics are
+reported as percentages.
+Group
+Variant
+Acc.
+Cov.
+FAC
+ECR
+Policy
+Matched CONF
+45.97
+61.82
+52.73
+28.42
+Policy
+Confidence-Continue
+63.34
+69.53
+66.29
+44.04
+Component
+Keyword Only
+53.50
+60.06
+56.59
+32.13
+Component
+No State Diagnosis
+60.92
+63.96
+62.40
+38.96
+Component
+No Independent Verification
+60.07
+79.00
+68.25
+47.46
+Full
+DAUPI
+79.38
+78.13
+78.75
+62.01
+Table 3: Evidence-state diagnosis robustness on the
+manually adjudicated validation subset and controlled
+perturbations. Accuracy and macro-F1 are reported as
+percentages.
+Setting
+Accuracy
+Macro-F1
+Clean adjudicated set
+88.3
+86.9
+Paraphrase
+86.7
+85.2
+Irrelevant-message noise
+85.8
+84.3
+Ambiguous attribution
+84.6
+82.9
+4.4
+Reliability and Robustness Analysis
+Evidence available to the model
+A route can
+only use evidence that retrieval makes available. In
+a manual audit of 100 pairs, the final evidence set
+contained a complete supporting set for 78 of 82
+eligible pairs and both sides of a conflict for 10 of
+11. With the same message budget, human-selected
+evidence increased correct acceptances from 63 to
+66 (Appendix C.3).
+Table 4: Normalized partial AURC on [0, 0.6] from the
+six positive-coverage nodes up to 0.6 in Figure 3, using
+a constant-risk extension on [0, 0.1]. Lower is better.
+System
+pAURC@0.6↓
+Direct Qwen3.5-9B
+0.535
+Conf-Profile
+0.379
+gpt-5.6-sol
+0.083
+DAUPI
+0.026
+Risk at comparable coverage
+We vary the ac-
+ceptance cutoff on frozen candidate traces. DAUPI
+has the lowest normalized pAURC on [0, 0.6] at
+0.026, compared with 0.083 for direct gpt-5.6-sol
+(Table 4). At approximately 80% coverage, selec-
+tive risk remains lower for DAUPI (21.49% versus
+35.41%, Figure 3).
+Calibration after verification
+Calibration maps
+are fit only on the 30-user calibration-fitting subset
+and evaluated, without refitting, on support-passing
+6
+
+
+0.0
+0.1
+0.2
+0.3
+0.4
+0.5
+0.6
+0.7
+0.8
+Coverage
+0
+10
+20
+30
+40
+50
+60
+70
+Selective risk (%)
+67.7
+49.4
+37.79
+22.58
+Direct Qwen3.5-9B
+Conf-Profile
+gpt-5.6-sol
+DAUPI
+Figure 3: Selective risk on the common coverage grid
+and at higher coverage. Dashed lines extend each sys-
+tem’s risk at 10% coverage back to zero coverage for
+integration only. The shaded region shows additional
+replay results for gpt-5.6-sol and DAUPI, excluded from
+pAURC.
+Table 5: Calibration quality on 301 support-passing can-
+didate stages from the 30-user threshold-selection sub-
+set. Maps are fit only on the disjoint 30-user calibration-
+fitting subset. Lower is better. Appendix A.5 reports
+fitting-scope support counts.
+Calibration
+ECE↓
+Brier↓
+Raw confidence
+0.139
+0.221
+Global isotonic
+0.074
+0.198
+Hierarchical isotonic
+0.051
+0.186
+candidates from the disjoint 30-user threshold-
+selection subset. Hierarchical calibration reduces
+ECE from 0.139 to 0.051 and Brier score from
+0.221 to 0.186 (Table 5).
+On the controller-
+development subset, the tested controller variations
+change FAC by at most 0.79 percentage points rel-
+ative to the default (Appendix B.8).
+DAUPI first calibrates each candidate using a
+dataset–attribute–route map. If the current scope
+contains fewer than ncal = 10 support-passing la-
+beled candidate stages in the calibration-fitting sub-
+set, calibration falls back to dataset–attribute and
+then dataset–route maps. On PANDORA, 68.7%
+of test-time scored candidates use the most specific
+map, while 24.5% and 6.8% use the two fallback
+levels, respectively. All three dataset–route maps
+have sufficient support, so no candidate requires a
+broader scope or is rejected solely due to a missing
+calibration map. Appendix A.5 reports map sup-
+port and usage statistics and details the source-only
+threshold-selection procedure.
+Table 6: Conflict-verification diagnostics on held-out
+test traces.
+Rates use 146 route invocations as the
+denominator, except invocation frequency (1,024 test
+pairs) and accepted accuracy (68 accepted outputs).
+Outcome
+Count / rate
+Invoked
+146 / 1,024 (14.3%)
+Unique non-Unknown
+resolution
+82 (56.2%)
+Returned Unknown
+64 (43.8%)
+Passed support gate
+74 (50.7%)
+Accepted after calibration
+68 (46.6%)
+Correct among accepted
+62 / 68 (91.2%)
+Table 7: Frozen-source SynthPAI transfer on 100 users
+and three shared attributes. All metrics are reported as
+percentages.
+Method
+Acc.
+Cov.
+FAC
+ECR
+Conf-Profile
+75.00
+60.00
+66.67
+45.00
+gpt-5.6-sol
+73.20
+83.33
+77.94
+61.00
+DAUPI
+85.31
+81.67
+83.45
+69.67
+Conflict resolution and abstention
+Of 146
+conflict-verification calls, 64 return Unknown and
+82 produce a unique resolution. The support gate
+retains 74 of those 82 candidates, and calibration
+leaves 68 accepted, of which 62 are correct (Ta-
+ble 6). Thus 78 calls (53.4%) yield no accepted
+value. Appendix B.7 reports the failure types.
+Evidence availability and transfer
+Restricting
+the same 20 PANDORA users to their first 50 com-
+ments reduces coverage from 69.64% to 42.41%
+and accepted accuracy from 75.64% to 67.37%
+over 224 labeled pairs (Appendix C.5). Absten-
+tion increases as evidence becomes scarce, but the
+remaining predictions also become less reliable.
+To assess generalization beyond PANDORA, we
+conduct a frozen-source transfer evaluation on Syn-
+thPAI (Yukhymenko et al., 2024). We evaluate 100
+users on the three shared attributes age, gender, and
+country, without target-domain retraining, recali-
+bration, or threshold selection. As shown in Table 7,
+DAUPI achieves 83.45% FAC and 69.67% ECR,
+compared with 77.94% and 61.00% for gpt-5.6-sol.
+The protocol is detailed in Appendix B.11.
+4.5
+Inference Cost
+Because token consumption depends on the infer-
+ence policy, raw usage alone does not provide a
+7
+
+
+Table 8: FAC (%) under matched per-user token ceil-
+ings.
+Method
+12k 16k 20k 24k
+Confidence-Continue
+61.9 64.8 66.0 66.2
+DAUPI
+74.8 77.1 78.4 78.7
+Table 9: DAUPI variability across complete runs. A/C is
+accepted/correct. N = 1,024. Parentheses give sample
+SD.
+Seed
+A/C
+FAC
+ECR
+2026
+800 / 635
+78.75
+62.01
+2027
+806 / 630
+78.44
+61.52
+2028
+785 / 623
+77.99
+60.84
+Mean (SD) –
+78.39 (0.38) 61.46 (0.59)
+controlled efficiency comparison. We therefore
+replay same-checkpoint policies under common
+12k–24k per-user token ceilings. DAUPI performs
+best at every token ceiling (Table 8), with actual
+usage depending on continuation decisions. Ap-
+pendix B.9 details the replay protocol.
+To test whether extra operations explain the gain,
+we also compare frozen gpt-5.6-sol policies given
+identical evidence and the same call budget. On
+224 labeled pairs, adaptive routing and stopping
+yield seven more correct acceptances and six fewer
+errors than a fixed three-route ensemble, with 65
+versus 84 calls per user (Appendix C.4).
+4.6
+Stability and Error Analysis
+Seed and Attribute Stability
+Table 1 reports the
+primary training run (seed 2026). Across three
+complete training runs evaluated on the same fixed
+test cohort, DAUPI obtains FAC = 78.39 ± 0.38
+and ECR = 61.46 ± 0.59 (mean ± sample SD;
+Table 9). Seed-wise FAC ranges from 77.99% to
+78.75%. Matched Conf-Profile seed results are
+reported in Appendix B.10.
+Training-stage and Pseudo-label Robustness
+Table 10 isolates the contribution of GRPO: adding
+GRPO to the same SFT data improves FAC by 2.84
+points and ECR by 4.39 points.
+We further assess sensitivity to pseudo-label gen-
+eration through teacher substitution, controlled la-
+bel noise, and training annotation-verification abla-
+tions (Table 11).
+Teacher substitution reduces FAC by 0.54 points,
+while 10% label noise reduces it by 1.13 points.
+Table 10: Training-stage ablation on PANDORA (seed
+2026). All metrics are reported as percentages.
+Training
+Acc.
+Cov.
+FAC
+ECR
+SFT only
+75.84
+75.98
+75.91
+57.62
+SFT + GRPO
+79.38
+78.13
+78.75
+62.01
+Table 11: Pseudo-label sensitivity on the same held-out
+test cohort.
+Training annotation setting
+FAC
+Teacher A + verification
+78.75
+Teacher B + verification
+78.21
+Teacher A + verification + 10% noise
+77.62
+Teacher A without verification
+75.94
+Teacher A without verification + 10% noise 73.80
+Removing training annotation verification causes
+larger drops of 2.81 points without noise and 3.82
+points with noise, suggesting that verification is
+more consequential than the tested teacher substi-
+tution. Training data and annotation-intervention
+settings are described in Appendix B.1.
+Controller
+Sensitivity
+On
+the
+controller-
+development subset, one-at-a-time changes to λ, η,
+or Bmax yield FAC between 77.31 and 78.10, with
+4.8–5.9 mean model calls per attribute (Table 19).
+What explains the attribute scores?
+In the pri-
+mary run (seed 2026), DAUPI improves FAC over
+direct gpt-5.6-sol on all 12 PANDORA attributes,
+with gains ranging from 3.64 points on gender to
+11.12 on Big Five extraversion (Table 23).
+Our manual audit found explicit ages for 70 of 72
+correct age predictions (Table 26). For the 175 Big
+Five pairs without a self-reported score, DAUPI cor-
+rectly answered 60 of 85 accepted pairs, compared
+with 61 of 104 for gpt-5.6-sol with reasoning en-
+abled (Table 31). DAUPI achieved higher selective
+accuracy (70.59% vs. 58.65%) at lower coverage
+(48.57% vs. 59.43%).
+When does another route help?
+An additional
+route can make an already correct value verifiable.
+In an MBTI example, aggregation supplied trace-
+able support for the same candidate that failed
+direct verification. Conversely, conflicting ages
+without a resolvable timeline justified abstention
+(Appendix C.6).
+To examine abstention behavior, we analyze
+64 Unknown outcomes from conflict verification:
+8
+
+
+unresolved same-context values (24), inseparable
+temporal scopes (16), negation/retraction without
+replacement (11), ambiguous attribution (8), and
+malformed or indeterminate verification (5). Most
+conflict-verification Unknown outcomes reflect un-
+resolved evidential ambiguity. Appendix B.7 de-
+tails the classification procedure (Table 18).
+5
+Conclusion
+We formulate reliable user profiling as evidence-
+state-aware selective inference and propose DAUPI,
+which adapts candidate construction to direct, dis-
+tributed, conflicting, or insufficient evidence. By
+combining state-guided inference routes, gain-
+aware continuation, and evidence-supported cal-
+ibrated acceptance, DAUPI aims to retain reliable
+predictions while preserving Unknown for unre-
+solved attributes.
+On PANDORA, DAUPI achieves 78.75% FAC
+and 62.01% ECR, outperforming the evaluated
+baselines.
+Controlled ablations and reliability
+analyses support the contributions of evidence-
+state diagnosis, adaptive continuation, and indepen-
+dent verification. Multi-seed evaluations, matched-
+budget comparisons, and limited frozen-source
+transfer to SynthPAI provide further evidence
+within the evaluated settings. Overall, our findings
+suggest that reliable user profiling requires adapt-
+ing how predictions are constructed and verified,
+rather than relying solely on post-hoc confidence-
+based rejection.
+Limitations
+PANDORA remains the primary benchmark, and
+SynthPAI transfer covers only age, gender, and
+country, leaving multilingual, cross-platform, and
+long-horizon generalization untested. The 500-user
+PANDORA cohort is randomly drawn from a pool
+of 1,000 users prioritized for reference-label cov-
+erage after excluding very short histories. This en-
+ables more complete attribute-wise evaluation but
+may introduce selection bias and limit generaliza-
+tion to sparsely labeled users or the broader PAN-
+DORA population. The first-50-comment compar-
+ison measures reduced access within this cohort.
+Performance for users with naturally short histories
+and transfer of personality attributes remain open
+questions. Reported pAURC covers only the com-
+mon reachable interval [0, 0.6]; sparse labels limit
+per-attribute precision, and token counts exclude
+retrieval latency and provider overhead. Future
+work should test broader populations, learned route
+policies, and latency- or energy-matched budgets.
+Ethical Considerations
+DAUPI is designed to improve the reliability of
+user profiling, rather than to identify individuals
+or apply inferred attributes in downstream appli-
+cations. Our study uses the PANDORA bench-
+mark for research-only model training and evalu-
+ation, and the synthetic SynthPAI dataset for lim-
+ited cross-dataset transfer. Nevertheless, evidence-
+supported profiling does not imply user consent:
+distributed cues may reveal attributes users did not
+intend to disclose, while social-media self-reports
+may be ironic, aspirational, quoted, or outdated.
+We collected no private conversations and did not
+attempt to identify or contact users. We report ag-
+gregate results and de-identified case summaries
+without searchable quotations. Even correct pre-
+dictions can expose sensitive information without
+permission. Any application would require trans-
+parent user authorization for a defined purpose and
+explicit limits on which attributes may be inferred.
+References
+Margarida Campos, António Farinhas, Chrysoula Zerva,
+Mário A. T. Figueiredo, and André F. T. Martins.
+2024. Conformal prediction for natural language pro-
+cessing: A survey. Transactions of the Association
+for Computational Linguistics, 12:1497–1516.
+Karl Cobbe, Vineet Kosaraju, Mohammad Bavarian,
+Mark Chen, Heewoo Jun, Lukasz Kaiser, Matthias
+Plappert, Jerry Tworek, Jacob Hilton, Reiichiro
+Nakano, Christopher Hesse, and John Schulman.
+2021. Training verifiers to solve math word prob-
+lems. arXiv preprint arXiv:2110.14168.
+DeepSeek-AI. 2026. DeepSeek-V4: Towards highly
+efficient million-token context intelligence. arXiv
+preprint arXiv:2606.19348.
+Ran El-Yaniv and Yair Wiener. 2010. On the founda-
+tions of noise-free selective classification. Journal of
+Machine Learning Research, 11(53):1605–1641.
+Tianyu Gao, Howard Yen, Jiatong Yu, and Danqi Chen.
+2023. Enabling large language models to generate
+text with citations. In Proceedings of the 2023 Con-
+ference on Empirical Methods in Natural Language
+Processing, pages 6465–6488, Singapore. Associa-
+tion for Computational Linguistics.
+Yonatan Geifman and Ran El-Yaniv. 2019.
+Selec-
+tiveNet: A deep neural network with an integrated
+reject option. In Proceedings of the 36th Interna-
+tional Conference on Machine Learning, volume 97
+9
+
+
+of Proceedings of Machine Learning Research, pages
+2151–2159. PMLR.
+Matej Gjurkovi´c, Vanja Mladen Karan, Iva Vukojevi´c,
+Mihaela Bošnjak, and Jan Snajder. 2021. PANDORA
+talks: Personality and demographics on Reddit. In
+Proceedings of the Ninth International Workshop
+on Natural Language Processing for Social Media,
+pages 138–152, Online. Association for Computa-
+tional Linguistics.
+Chuan Guo, Geoff Pleiss, Yu Sun, and Kilian Q. Wein-
+berger. 2017. On calibration of modern neural net-
+works. In Proceedings of the 34th International Con-
+ference on Machine Learning, volume 70 of Pro-
+ceedings of Machine Learning Research, pages 1321–
+1330. PMLR.
+Chengsong Huang, Langlin Huang, Jixuan Leng, Ji-
+acheng Liu, and Jiaxin Huang. 2025. Efficient test-
+time scaling via self-calibration.
+arXiv preprint
+arXiv:2503.00031.
+Sanyam Kapoor, Nate Gruver, Manley Roberts, Kather-
+ine Collins, Arka Pal, Umang Bhatt, Adrian Weller,
+Samuel Dooley, Micah Goldblum, and Andrew Gor-
+don Wilson. 2024. Large language models must be
+taught to know what they don’t know. In Advances in
+Neural Information Processing Systems, volume 37,
+pages 85932–85972.
+Yingxin Li, Jianbo Zhao, Xueyu Ren, Jie Tang, Wangjie
+You, Xu Chen, Kan Zhou, Chao Feng, Jiao Ran,
+Yuan Meng, and Zhi Wang. 2025. Conf-Profile: A
+confidence-driven reasoning paradigm for label-free
+user profiling. arXiv preprint arXiv:2509.18864.
+Hunter Lightman, Vineet Kosaraju, Yuri Burda, Harri-
+son Edwards, Bowen Baker, Teddy Lee, Jan Leike,
+John Schulman, Ilya Sutskever, and Karl Cobbe.
+2024. Let’s verify step by step. In The Twelfth Inter-
+national Conference on Learning Representations.
+Gaoxiang Luo, Yifan Wu, Sinian Zhang, Aryan
+Deshwal,
+and Ju Sun. 2026.
+Aligning lan-
+guage models with selective prediction. Preprint,
+arXiv:2607.03528.
+Aman Madaan, Niket Tandon, Prakhar Gupta, Skyler
+Hallinan, Luyu Gao, Sarah Wiegreffe, Uri Alon,
+Nouha Dziri, Shrimai Prabhumoye, Yiming Yang,
+Shashank Gupta, Bodhisattwa Prasad Majumder,
+Katherine Hermann, Sean Welleck, Amir Yazdan-
+bakhsh, and Peter Clark. 2023. Self-Refine: Itera-
+tive refinement with self-feedback. In Advances in
+Neural Information Processing Systems, volume 36,
+pages 46534–46594.
+Rohin Manvi, Anikait Singh, and Stefano Ermon. 2024.
+Adaptive inference-time compute: LLMs can predict
+if they can do better, even mid-generation. arXiv
+preprint arXiv:2410.02725.
+OpenAI. 2026. GPT-5.6 System Card. OpenAI Deploy-
+ment Safety Hub.
+Long Ouyang, Jeffrey Wu, Xu Jiang, Diogo Almeida,
+Carroll Wainwright, Pamela Mishkin, Chong Zhang,
+Sandhini Agarwal, Katarina Slama, Alex Ray, John
+Schulman, Jacob Hilton, Fraser Kelton, Luke Miller,
+Maddie Simens, Amanda Askell, Peter Welinder,
+Paul F. Christiano, Jan Leike, and Ryan Lowe. 2022.
+Training language models to follow instructions with
+human feedback. In Advances in Neural Information
+Processing Systems, volume 35, pages 27730–27744.
+Nusrat Jahan Prottasha, Md Kowsher, Hafijur Raman,
+Israt Jahan Anny, Prakash Bhat, Ivan Garibay, and
+Ozlem Garibay. 2025. User profile with large lan-
+guage models: Construction, updating, and bench-
+marking. arXiv preprint arXiv:2502.10660.
+Qwen Team. 2026a. Qwen3.5: Towards native multi-
+modal agents.
+Qwen Team. 2026b. Qwen3.6-Plus: Towards real world
+agents.
+Alireza Salemi, Sheshera Mysore, Michael Bendersky,
+and Hamed Zamani. 2024. LaMP: When large lan-
+guage models meet personalization. In Proceedings
+of the 62nd Annual Meeting of the Association for
+Computational Linguistics (Volume 1: Long Papers),
+pages 7370–7392. Association for Computational
+Linguistics.
+Tal Schuster, Adam Fisch, Jai Gupta, Mostafa Dehghani,
+Dara Bahri, Vinh Q. Tran, Yi Tay, and Donald Met-
+zler. 2022. Confident adaptive language modeling.
+In Advances in Neural Information Processing Sys-
+tems, volume 35, pages 17456–17472.
+Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu,
+Junxiao Song, Xiao Bi, Haowei Zhang, Mingchuan
+Zhang, Y. K. Li, Y. Wu, and Daya Guo. 2024.
+DeepSeekMath: Pushing the limits of mathemati-
+cal reasoning in open language models. Preprint,
+arXiv:2402.03300.
+Robin Staab, Mark Vero, Mislav Balunovi´c, and Mar-
+tin Vechev. 2024. Beyond memorization: Violating
+privacy via inference with large language models. In
+The Twelfth International Conference on Learning
+Representations.
+Zhaoxuan Tan and Meng Jiang. 2023. User modeling
+in the era of large language models: Current research
+and future directions. IEEE Data Engineering Bul-
+letin, 46(4):57–96.
+James
+Thorne,
+Andreas
+Vlachos,
+Christos
+Christodoulopoulos,
+and
+Arpit
+Mittal.
+2018.
+FEVER: a large-scale dataset for fact extraction
+and VERification.
+In Proceedings of the 2018
+Conference of the North American Chapter of
+the Association for Computational Linguistics:
+Human Language Technologies, Volume 1 (Long
+Papers), pages 809–819, New Orleans, Louisiana.
+Association for Computational Linguistics.
+Qingni Wang, Yue Fan, and Xin Wang. 2026. SAFER:
+Risk-constrained sample-then-filter in large language
+10
+
+
+models. In The Fourteenth International Conference
+on Learning Representations.
+Xuezhi Wang, Jason Wei, Dale Schuurmans, Quoc V.
+Le, Ed H. Chi, Sharan Narang, Aakanksha Chowd-
+hery, and Denny Zhou. 2023. Self-consistency im-
+proves chain of thought reasoning in language mod-
+els. In The Eleventh International Conference on
+Learning Representations.
+Zhiyuan Wang, Qingni Wang, Yue Zhang, Tianlong
+Chen, Xiaofeng Zhu, Xiaoshuang Shi, and Kaidi Xu.
+2025. SConU: Selective conformal uncertainty in
+large language models. In Proceedings of the 63rd
+Annual Meeting of the Association for Computational
+Linguistics (Volume 1: Long Papers), pages 19052–
+19075. Association for Computational Linguistics.
+Shitao Xiao, Zheng Liu, Peitian Zhang, Niklas Muen-
+nighoff, Defu Lian, and Jian-Yun Nie. 2024. C-pack:
+Packed resources for general chinese embeddings.
+Preprint, arXiv:2309.07597.
+Miao Xiong, Zhiyuan Hu, Xinyang Lu, Yifei Li, Jie
+Fu, Junxian He, and Bryan Hooi. 2024. Can LLMs
+express their uncertainty? an empirical evaluation of
+confidence elicitation in LLMs. In The Twelfth Inter-
+national Conference on Learning Representations.
+Shunyu Yao, Dian Yu, Jeffrey Zhao, Izhak Shafran,
+Thomas L. Griffiths,
+Yuan Cao,
+and Karthik
+Narasimhan. 2023.
+Tree of thoughts: Deliberate
+problem solving with large language models. In Ad-
+vances in Neural Information Processing Systems,
+volume 36, pages 11809–11822.
+Hanna Yukhymenko, Robin Staab, Mark Vero, and Mar-
+tin Vechev. 2024. A synthetic dataset for personal
+attribute inference. In Advances in Neural Informa-
+tion Processing Systems, volume 37, pages 120735–
+120779.
+Xinping Zhao, Dongfang Li, Yan Zhong, Boren Hu,
+Yibin Chen, Baotian Hu, and Min Zhang. 2024.
+SEER: Self-aligned evidence extraction for retrieval-
+augmented generation. In Proceedings of the 2024
+Conference on Empirical Methods in Natural Lan-
+guage Processing, pages 3027–3041. Association for
+Computational Linguistics.
+Han Zhou, Jordy Van Landeghem, Teodora Popor-
+danoska, and Matthew B. Blaschko. 2025. A novel
+characterization of the population area under the risk
+coverage curve (AURC) and rates of finite sample
+estimators. In Proceedings of the 42nd International
+Conference on Machine Learning, volume 267 of
+Proceedings of Machine Learning Research, pages
+79226–79253. PMLR.
+11
+
+
+A
+Detailed Rules for DAUPI
+This appendix provides the detailed rules support-
+ing Section 3. It specifies evidence diagnosis, nor-
+malization, aggregation, conflict resolution, cali-
+bration, and budgeted continuation, together with
+the complete inference algorithm.
+A.1
+Evidence Representation and State
+Diagnosis
+This subsection specifies the evidence-state assign-
+ment used in Section 3.2. Each Reddit comment
+is indexed as one retrieval unit. We encode units
+with BGE-base-en-v1.5 (Xiao et al., 2024) and rank
+them by cosine similarity to a query formed from
+the target attribute name and its short schema defini-
+tion. Initial retrieval returns the top k = 8 units. If
+diagnosis remains inconclusive, one expansion step
+adds at most four units: immediate chronological
+neighbors of the highest-ranked retrieved messages
+are considered first, followed by the next ranked
+unseen units, with a hard cap of 12 messages in
+the evidence set. No further retrieval expansion
+is allowed. Retrieval similarity determines which
+passages are examined. It is not treated as evidence
+strength or inference confidence.
+For the resulting evidence set Eu,i, the diagnos-
+tic record contains
+ϕu,i = [δu,i, σu,i, κu,i, ρu,i],
+(5)
+where ϕu,i summarizes the evidence characteristics
+for attribute ai of user u. The directness indicator
+δu,i records whether a value is explicitly stated or
+follows from an allowed deterministic conversion.
+The sufficiency indicator σu,i records whether the
+evidence distinguishes a candidate value from plau-
+sible alternatives. The consistency indicator κu,i
+records whether the relevant claims are compat-
+ible after accounting for negation and temporal
+scope. The source-attribution indicator ρu,i records
+whether the supporting statements are attributable
+to the user rather than to another person or unen-
+dorsed quoted material.
+The diagnoser assigns an evidence state
+zu,i ∈{DIRECT, DISTRIBUTED,
+CONFLICTED, INSUFFICIENT}.
+(6)
+Invalid diagnostic records or evidence sets with no
+relevant supporting claim attributable to the user
+are assigned INSUFFICIENT. Otherwise, the diag-
+noser applies the ordered rules in Table 12, and the
+first satisfied condition determines the state.
+Table 12: Ordered evidence-state assignment rules. De-
+cisions are based on attributable claims and traceable
+supporting passages.
+State
+Assignment condition
+CONFLICTED
+Relevant claims contain incompatible
+values, or their compatibility remains
+unresolved because of negation or
+temporal scope.
+DIRECT
+A unique affirmative value follows
+from an explicit statement through an
+allowed normalization, without
+unresolved conflict.
+DISTRIBUTED
+No direct value is available, but at
+least two nonredundant evidence
+groups provide jointly interpretable
+cues without unresolved conflict.
+INSUFFICIENT
+None of the preceding conditions is
+satisfied.
+Ambiguous attribution, paraphrase dependence,
+and semantic conflict are assessed by the seman-
+tic diagnoser. A malformed diagnosis or an as-
+signment unsupported by its cited passages yields
+INSUFFICIENT. By contrast, an identified con-
+flict that remains unresolved yields CONFLICTED
+rather than INSUFFICIENT. The distinction be-
+tween supported, contradicted, and insufficient evi-
+dence follows the evidence-verification perspective
+of FEVER (Thorne et al., 2018).
+A.2
+Deterministic Normalization and
+Temporal Eligibility
+Direct extraction admits only meaning-preserving
+conversions with a unique output. Table 13 spec-
+ifies the normalization rules. A numerical value
+is interpreted together with its attribute and stated
+scale, rather than as an unqualified number.
+For numerical personality attributes, an explicit
+score supports direct extraction only when its mean-
+ing and scale are compatible with the target schema.
+Any conversion between scales must satisfy the
+same requirement of an explicitly defined, meaning-
+preserving mapping with a unique output. An am-
+biguous scale does not establish a valid direct con-
+version.
+Temporal eligibility is evaluated relative to the
+context requested by the benchmark, rather than the
+date on which the model is run. When the bench-
+mark supplies a reference time, an explicitly dated
+claim must be compatible with that time. Other-
+wise, DAUPI preserves the temporal scope stated
+in the history.
+A past-only statement is insufficient for an at-
+12
+
+
+Table 13: Deterministic normalization rules. Binary
+MBTI codes follow the corresponding PANDORA at-
+tributes. Unlisted semantic conversions are not treated
+as direct extraction.
+Input or attribute
+Normalization rule
+Numeric age
+Preserve the stated number in years.
+Do not update it using the current date.
+MBTI introversion
+I ↦→1; E ↦→0.
+MBTI intuition
+N ↦→1; S ↦→0.
+MBTI thinking
+T ↦→1; F ↦→0.
+MBTI perceiving
+P ↦→1; J ↦→0.
+Categorical value
+Use the released schema label or an
+explicitly enumerated alias.
+Age-band label
+Preserve an explicitly stated admissible
+band. Do not introduce numeric
+cutoffs absent from the schema.
+tribute explicitly asking for a current value. No
+universal expiration window is imposed across at-
+tributes. When relevant statements conflict, nor-
+malization alone cannot select a value. The op-
+posing claims must be resolved under the rules in
+Appendix A.4.
+A.3
+Aggregation Settings
+Sampling and Voting
+We sample K = 3 pro-
+posals, keeping the evidence, prompt, and output
+schema fixed. Each non-Unknown proposal re-
+ceives a voting weight equal to its reported con-
+fidence in [0, 1]. An Unknown proposal receives
+weight one. Malformed outputs, out-of-schema
+values, and invalid confidence scores are treated as
+failed proposals. Each failed proposal contributes
+an Unknown vote with weight one and is not resam-
+pled. These settings are fixed across aggregation
+calls.
+Voting follows Equation 1, and aggregate con-
+fidence is the winning vote share. Including Un-
+known votes ensures that abstaining or failed sam-
+ples are not excluded when computing agreement.
+Nonredundant Evidence Groups
+An evidence
+group contains passages expressing the same un-
+derlying statement or describing the same event
+relevant to the target attribute. Repeated quota-
+tions, overlapping excerpts, and paraphrases of the
+same statement belong to one group, even when
+they occur in different messages.
+Passages form separate groups when they con-
+tribute distinct relevant facts or describe separate
+events, rather than restating the same information.
+The grouping considers the attributed speaker, the
+statement or event being described, and any ex-
+plicit temporal references. Acceptance of a non-
+Unknown aggregate requires support from at least
+two nonredundant evidence groups. Two passages
+count toward this requirement as separate groups
+only when the available context establishes that
+they provide distinct relevant information. Each
+group retains the identifiers of its source messages
+and the supporting text spans.
+Abstention Conditions
+The aggregate is Un-
+known if fewer than two proposals are valid, the
+highest voting score is tied, or a winning non-
+Unknown value is proposed by fewer than two
+samples. A zero total voting weight produces Un-
+known. Passing these aggregation checks does not
+by itself establish final acceptance, which addition-
+ally requires the evidence-support and calibrated-
+confidence conditions defined in the main text.
+A.4
+Conflict Verification Rules
+Conflict verification examines supporting and op-
+posing claims in their original contexts. The follow-
+ing rules specify when opposing evidence can be
+resolved and when the route must retain Unknown.
+A claim is represented internally by its sub-
+ject, proposed value, polarity, temporal scope, and
+source span. Claims about another person, hy-
+pothetical situations, and unendorsed quotations
+cannot establish a value for the user. A negated
+value excludes that value but does not establish an
+alternative. An explicit correction can supersede
+the statement it corrects. For a time-dependent
+attribute, an explicitly supported transition can dis-
+tinguish an earlier state from the state applicable
+to the requested reference context. A later mes-
+sage position or timestamp alone does not resolve
+a contradiction about the same temporal context.
+Let Su,i(v) contain the affirmative claims sup-
+porting value v in the target context, and let Ou,i(v)
+contain the relevant claims opposing it. Define
+Resolved(e, v) = 1 only when the verifier cites a
+rule-supported reason that opposing claim e does
+not invalidate v, such as different subject attribu-
+tion, different temporal scope, or an explicit correc-
+tion. The verified admissible set is
+Au,i =
+{︁
+v ∈Vi : Su,i(v)̸ = ∅,
+Resolved(e, v) = 1
+for every e ∈Ou,i(v)
+}︁
+.
+(7)
+The route returns a value only when Au,i contains
+exactly one admissible outcome. An explicit re-
+13
+
+
+traction without a supported replacement therefore
+yields Unknown.
+A.5
+Hierarchical Calibration and Finite
+Threshold Selection
+The 100-user validation split is partitioned
+at user level into controller-development (40
+users), calibration-fitting (30 users), and threshold-
+selection (30 users) subsets. The three subsets are
+disjoint, and none overlaps the 100-user test split.
+Calibration Hierarchy and Minimum Support
+Calibration first uses the dataset–attribute–route
+scope and falls back to dataset–attribute, dataset–
+route, dataset, route, and global scopes. A scope
+is eligible only when it contains at least ncal = 10
+support-passing labeled candidate stages in the
+calibration-fitting subset. This minimum-support
+rule prevents an isotonic map from being fit to
+a handful of examples. PANDORA test candi-
+dates therefore stop at the first eligible PANDORA-
+specific scope. Route-level and global calibration
+maps fitted on the source dataset are retained for
+transfer to unseen datasets. If no eligible map ex-
+ists, the candidate is not accepted.
+Finite Threshold Candidates
+Let H denote the
+eligible calibration scopes, and let J sel
+h
+contain
+support-passing candidate stages assigned to scope
+h on the disjoint threshold-selection subset. The
+threshold candidates are
+Th =
+{︂
+con(t)
+u,i : (u, i, t) ∈J sel
+h
+}︂
+∪{+∞}.
+(8)
+The sentinel +∞rejects every candidate assigned
+to that scope.
+Trace Replay and Threshold Selection
+For the
+active PANDORA hierarchy, a threshold vector
+τ = (τh)h∈H is selected by replaying candidates in
+their original execution order and retaining the first
+stage satisfying Equation 2. Threshold selection
+maximizes FAC on the threshold-selection subset
+only. Dataset-specific thresholds start at +∞and
+are updated coordinatewise over the finite sets Th.
+Ties are resolved by higher selective accuracy and
+then by the larger threshold. The resulting solution
+is coordinatewise rather than globally optimal and
+is frozen before test evaluation.
+For transfer to an unseen dataset, thresholds for
+dataset-agnostic route and global scopes are also
+learned from PANDORA only. Each such scope
+is selected independently on the same threshold-
+selection users by counterfactually assigning every
+support-passing PANDORA candidate stage eligi-
+ble for that scope to the route/global map, preserv-
+ing its original stage order and support decision.
+This produces finite source-only thresholds even
+when a finer PANDORA-specific scope would have
+been used in the active source hierarchy. At Syn-
+thPAI evaluation, all PANDORA-specific scopes
+are skipped by construction. The candidate uses
+its route map and corresponding source-selected
+route threshold, with the global map/threshold as
+fallback. No SynthPAI labels, scores, or operating
+points enter calibration or threshold selection.
+Independent Calibration Evaluation
+All iso-
+tonic maps are fit only on the 30-user calibration-
+fitting subset. Calibration quality is then measured
+on 301 support-passing candidate stages from the
+disjoint 30-user threshold-selection subset, before
+acceptance-threshold optimization. Thus, the ECE
+and Brier values in Table 5 are out-of-fit-sample
+with respect to the isotonic maps. The subsequent
+threshold search uses the same threshold-selection
+users but does not refit those maps. ECE uses 10
+equal-width confidence bins, and Brier score is the
+mean squared error between calibrated confidence
+and the binary correctness indicator defined in Ap-
+pendix B.5.
+Fitting-scope Support and Test-time Backoff
+Table 14 reports the support available when fit-
+ting the hierarchy. Counts at broader levels reuse
+the same candidate stages and are therefore not ad-
+ditive. Because the calibration-fitting data come
+from one source dataset, dataset–route and route
+have identical support here. Both levels are re-
+tained in the hierarchy so dataset-agnostic route
+maps remain available under cross-dataset transfer.
+The hierarchy also records which fitted scope sup-
+plies each test-time score and whether a candidate
+is rejected because no map is available. Table 15
+reports test-time usage shares.
+A.6
+Gain Estimation and Budgeted Inference
+This subsection specifies the gain estimator and
+budget rules used for continuation. Algorithm 1
+combines these rules with evidence grouping and
+joint acceptance.
+Gain Estimation with Minimum-support Back-
+off
+Gain estimation uses only the 40-user
+controller-development subset. For each applica-
+ble continuation, the loss is zero when the result-
+ing candidate passes the evidence-support gate and
+14
+
+
+Table 14: Support for isotonic calibration maps on the
+30-user calibration-fitting subset. A map is eligible only
+for n ≥10. For scopes with multiple eligible maps,
+support is reported as median [min, max]. Broader
+scopes reuse stages and counts are not additive.
+Scope
+Eligible / total Support per eligible map
+Dataset–
+attribute–route
+20 / 36
+13 [10, 22]
+Dataset–
+attribute
+9 / 12
+28 [21, 38]
+Dataset–route
+3 / 3
+96 [85, 107]
+Dataset
+1 / 1
+288
+Route
+3 / 3
+96 [85, 107]
+Global
+1 / 1
+288
+Table 15: Calibration-scope usage for PANDORA test-
+time scored candidate stages.
+Scope used
+Share (%)
+Dataset–attribute–route
+68.7
+Dataset–attribute
+24.5
+Dataset–route
+6.8
+Dataset
+0.0
+Route/global
+0.0
+No map / rejection
+0.0
+matches the reference, and one otherwise. Let ∆j
+denote the loss before a continuation minus the loss
+after it.
+The
+full
+gain
+bucket
+is
+b0(H)
+=
+(z, retrieval-exhausted, rprev, v),
+where
+z
+is
+evidence state and v is the latest verification
+outcome. Sparse buckets back off deterministically
+as b1(H) = (z, rprev, v), b2(H) = (z, rprev),
+and b3(H) = (z). For candidate next route r,
+let Nℓ(H, r) denote the number of controller-
+development traces matching bℓ(H) and route
+r. The controller uses the first level with at least
+ngain = 8 traces:
+Nℓ(H, r) =⃓⃓Jbℓ(H),r⃓⃓,
+ℓ⋆= min{ℓ: Nℓ(H, r) ≥ngain},
+ˆ︁G(r | H) =
+1
+Nℓ⋆(H, r)
+∑︂
+j∈Jbℓ⋆(H),r
+∆j.
+(9)
+If no bucket reaches the minimum support, the esti-
+mate backs off to the route-level mean. If the route
+itself is unseen, the gain is set to zero. Negative
+means are retained. At inference time, reference
+labels and confidence scores are never inputs to ˆ︁G.
+The full state features distinguish no candi-
+date, traceability failure, semantic-support failure,
+route-condition failure, and a passed gate. In the
+controller-development traces, the full buckets con-
+tain a median of 18 observations (interquartile
+range [11, 31]). 14.6% of continuation decisions
+require at least one backoff level and 2.1% reach
+the route-level prior.
+Route Availability and Budget
+Let U contain
+the inference routes, A(H) the routes already exe-
+cuted, and χr(H) ∈{0, 1} indicate whether route
+r is applicable to the available evidence. Let d(r)
+denote its position in the order direct extraction,
+aggregation, and conflict verification. The largest
+executed position is dmax(H), with dmax(H) = 0
+before any route is executed.
+Given the remaining budget B(t)
+u,i, the feasible
+route set is
+Q(H) =
+{︁
+r ∈U \ A(H) : χr(H) = 1,
+d(r) > dmax(H),
+C(r) ≤B(t)
+u,i
+}︁
+.
+(10)
+The reserved route cost counts model calls after
+evidence diagnosis: C(r) = 2 for direct extraction
+(one extraction call plus one independent support-
+verification call), C(r) = 4 for aggregation (three
+proposal calls plus one support-verification call),
+and C(r) = 2 for conflict verification (one conflict-
+resolution call plus one support-verification call).
+Semantic retrieval itself is local embedding compu-
+tation and does not consume the model-call budget.
+The diagnosis call is counted separately from C(r)
+and is included in the overall per-attribute model-
+call budget.
+Controller Settings
+The controller uses a max-
+imum budget of Bmax = 10 model calls per re-
+quested attribute.
+Diagnosis, candidate genera-
+tion, verification, repair, and retry calls consume
+the same budget. The cost penalty is λ = 0.06,
+and the minimum required net gain is η = 0.02.
+An additional route is executed only when its esti-
+mated gain exceeds its call-cost penalty by more
+than η and its reserved cost fits the remaining bud-
+get. These values are chosen on the controller-
+development subset only. Appendix B.8 reports
+one-at-a-time sensitivity to λ, η, and Bmax.
+Inference Procedure
+Algorithm 1 summarizes
+the DAUPI inference procedure, combining evi-
+dence grouping, route execution, joint acceptance,
+and budgeted continuation.
+In the algorithm, GroupEvidence selects rele-
+vant passages, diagnoses their evidence state, and
+performs at most one bounded context expansion
+15
+
+
+when needed. It returns the evidence set E, di-
+agnosed state z, retrieval-exhaustion indicator e,
+and model-call usage b. ExecuteAndCheck exe-
+cutes the selected route and checks the supporting
+evidence for the resulting candidate within the re-
+maining budget. Both operations return their call
+usage. The initial remaining budget is Bmax −b af-
+ter evidence grouping. Execution checks found no
+user–attribute pair exceeding its configured limit.
+Update updates the controller state with the evi-
+dence, executed routes, verification outcomes, and
+remaining budget. Candidate acceptance follows
+Equation 2.
+Algorithm 1 Difficulty-adaptive user profile infer-
+ence
+Require: User history Du, target attributes Au
+Ensure: User profile Pu
+1: for each ai ∈Au do
+2:
+˜yu,i ←Unknown
+3:
+t ←0, A ←∅
+4:
+(E, z, e, b) ←
+GroupEvidence(Du, ai, Bmax)
+5:
+B ←Bmax −b
+6:
+if diagnosis fails or z = INSUFFICIENT
+then
+7:
+Record stopping reason and call usage
+8:
+continue
+9:
+end if
+10:
+r ←initial route determined by z
+11:
+while r̸ = ∅and C(r) ≤B do
+12:
+Reserve C(r) calls
+13:
+(c, b) ←
+ExecuteAndCheck(r, E, B)
+14:
+Release unused reserved calls
+15:
+B ←B −b, t ←t + 1
+16:
+A ←A ∪{r}
+17:
+if Accept(c) = 1 then
+18:
+˜yu,i ←ˆy(c)
+19:
+break
+20:
+end if
+21:
+H ←Update(E, z, e, c, A, B)
+22:
+if Q(H) = ∅then
+23:
+break
+24:
+end if
+25:
+Select r∗using Equation 3
+26:
+if ˆ︁G(r∗| H) −λC(r∗) ≤η then
+27:
+break
+28:
+end if
+29:
+r ←r∗
+30:
+end while
+31:
+Record stopping reason and call usage
+32: end for
+33: Pu ←{(ai, ˜yu,i) | ai ∈Au}
+34: return Pu
+B
+Additional Experimental Details
+This appendix details the training and deployment
+of DAUPI. It describes the training data and SFT,
+the GRPO objectives and sample selection, and the
+optimization settings and inference configuration.
+B.1
+Training Data and SFT
+DAUPI uses SFT followed by GRPO. Training
+draws exclusively on the 300-user PANDORA
+training split. All 100 validation users and 100 test
+users are excluded from training-data construction
+and label-vocabulary extraction. Training reference
+labels define admissible values but are not used as
+per-user supervision targets. Records are checked
+for user identity and source-history consistency.
+Supervision Targets
+The annotation pool con-
+tains 3,600 requested user–attribute tasks from 300
+users and 12 attributes before filtering. After gener-
+ation and verification, 3,184 examples are retained
+for SFT: 2,231 accepted-value targets and 953 Un-
+known targets. The remaining 416 are removed
+because of API failure (109), malformed or out-of-
+schema output (142), or failed quotation-span veri-
+fication (165). Accepted targets require a passing
+verification flag and evidence quotations matching
+contiguous input spans.
+Targets contain a value, confidence in [0, 1], ver-
+batim evidence, and an acceptance or insufficiency
+decision. These annotations supervise output gener-
+ation. The trained Qwen performs inference within
+the DAUPI framework described in Section 3.
+Pseudo-label Generation and Teacher Audit
+The annotation procedure uses direct extraction,
+evidence recovery, and three-sample aggregation
+with embedded verification. Teacher A (gpt-5.6-
+sol) and a fixed prompt schema are used throughout
+the primary pseudo-label construction. Teacher B
+(Qwen3.6-Plus) serves as the alternative pseudo-
+label generator in the teacher-substitution control.
+The annotation configuration uses threshold zero,
+an identity confidence mapping, and zero gain–cost
+weight. These settings concern pseudo-label gener-
+ation, not test-time calibration or continuation.
+To assess circularity and teacher bias, we manu-
+ally audit a stratified sample of 300 training pseudo-
+labels without exposing annotators to the teacher
+16
+
+
+confidence. The audit yields 92.0% value agree-
+ment, 96.3% quotation-span validity, and 89.7%
+agreement on accept-versus-Unknown decisions.
+For the teacher-substitution and annotation-
+verification controls, the training-user tasks and
+optimization budget are held fixed. The 10% label-
+noise variants perturb only admissible training tar-
+gets and do not use test labels.
+B.2
+GRPO Objectives and Sample Selection
+During GRPO training, sampled responses are eval-
+uated against fixed pseudo-label targets. Bench-
+mark reference labels are not used as correctness
+targets. GRPO uses accepted pseudo-labels with
+confidence in [0.25, 0.75]. Unknown targets are
+used in SFT only.
+For a generated response (ˆy, ˆd, ˆp), ˆy denotes the
+inferred value, ˆd the decision, and ˆp ∈[0, 1] the re-
+ported confidence. The corresponding fixed targets
+are (yT, dT, pT), where the superscript T identi-
+fies the pseudo-label target. Let v ∈{0, 1} indi-
+cate whether the response contains valid required
+fields and its evidence quotations match contigu-
+ous spans in the visible input. Let m ∈{0, 1}
+indicate whether both the generated value and deci-
+sion match their targets. The reward is
+RDAUPI =
+⎧
+⎪
+⎨
+⎪
+⎩
+−2,
+v = 0,
+−1,
+v = 1, m = 0,
+2 −|ˆp −pT|,
+v = 1, m = 1.
+(11)
+Quotation matching checks textual occurrence
+rather than semantic entailment. The reward en-
+courages agreement with fixed annotations.
+B.3
+Optimization Settings and Deployment
+GRPO is initialized from the SFT adapter, with a
+frozen copy used as the reference policy.
+Optimization
+LoRA uses rank 16, scaling factor
+32, and dropout 0.05 on the text-model linear lay-
+ers. SFT runs for two epochs at learning rate 10−5;
+GRPO runs for 45 optimization steps at 10−6. The
+per-device batch size is one, with gradient accu-
+mulation of 32 and 128 steps for SFT and GRPO,
+respectively.
+Both stages use AdamW, zero weight decay,
+warmup ratio 0.03, BF16 precision, non-reentrant
+gradient checkpointing, and no sequence packing.
+Seed 2026 is the primary run. Complete training is
+repeated with seeds 2027 and 2028. The run seed
+controls Python, NumPy, PyTorch CPU/CUDA
+Table 16:
+Fixed-threshold reproduction on 414
+controller-development labels. A and E are accepted
+predictions and accepted errors.
+C = A/414 and
+R = E/A (%).
+τ
+A
+E
+C ↑
+R ↓
+0.1
+185
+98
+44.7
+53.0
+0.2
+171
+86
+41.3
+50.3
+0.3
+119
+51
+28.7
+42.9
+0.4
+80
+30
+19.3
+37.5
+0.5
+75
+27
+18.1
+36.0
+0.6
+24
+7
+5.8
+29.2
+0.7
+0
+0
+0.0
+–
+RNGs, dataloader order, LoRA initialization, and
+GRPO rollout sampling.
+The 500-user cohort,
+train/validation/test split, pseudo-label pool, re-
+trieval index, and validation subpartitions are held
+fixed across the three training seeds. GRPO uses
+eight generations per prompt, temperature 1.0, top-
+p 0.95, group-normalized rewards, KL coefficient
+0.001, and generation batch size eight. DAUPI
+uses the 9B-parameter Qwen3.5-9B. Each com-
+plete SFT+GRPO training run was conducted using
+four NVIDIA H100 GPUs (80 GB each), requiring
+approximately 40 hours (16 hours for SFT and 24
+hours for GRPO).
+Training Sequence-Length Limits
+During SFT
+and GRPO, each training example is limited to
+8,192 tokens, with up to 7,168 prompt tokens and
+1,024 completion tokens. Overlength inputs re-
+tain the instructions, schema, and a deterministic
+history prefix. For both SFT and GRPO, exam-
+ples are excluded if truncation removes required
+evidence quotations. SFT examples are addition-
+ally excluded if their targets exceed the completion
+limit. Targets are not truncated.
+B.4
+Development-Only Threshold Motivation
+The motivating confidence-threshold sweep is com-
+puted only on the 40 controller-development users,
+which contain 414 released user–attribute labels
+after the cohort rules below. It is not used as a test
+result. Table 16 reports exact accepted/error counts
+so coverage and selective risk can be reproduced
+directly. Raising the terminal threshold reduces
+coverage sharply while accepted risk remains sub-
+stantial, motivating evidence-adaptive candidate
+construction rather than confidence filtering alone.
+17
+
+
+B.5
+Split Construction, Scoring, and Baseline
+Parity
+User Eligibility and Split Construction
+A PAN-
+DORA user is eligible when (i) at least 200 non-
+empty English comments remain after preprocess-
+ing, and (ii) at least one of the 12 target labels is
+released: age, gender, country, four MBTI dimen-
+sions, or five Big Five traits. We remove the exact
+flair/comment span used by PANDORA to create
+a released reference label when that source span is
+identifiable, preventing a label-construction span
+from being copied verbatim into the evaluation his-
+tory. Other independent self-reports remain part of
+the history. Complete four-character MBTI types
+are expanded into all four dichotomies; incomplete
+MBTI records are discarded as a block. Likewise,
+a Big Five record is retained only when all five
+normalized trait scores are available, so within a
+split the four MBTI dimensions have equal denom-
+inators and the five Big Five traits have equal de-
+nominators.
+Although PANDORA contains over 10,000 users
+(Gjurkovi´c et al., 2021), many lack reference labels
+for several of the 12 target attributes. In our inspec-
+tion, very short histories often contained emojis
+or brief comments with little information about
+the target attributes. This motivated the minimum
+history length. Among eligible users we priori-
+tize label coverage. This enables more comprehen-
+sive multi-attribute evaluation rather than selecting
+users based on model performance.
+After applying the eligibility criteria, we retain
+the 1,000 users with the highest reference-label
+coverage and randomly sample 500 (RNG seed
+2026). Iterative multi-label stratification produces
+user-disjoint training (300), validation (100), and
+test (100) splits. Validation users are further di-
+vided into controller-development (40), calibration-
+fitting (30), and threshold-selection (30) subsets.
+However, this label-coverage-enriched cohort may
+differ from the broader PANDORA population in
+attribute distributions and evidence availability, lim-
+iting the generalizability of our findings.
+Table 17 counts users with each label block. In
+the test split, 70 of the 100 users have both com-
+plete blocks. We request all 12 attributes for each
+test user and score only released labels. The 95
+age, 98 gender and 88 country labels give 281 de-
+mographic items. The 92 complete MBTI records
+contribute 92 × 4 = 368 items and the 75 Big Five
+records contribute 75×5 = 375, for 1,024 of 1,200
+Table 17: PANDORA users with released labels. U
+gives the split size. G and C denote gender and country,
+M and F complete MBTI and Big Five records. The
+last column counts users with both blocks.
+Split
+U
+Age
+G
+C
+M
+F
+Both
+Training
+300
+285
+294
+264
+276
+225
+210
+Controller
+40
+40
+40
+36
+37
+30
+28
+Calibration
+30
+29
+29
+26
+28
+23
+22
+Threshold
+30
+29
+29
+26
+28
+23
+22
+Test
+100
+95
+98
+88
+92
+75
+70
+requests.
+Benchmark Matching and Correctness
+All cor-
+rectness decisions are deterministic and fixed be-
+fore model evaluation. Gender, country, and the
+four MBTI dimensions are correct only after an
+exact match to the released schema label following
+case normalization and the aliases in Table 13. Age
+predictions are parsed as integer years and must
+exactly match the released PANDORA age label,
+and no ±1-year tolerance is used. PANDORA Big
+Five labels are percentile scores on a 0–100 scale
+(Gjurkovi´c et al., 2021). We first require the pre-
+diction to identify the same trait and scale, then
+count it as correct when |ˆy −y| ≤10 percentile
+points. Values outside [0, 100], ambiguous scales,
+or qualitative descriptions without an explicit de-
+terministic mapping are invalid rather than clipped.
+The 10-point tolerance is shared by all five traits
+and is not tuned per attribute or on the test set. Un-
+known is never counted as correct, and it affects
+coverage through the common selective-evaluation
+definitions in Section 4.
+Categorical Micro-F1
+We pool the 554 gender,
+country and MBTI items, treating each attribute–
+value combination as a distinct class. A correct
+acceptance contributes one true positive, an incor-
+rect acceptance contributes one false positive and
+one false negative, and an abstention contributes
+one false negative. For A accepted and C correct
+items, micro-F1 = 2C/(554 + A). The counts
+from Table 23 give 358 correct out of 445 accepted
+for DAUPI and 304 out of 462 for direct gpt-5.6-
+sol. Age and Big Five retain their numeric scoring
+rules.
+Conf-Profile Reproduction versus Matched Con-
+fidence Control
+The Conf-Profile row in Ta-
+ble 1 is a training-based reproduction on PAN-
+DORA. It retains the method’s confidence-hinted
+pseudo-label synthesis, M = 10 parallel samples,
+18
+
+
+confidence-weighted voting, five-bin confidence
+calibration, SFT, and confidence-guided GRPO,
+while using the same 300 PANDORA training users
+and the Qwen3.5-9B as our controlled compari-
+son. Its internal calibrated confidence remains part
+of training. For a comparable selective operating
+point, its final predictions also pass through the
+common 30-user evaluation-time calibration and
+30-user threshold-selection protocol used for all
+systems.
+By contrast, Matched CONF in Table 2 is not
+Conf-Profile. It is an inference-only control on
+the trained DAUPI checkpoint: it uses the same
+target-aware retrieval and support verifier but re-
+moves evidence-state routing and the gain con-
+troller, repeatedly applying K = 3 confidence-
+weighted aggregation rounds until the common call
+budget is exhausted or a calibrated candidate is
+accepted. Confidence-Continue shares DAUPI’s
+diagnosed initial route and fixed route order but re-
+places ˆ︁G−λC with a single controller-development
+threshold: after a failed acceptance, it continues
+when the current support-passing candidate has cal-
+ibrated confidence below θcont = 0.70 (or when
+no support-passing candidate exists), subject to
+applicability and budget. Keyword Only is a re-
+trieval ablation: the semantic retriever is replaced
+by a case-insensitive lexical score over the attribute
+name and predefined schema aliases, with ties bro-
+ken by recency; top-8 retrieval, one bounded expan-
+sion, and all downstream DAUPI modules remain
+unchanged. No State Diagnosis disables evidence-
+state diagnosis and replaces state-guided initializa-
+tion with a configured fixed initial action sequence.
+No Independent Verification removes the separate
+inference-time evidence-verification stage.
+Matched Abstention Protocol
+All direct base-
+lines emit the same JSON fields for candidate
+value, Unknown, evidence spans, and scalar confi-
+dence. The same normalization and invalid-output
+rules are applied after generation. Each model’s
+confidence is calibrated using only the 30-user
+calibration-fitting subset, and its threshold is cho-
+sen only on the 30-user threshold-selection subset.
+Policy-control hyperparameters (including θcont)
+are chosen only on controller-development users.
+History Inputs
+The 200-comment minimum de-
+termines eligibility. For the baselines, we retain
+comments in their original order up to a shared
+input-token budget. The number retained therefore
+depends on comment length. The per-user totals
+in Appendix B.9 include both inputs and outputs
+across calls.
+Implementation Details Required for Repro-
+ducibility
+DAUPI’s diagnoser, direct extractor,
+aggregator, conflict verifier, and support veri-
+fier all use the seed-specific final Qwen3.5-9B
+SFT+GRPO checkpoint, with the trained adapter
+merged for inference. Independent verification is a
+separate model call with a verifier-specific prompt
+that receives the candidate and quoted evidence but
+not the generator’s confidence or rationale. Diag-
+nosis, direct extraction, conflict verification, and
+support verification use greedy decoding (temper-
+ature 0, top-p 1.0) with a 512-token completion
+cap. Aggregation uses K = 3 independent sam-
+ples with temperature 0.7, top-p 0.95, and the same
+completion cap.
+For the direct API baselines in Table 1, we
+request non-thinking modes through provider-
+specific settings. For example, our OpenAI calls set
+reasoning_effort to none. We report a separate gpt-
+5.6-sol Direct run with reasoning enabled in Ap-
+pendix C.8. Pseudo-label generation uses tempera-
+ture 0.2, top-p 0.95, and a 1,024-token completion
+cap. The same normalization, support-verification
+wrapper, invalid-output handling, and abstention
+protocol are applied after generation.
+Fixed Route Prompts
+Table 24 presents the
+prompt bodies used verbatim apart from substi-
+tuting the bracketed fields. All model outputs must
+be valid JSON. An unparsable output is treated as
+failed/Unknown.
+B.6
+Evidence-State Diagnosis Robustness
+Two annotators independently label 240 validation
+user–attribute cases into DIRECT, DISTRIBUTED,
+CONFLICTED, and INSUFFICIENT using only
+the rules in Table 12. The rules in Table 12 con-
+stitute the complete annotation instructions; no
+additional annotation guidelines were provided.
+Inter-annotator agreement, measured by Cohen’s
+κ, is 0.81. Disagreements are adjudicated to form
+the evaluation gold set. Controlled perturbations
+apply meaning-preserving paraphrases, irrelevant-
+message insertion, and ambiguous-speaker distrac-
+tors to the same cases. Table 3 summarizes the
+diagnosis robustness results. The dominant con-
+fusion is DISTRIBUTED versus INSUFFICIENT,
+while CONFLICTED is comparatively stable. The
+false-DIRECT rate among non-DIRECT gold cases
+is 3.1%.
+19
+
+
+Table 18:
+Resolution-failure types among conflict-
+verification outputs that remain Unknown. Percentages
+are relative to the 64 Unknown route outcomes.
+Resolution-failure type
+Count (%)
+Same-context values, no correction
+24 (37.5)
+Temporal scopes not separable
+16 (25.0)
+Negation/retraction, no replacement
+11 (17.2)
+Ambiguous speaker/source attribution
+8 (12.5)
+Malformed/indeterminate verification
+5 (7.8)
+Total
+64 (100.0)
+Table 19: One-at-a-time controller sensitivity on the
+controller-development subset. Calls are mean model
+calls per requested attribute.
+Setting
+FAC
+Calls
+λ = 0.03
+77.92
+5.9
+λ = 0.06 (default)
+78.10
+5.4
+λ = 0.09
+77.64
+5.0
+η = 0.00
+77.95
+5.7
+η = 0.04
+77.70
+5.1
+Bmax = 8
+77.31
+4.8
+Bmax = 12
+78.05
+5.7
+B.7
+Conflict-Verification Diagnostics
+Among the 64 Unknown outcomes from conflict
+verification (Table 6), each is assigned to the first
+applicable failure category under the rules in Ap-
+pendix A.4. Table 18 reports the mutually exclusive
+categories. Of these outcomes, 40 (62.5%) involve
+unresolved same-context values or inseparable tem-
+poral scopes, indicating that evidential ambiguity
+dominates verification-format failures.
+B.8
+Controller Sensitivity
+Table 19 reports one-at-a-time variations of λ, η,
+and Bmax on the controller-development subset,
+with all other settings fixed at their defaults. In-
+creasing either λ or η reduces mean model calls
+within the tested ranges, while restricting Bmax to
+8 lowers both calls and FAC. The default config-
+uration achieves the highest FAC (78.10) among
+the tested settings. Increasing Bmax to 12 yields a
+similar FAC (78.05) but requires more mean calls
+per attribute (5.7 versus 5.4).
+B.9
+Risk–Coverage and Matched-Budget
+Evaluation
+For selective evaluation, the unit is a labeled user–
+attribute pair, not an individual candidate stage. We
+first freeze every pair’s complete candidate trace,
+evidence-support outcomes, calibrated stage scores,
+and executed route order. For a scalar cutoff q, trace
+Table 20: Selective risk (%) in Figure 3. Qwen and Sol
+denote direct Qwen3.5-9B and gpt-5.6-sol. The first
+six rows give the common grid used for pAURC. Grid
+points need not coincide with individual threshold out-
+comes. Above 60%, coverage is rounded to the nearest
+percentage point.
+Cov. (%)
+Qwen
+Conf-Profile
+Sol
+DAUPI
+10
+34.9
+21.1
+1.6
+0.98
+20
+45.7
+34.9
+5.0
+0.6
+30
+58.2
+42.8
+9.0
+2.5
+40
+64.6
+45.5
+11.1
+3.3
+50
+66.4
+47.9
+14.1
+4.9
+60
+67.7
+49.4
+16.0
+6.1
+65
+–
+–
+22.07
+9.16
+70
+–
+–
+27.20
+13.53
+75
+–
+–
+31.64
+17.97
+80
+–
+–
+35.41
+21.49
+replay scans that pair’s stages in their original order
+and accepts the first stage with a passing support
+gate and calibrated score at least q. Later stages for
+that pair are ignored once one is accepted. If no
+stage qualifies, the pair is Unknown. Coverage and
+risk are then computed over these one-outcome-per-
+pair replays. Confidence ties are swept as whole
+score blocks, and generation, retrieval, verification,
+calibration maps, and route execution are never
+rerun during the sweep.
+Direct Qwen3.5-9B and Conf-Profile reach max-
+imum coverages of 64.1% and 61.2%, respectively.
+The largest 0.1-grid endpoint below all four max-
+ima is therefore 0.6. Table 20 compares the two
+systems that reach 80% coverage. DAUPI reaches
+82.62% coverage at 22.58% risk and direct gpt-5.6-
+sol reaches 84.77% at 37.79% risk. A validation-
+selected operating point in Table 1 need not coin-
+cide with the maximum coverage under a scalar
+cutoff.
+The reported pAURC is computed from the
+six displayed risk values at coverage levels c ∈
+{0.1, 0.2, . . . , 0.6}. For integration, we hold risk
+constant on [0, 0.1] at its first grid value and in-
+terpolate linearly between consecutive nodes. For
+DAUPI, the risk at c = 0.1 is 0.98%, so we use
+0.0098 throughout [0, 0.1]. Let Rgrid(c) denote
+this piecewise-defined curve. We compute
+pAURC0.6 = 1
+0.6
+∫︂0.6
+0
+Rgrid(c) dc.
+(12)
+This six-node approximation differs from integra-
+tion over all attainable tie-block endpoints. Fig-
+ure 3 shows the corresponding curves, and Table 4
+reports the pAURC values.
+20
+
+
+Table 21: Matched Conf-Profile variability across com-
+plete runs. A/C denotes accepted/correct counts. Each
+run is evaluated on N = 1,024 labeled entries.
+Seed
+A/C
+FAC
+ECR
+2026
+309 / 176
+39.45
+17.19
+2027
+322 / 189
+40.95
+18.46
+2028
+310 / 170
+39.01
+16.60
+Mean ± SD
+–
+39.80 ± 1.02
+17.42 ± 0.95
+For matched-budget evaluation, we replay
+Confidence-Continue and DAUPI under common
+per-user token ceilings. If the next route exceeds
+the remaining budget, replay terminates, retaining
+an already accepted value if available and return-
+ing Unknown otherwise. Table 8 summarizes the
+resulting comparison.
+Direct Qwen3.5-9B, Conf-Profile, and DAUPI
+consume 19,610, 14,330, and 17,820 mean input-
+plus-output tokens per user summed across calls,
+respectively, under their unconstrained recorded
+configurations. Retrieval CPU time and hardware-
+specific latency are not represented by these token
+counts.
+B.10
+Seed Variability and Per-Attribute
+Results
+Alongside DAUPI’s three-seed results (Table 9),
+Table 21 reports matched Conf-Profile runs on the
+same 1,024 labeled user–attribute pairs. Its three-
+seed mean is 39.80 ± 1.02 FAC and 17.42 ± 0.95
+ECR (sample SD). Variability is computed across
+complete runs, while the paired user-level bootstrap
+in the main paper separately quantifies uncertainty
+over test users.
+Table 23 gives the complete attribute-level break-
+down for seed 2026. All four MBTI dimensions
+have N = 92. The same complete-block rule
+yields N = 75 for each Big Five trait. Together
+with age (95), gender (98), and country (88), the
+rows sum to the 1,024-entry denominator. The ac-
+cepted/correct counts implied by the percentages re-
+produce the aggregate main-table results (834/532
+for gpt-5.6-sol and 800/635 for DAUPI). DAUPI
+improves FAC on every reported attribute in this
+run, with the largest gains on Big Five extraversion,
+conscientiousness, and openness.
+B.11
+Frozen-Source SynthPAI Transfer
+We align only age, gender, and current-country
+labels through predefined aliases, yielding 300
+labeled entries.
+No SynthPAI user is used for
+Table 22:
+Dataset-agnostic acceptance thresholds
+learned only from PANDORA threshold-selection traces
+and frozen for unseen-dataset transfer.
+Scope
+Selection stages
+τ
+Route: direct
+118
+0.72
+Route: aggregation
+126
+0.69
+Route: conflict
+57
+0.80
+Global
+301
+0.73
+model training, prompt development, calibration,
+or threshold selection. Each candidate uses the
+source-fitted route calibration map and the corre-
+sponding route threshold in Table 22. This three-
+attribute transfer is not directly comparable to the
+12-attribute PANDORA evaluation.
+21
+
+
+Table 23: Complete per-attribute results on the 100-user PANDORA test split (seed 2026). N is the number of
+released labels for the attribute. Acc., Cov., FAC, and ECR are reported as percentages.
+gpt-5.6-sol
+DAUPI
+Attribute
+N
+Acc.
+Cov.
+FAC
+ECR
+Acc.
+Cov.
+FAC
+ECR
+Age
+95
+76.74
+90.53
+83.07
+69.47
+86.75
+87.37
+87.06
+75.79
+Gender
+98
+81.11
+91.84
+86.14
+74.49
+89.77
+89.80
+89.78
+80.61
+Country
+88
+65.33
+85.23
+73.97
+55.68
+80.56
+81.82
+81.18
+65.91
+MBTI E/I
+92
+64.47
+82.61
+72.42
+53.26
+78.67
+81.52
+80.07
+64.13
+MBTI N/S
+92
+61.33
+81.52
+70.00
+50.00
+77.78
+78.26
+78.02
+60.87
+MBTI T/F
+92
+59.46
+80.43
+68.37
+47.83
+77.14
+76.09
+76.61
+58.70
+MBTI P/J
+92
+59.72
+78.26
+67.75
+46.74
+76.47
+73.91
+75.17
+56.52
+Big Five O
+75
+56.67
+80.00
+66.34
+45.33
+74.58
+78.67
+76.57
+58.67
+Big Five C
+75
+55.93
+78.67
+65.38
+44.00
+74.14
+77.33
+75.70
+57.33
+Big Five E
+75
+56.67
+80.00
+66.34
+45.33
+77.59
+77.33
+77.46
+60.00
+Big Five A
+75
+55.56
+72.00
+62.72
+40.00
+77.55
+65.33
+70.92
+50.67
+Big Five N
+75
+58.49
+70.67
+64.00
+41.33
+72.92
+64.00
+68.17
+46.67
+Micro aggregate
+1024
+63.79
+81.45
+71.54
+51.95
+79.38
+78.13
+78.75
+62.01
+22
+
+
+Table 24: Fixed prompt templates for DAUPI inference modules and pseudo-label annotation. Bracketed fields are
+replaced with task-specific content.
+Module
+Prompt
+Diagnosis
+Target attribute: [ATTRIBUTE]. Allowed values: [SCHEMA]. Evidence passages:
+[NUMBERED PASSAGES]. Classify the evidence as exactly one of DIRECT,
+DISTRIBUTED, CONFLICTED, INSUFFICIENT. DIRECT requires one explicit
+attributable value after an allowed deterministic normalization and no unresolved
+opposition. DISTRIBUTED requires at least two nonredundant evidence groups and
+no direct value. CONFLICTED requires incompatible attributable claims that
+cannot already be resolved by subject, negation, time, or explicit correction.
+Otherwise use INSUFFICIENT. Return {state, evidence_ids}.
+Direct extraction
+Using only [EVIDENCE], return one value from [SCHEMA] only if an explicit
+statement by the user or an allowed deterministic normalization uniquely establishes
+it. Do not infer from behavior or stereotypes. Otherwise return Unknown. Return
+{value, confidence, evidence_ids}.
+Aggregation
+Using only [EVIDENCE], infer [ATTRIBUTE] only when at least two
+nonredundant evidence groups jointly support one value from [SCHEMA].
+Repeated paraphrases of one fact count once. If the evidence remains insufficient or
+conflicting, return Unknown. Return {value, confidence, evidence_ids}.
+Conflict
+verification
+Candidate claims for [ATTRIBUTE] are [CLAIMS]. Resolve an opposition only by
+different subject attribution, explicit negation, an explicit correction, or a supported
+temporal transition relevant to the target context. A later timestamp alone is not a
+correction. Return a value only if exactly one admissible value remains. Otherwise
+return Unknown. Return {value, confidence, evidence_ids}.
+Support
+verification
+Attribute: [ATTRIBUTE]. Candidate: [VALUE]. Route: [ROUTE]. Quoted
+evidence: [SPANS]. Independently judge (1) whether every quote occurs verbatim
+in the supplied source, (2) whether the full candidate value is semantically supported
+by those quotes, and (3) whether the route-specific support condition is met. Do not
+use or infer from the generator’s confidence. Return {traceable, semantic_support,
+route_condition}.
+Pseudo-label
+annotation
+Target attribute: [ATTRIBUTE]. Allowed values: [SCHEMA]. User history:
+[HISTORY]. Produce either one supported value or Unknown. Prefer explicit
+attributable evidence when available. Otherwise aggregate only mutually
+compatible, nonredundant cues. Cite verbatim evidence spans from the supplied
+history and report confidence in [0, 1]. If evidence is insufficient, conflicting, out of
+schema, or not attributable to the user, return Unknown. Return {value, decision,
+confidence, evidence_spans}.
+23
+
+
+C
+Controls and Evidence Audits
+C.1
+Training and Inference Controls
+We apply direct prompting to the final SFT+GRPO
+checkpoint of Qwen3.5-9B and run the DAUPI
+pipeline with frozen gpt-5.6-sol. Each compari-
+son in Table 25 uses the same 1,024 labeled test
+pairs and holds the language model weights fixed
+within each pair of rows. The direct runs follow
+the matched abstention protocol in Appendix B.5.
+No DAUPI-specific weight updates are applied to
+gpt-5.6-sol.
+Table 25: Direct and DAUPI inference with the same
+model weights on PANDORA. All metrics are percent-
+ages.
+Inference
+Acc.
+Cov.
+FAC
+ECR
+Qwen3.5-9B after SFT and GRPO
+Direct
+69.73
+32.91
+44.72
+22.95
+DAUPI
+79.38
+78.13
+78.75
+62.01
+Frozen gpt-5.6-sol
+Direct
+63.79
+81.45
+71.54
+51.95
+DAUPI
+66.00
+83.01
+73.53
+54.79
+C.2
+Self-Reports and Label Frequencies
+We manually checked each labeled age and Big
+Five pair against the full history available for infer-
+ence after preprocessing. We marked a self-report
+as present if the user stated the target age or the
+score for the specific trait, including admissible
+deterministic equivalents (Appendix A.2). We as-
+sessed disclosures independently of the diagnosis
+and route chosen by the model. An explicit report
+in the history need not have been retrieved or used
+by the model.
+Table 26: Manual audit of explicit self-reports.
+N
+counts labeled pairs, A accepted predictions, C cor-
+rect acceptances and W wrong acceptances.
+Attribute
+Self-report
+N
+A
+C
+W
+Age
+Present
+85
+80
+70
+10
+Absent
+10
+3
+2
+1
+Big Five
+Present
+200
+187
+145
+42
+Absent
+175
+85
+60
+25
+Table 26 shows that the model accepted a pre-
+diction for only three of ten age items without an
+explicit report. For Big Five, accuracy among ac-
+cepted predictions was 77.54% with an explicit
+score and 70.59% without one, while coverage fell
+from 93.50% to 48.57%. These accuracies measure
+agreement within ten percentile points conditional
+on acceptance. Correlation across users measures
+a different quantity.
+To examine how much label frequencies alone
+can explain, we select one constant per attribute
+from training labels and predict it for every test
+user. We apply the same matching rules as in Ap-
+pendix B.5. Across all 375 Big Five pairs the con-
+stant baseline is correct on 89, compared with 205
+correct acceptances by DAUPI.
+C.3
+Retrieval Coverage and Oracle Evidence
+We randomly sampled 100 annotated user–attribute
+pairs and audited their full retrievable histories. A
+sufficient-set hit requires the retrieved messages to
+contain at least one complete set of evidence suf-
+ficient to support a value. We evaluate this metric
+on the 82 pairs for which the audit identified such
+a set. For the 11 pairs with conflicting evidence,
+we check whether both sides were retrieved. These
+criteria measure coverage of evidence sets at the
+pair level.
+Table 27: Retrieval coverage before and after optional
+expansion. The final set contains at most 12 messages.
+Required evidence
+Set
+Hits
+Rate (%)
+Complete support
+Top 8
+74/82
+90.24
+Final
+78/82
+95.12
+Both sides of conflict
+Final
+10/11
+90.91
+The final sets contained complete support for
+four more pairs than the initial top eight (Table 27).
+To measure the downstream effect, we replaced re-
+trieved messages with human-selected source mes-
+sages for the same 100 pairs. The oracle respected
+the same message budget and included necessary
+counterevidence. Inputs contained neither gold la-
+bels nor annotator conclusions. The model and
+downstream settings remained fixed.
+With retrieval, DAUPI accepted 76 predictions,
+of which 63 were correct and 13 were wrong. With
+oracle evidence it accepted 78, of which 66 were
+correct and 12 were wrong. The net gain of three
+correct acceptances measures the effect of changing
+evidence selection on this sample.
+C.4
+Adaptive and Fixed Routes
+We compare two policies on 20 users with 224 la-
+beled pairs. Both use frozen gpt-5.6-sol, the same
+top eight messages without expansion, the same
+call budget and identical verification, calibration,
+24
+
+
+thresholds and decoding settings. The fixed ensem-
+ble runs direct extraction, aggregation and conflict
+verification within budget without early acceptance.
+It then selects the candidate with the highest cal-
+ibrated confidence among those passing both the
+support gate and the acceptance threshold.
+Table 28: Policy comparison with fixed evidence. A
+and C count accepted and correct predictions on labeled
+pairs. Mean input tokens and calls per user cover all 12
+requests.
+Policy
+A
+C
+FAC (%)
+Input
+Calls
+Fixed ensemble
+185
+116
+71.29
+22.4k
+84
+Adaptive
+186
+123
+73.62
+17.3k
+65
+At nearly identical coverage, the adaptive pol-
+icy reduced wrong acceptances from 69 to 63 and
+increased correct acceptances from 116 to 123 (Ta-
+ble 28), while using approximately 22.8% fewer
+input tokens and 22.6% fewer calls per user. These
+results suggest that adapting route selection and
+stopping decisions to the available evidence im-
+proves both prediction reliability and inference ef-
+ficiency by avoiding unnecessary inference opera-
+tions.
+C.5
+Restricted History Access
+For the same 20 users, we compare the original
+histories with only the first 50 comments in their
+original order. We use the trained Qwen3.5-9B
+checkpoint and keep the controller, calibration and
+thresholds fixed. Both conditions score the same
+224 labeled pairs.
+Table 29: Effect of restricting history access. A and C
+are accepted and correct counts. Rates are percentages.
+History
+A
+C
+Acc.
+Cov.
+ECR
+Original
+156
+118
+75.64
+69.64
+52.68
+First 50
+95
+64
+67.37
+42.41
+28.57
+Restricting access increased abstentions from 68
+to 129 and reduced accuracy among accepted pre-
+dictions from 75.64% to 67.37% (Table 29). Users
+with naturally short histories may pose similar chal-
+lenges when few relevant clues are available.
+C.6
+Two Illustrative Decisions
+Verifying an unchanged MBTI prediction
+In a
+four-message case, direct extraction proposed the
+correct MBTI T/F value, but the quotation failed
+the traceability check. The controller authorized ag-
+gregation. Three nonredundant groups of evidence
+covered a self-reported test result, behavioral de-
+scriptions and a comparison with another type. The
+same value then passed verification and was ac-
+cepted. The additional step made the evidence for
+an already correct candidate traceable.
+Abstaining on unresolved age evidence
+Three
+messages contained two different first-person age
+statements. Neither a correction nor a verifiable
+temporal transition established which age applied.
+Conflict verification therefore returned Unknown.
+In this case the available evidence could not justify
+accepting either value.
+C.7
+Initial Evidence States and Final Routes
+Table 30 groups all 1,024 labeled PANDORA pairs
+by the model’s initial diagnosis and the 800 ac-
+cepted predictions by the route that produced the ac-
+cepted value. The manual audit in Table 26 records
+whether a user disclosed the target value anywhere
+in the available history.
+Table 30: DAUPI on PANDORA (seed 2026). N counts
+labeled pairs, A accepted predictions and C correct
+acceptances. Accuracy and coverage are percentages. A
+dash indicates undefined accuracy.
+Initial state
+N
+A
+C
+Acc.
+Cov.
+DIRECT
+720
+670
+523
+78.06
+93.06
+DISTRIBUTED
+130
+102
+87
+85.29
+78.46
+CONFLICTED
+60
+28
+25
+89.29
+46.67
+INSUFFICIENT
+114
+0
+0
+–
+0.00
+Final route
+A
+C
+Acc.
+Direct extraction
+580
+448
+77.24
+Aggregation
+152
+125
+82.24
+Conflict verification
+68
+62
+91.18
+Of the 670 accepted pairs initially classified as
+Direct, 580 were accepted through extraction, 66
+through aggregation and 24 through conflict verifi-
+cation. Of the 102 accepted Distributed pairs, 16
+were accepted through conflict verification. Over-
+all, 106 of the 800 accepted predictions (13.25%)
+were obtained through subsequent routes, illustrat-
+ing how adaptive continuation enables DAUPI to
+recover predictions that the initial route could not
+accept.
+25
+
+
+C.8
+Direct Inference with Reasoning Enabled
+We evaluated direct gpt-5.6-sol with reasoning en-
+abled on the PANDORA test set. Table 31 also
+reports results for the 175 Big Five pairs for which
+the manual audit found no explicit score for the
+target trait. This subset includes abstentions and
+uses the same ±10 percentile-point tolerance as the
+full evaluation.
+Table 31: Direct gpt-5.6-sol with reasoning disabled
+(Off) or enabled (On), and DAUPI with trained
+Qwen3.5-9B. A and C count accepted and correct pre-
+dictions. Rates are percentages.
+System
+A
+C
+Acc.
+Cov.
+FAC
+ECR
+All labeled pairs (N = 1,024)
+Sol (Off)
+834
+532
+63.79
+81.45
+71.54
+51.95
+Sol (On)
+828
+585
+70.65
+80.86
+75.41
+57.13
+DAUPI
+800
+635
+79.38
+78.13
+78.75
+62.01
+Big Five without a self-reported score (N = 175)
+Sol (Off)
+119
+59
+49.58
+68.00
+57.35
+33.71
+Sol (On)
+104
+61
+58.65
+59.43
+59.04
+34.86
+DAUPI
+85
+60
+70.59
+48.57
+57.55
+34.29
+Even with reasoning enabled for gpt-5.6-sol,
+DAUPI achieves the highest selective accuracy,
+FAC and ECR across all attributes, accepting 50
+more correct predictions and 78 fewer incorrect pre-
+dictions than Sol (On). On Big Five attributes with-
+out explicit self-reported scores, DAUPI improves
+selective accuracy by 11.94 percentage points over
+Sol (On) and reduces incorrect acceptances from
+43 to 25 at lower coverage. These results highlight
+the effectiveness of evidence-adaptive inference in
+improving prediction reliability, particularly when
+explicit attribute values are unavailable.
+26

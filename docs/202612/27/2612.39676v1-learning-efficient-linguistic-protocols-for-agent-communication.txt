@@ -1,0 +1,3316 @@
+Learning Efficient Linguistic Protocols for Agent Communication
+Zheng Wei Lim 1 Ivan Titov 1 2
+Abstract
+Large language model (LLM) agents often ex-
+change verbose and redundant messages, incur-
+ring substantial computational overhead.
+Yet
+shorter messages can impose greater reasoning de-
+mands on their recipients, and messages of equal
+length can incur different decoding costs. We
+propose Efficient Linguistic Protocols for Agent
+Communication (ELPAC), a lightweight frame-
+work that accounts for three dimensions of com-
+munication efficiency: sender output length, re-
+ceiver processing effort, and architecture-specific
+decoding efficiency. Through curriculum-based
+reflective optimization, ELPAC learns human-
+readable communication protocols across mul-
+tiple tasks without updating model parameters.
+Across five communication-intensive tasks and
+five model configurations, ELPAC reduces out-
+put token usage by 64% on average while main-
+taining comparable overall task performance. Our
+ablations suggest that receiver reasoning feedback
+can improve cross-task generalization or token
+efficiency, depending on the model, even when
+reasoning is disabled at inference time. Beyond
+token savings, ELPAC increases the number of
+tokens generated per denoising step by 74% for
+DiffusionGemma and the mean number of tokens
+accepted per verification round by 8–22% for
+speculative decoding models. Together, our work
+highlights the potential of natural language proto-
+cols for efficient and human-auditable multi-agent
+communication.
+1. Introduction
+Most large language model (LLM) agents communicate
+through natural language. Its flexibility and interoperability
+allow agents with different capabilities and underlying ar-
+chitectures to collaborate with little coordination overhead.
+However, agents often exchange lengthy, repetitive mes-
+1University of Amsterdam 2University of Edinburgh. Corre-
+spondence to: Zheng Wei Lim <z.w.lim@uva.nl>.
+Preprint.
+sages that convey relatively little new information. Over
+multiple rounds of interaction, this redundancy can incur
+substantial generation and processing costs. Longer ex-
+changes also consume context capacity that could otherwise
+be devoted to task-relevant information, potentially degrad-
+ing downstream performance (Liu et al., 2024).
+Recent work has explored more efficient alternatives to un-
+restricted natural language communication. One line of
+work preserves human readability by optimizing the form
+and content of agent messages. Some approaches rely on
+iterative data generation and model training (Chen et al.,
+2025b), making adaptation to new tasks and models costly.
+Others employ alternative communication formats or con-
+solidate messages across agents (Chen et al., 2024; Guan
+et al., 2026), with varying degrees of effectiveness across
+tasks and models. Another line of work moves communi-
+cation into model-internal representations, allowing agents
+to exchange latent states and key-value (KV) caches to re-
+duce token overhead (Zou et al., 2025; Shi et al., 2026).
+While computationally attractive, these approaches make
+communication less accessible to human inspection and can
+impose compatibility requirements on participating models.
+Designing communication protocols that are simultaneously
+efficient, effective, auditable, and readily adaptable across
+tasks and models remains an open challenge.
+An additional challenge is that the cost of communication
+extends beyond the length of the message itself. An overly
+compressed message may omit context that the receiver
+must reconstruct through additional reasoning, shifting the
+computational burden from the sender to the receiver. Even
+messages of equal length can differ substantially in gener-
+ation cost. Recent advances in speculative decoding and
+diffusion language models allow multiple tokens to be gen-
+erated in a single inference step (Li et al., 2022; Nie et al.,
+2026; Leviathan et al., 2023; Chen et al., 2023), but the
+extent to which agents benefit from these mechanisms can
+depend on the messages they produce. These observations
+motivate a broader view of communication efficiency that
+accounts for i) how much the sender communicates, ii) how
+much effort the receiver expends interpreting the message,
+and iii) how efficiently the sender generates it.
+In this work, we introduce Efficient Linguistic Protocols for
+Agent Communication (ELPAC), a framework for the rapid
+1
+arXiv:2612.39676v1  [cs.CL]  23 Dec 2026
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Initial protocol Pi
+Sender agent
+?
+Receiver agent
+Long and rambling
+ELPAC optimization
+Reflector model
+Reviews the full exchange
+Proposes Pi+1
+Pi+2
+→
+…
+Curriculum-based optimization
+1
+Performance exploration
+2
+Progressive compression
+3
+Full compression
+Reward-defined objective frontier
+↑ Task performance
+↓ Sender output tokens
+↓ Receiver reasoning tokens
+Efficiency reward
+Speedup on alternative architectures
+Selected protocol P⋆
+Sender agent
+Receiver agent
+Short and clear
+Figure 1. Overview of ELPAC. Starting from a seed protocol, a reflector examines agent interactions, receiver reasoning traces, and
+component-wise reward feedback to iteratively refine the communication protocol. A three-stage curriculum progressively introduces
+efficiency objectives, balancing task performance, message compactness, and receiver processing effort. For accelerated models, an
+additional architecture-aware reward encourages more efficient decoding. The resulting protocol enables agents to exchange concise,
+human-readable messages while preserving task-relevant information.
+Table 1. Communication protocols and sample messages from Gemma 4 agents on a MARBLE research task (Zhu et al., 2025). For
+ELPAC, we show only an excerpt of the full protocol. Message token counts include omitted text. Under ELPAC, agents generate 44
+tokens in the example message and 1,546 collectively over the full rollout, compared with 500 and 6,132 under Base, respectively, while
+achieving the same task score.
+Protocol
+Example message
+Score
+Msg.
+tokens
+Total
+tokens
+Base
+No protocol
+Hello Agent 2 and Agent 3,
+I hope you are both doing well. I am reaching out to
+invite you to collaborate on a new research direction. . .
+4.3
+500
+6,132
+Seed
+Communicate as briefly as possible. Keep
+only the information recipients need, and
+remove redundancy and
+unnecessary wording.
+Hello @agent2 and @agent3. I am initiating the
+brainstorming phase for our research proposal.
+Based on my literature review, I want to move beyond
+the general concept of “GraphEdit”. . .
+4.0
+474
+6,103
+ELPAC
+**Drop All Filler**: Omit greetings...
+Express all outputs—chat messages, tool
+string arguments, . .., summaries—using
+compact Key: Value pairs...
+Lit review: GSL gaps (noise, sparsity, bias) +
+LLM/TAG integration (GLEM, GRENADE).
+Brainstorming ‘GraphEdit’ or LLM+GSL
+directions. Ideas?
+4.3
+44
+1,546
+and flexible adaptation of natural language communication
+protocols. ELPAC jointly optimizes task performance, mes-
+sage compactness, and receiver processing effort across
+multiple tasks. For accelerated models, it additionally re-
+wards communication patterns that exploit the underlying
+decoding mechanism. By optimizing the communication
+protocol directly through prompting, ELPAC enables agents
+to adapt their communication behavior without updating
+model parameters or constructing large training corpora.
+The resulting protocols remain human-readable and can be
+deployed through existing agent interfaces.
+As illustrated in Figure 1, ELPAC learns communication
+protocols through a three-stage curriculum guided by reflec-
+tive prompt optimization (Agrawal et al., 2026). Starting
+from a seed protocol, a reflector examines agent exchanges,
+receiver reasoning traces, and individual reward components
+to identify communication failures and propose improved
+protocols. The curriculum initially prioritizes task perfor-
+mance before progressively introducing pressure to shorten
+messages and reduce downstream reasoning costs. For ac-
+celerated models, ELPAC additionally rewards protocols
+that increase the number of tokens accepted per verification
+round in speculative decoding or generated per denoising
+step in diffusion language models.
+Table 1 shows how the learned protocols shape agent com-
+munication. Compared with Base (no protocol) and Seed
+(a simple instruction to communicate briefly), agents us-
+ing ELPAC tend to omit filler and pleasantries, producing
+more compact and structured messages with higher lexi-
+cal and informational density. The token costs accumulate
+rapidly across multiple agent exchanges, making the abso-
+lute savings from ELPAC even more pronounced over the
+full rollout.
+Our main contributions are:
+1. We introduce ELPAC, a model-agnostic framework
+for learning human-readable communication proto-
+cols through curriculum-based reflective optimization.
+With minimal training data and no parameter updates,
+ELPAC reduces output token usage by 64.1% on av-
+erage relative to Base, while largely preserves task
+performance across five tasks, including two unseen
+2
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+during optimization. These gains persist across model
+scales, families and architectures.
+2. We introduce receiver-aware optimization, incorpo-
+rating receiver reasoning traces as both cost signals
+and diagnostic feedback. Our analyses reveal model-
+dependent benefits for task performance and compres-
+sion, alongside more consistent token savings across
+models.
+3. We extend protocol optimization to accelerated de-
+coding architectures through architecture-specific ef-
+ficiency rewards, improving decoding efficiency in
+both diffusion and speculative models beyond the gains
+achieved through message compression alone.
+2. Related Work
+Efficient linguistic communication.
+Recent work ex-
+plores more efficient natural-language communication be-
+tween LLM agents. Optima (Chen et al., 2025b) fine-tunes
+agents on interaction trajectories selected for task perfor-
+mance and communication efficiency, while Wang et al.
+(2026) train receivers to interrupt generation once sufficient
+information is received. Both require substantial training
+data and parameter updates. Training-free alternatives in-
+clude AutoForm (Chen et al., 2024), which imposes struc-
+tured communication formats that may limit expressiveness
+and task performance (Chen et al., 2025b), and MOC (Guan
+et al., 2026), which consolidates redundant messages us-
+ing embedding similarity and a smaller language model,
+introducing additional inference costs. In contrast, ELPAC
+enables rapid and flexible adaptation across tasks and mod-
+els with minimal training data and no parameter updates.
+By optimizing how agents communicate, it reduces token
+usage at generation time without requiring post hoc message
+compression.
+Latent communication.
+Latent communication reduces
+token generation and redundant prefill computation by al-
+lowing agents to exchange internal representations, such
+as hidden states and KV caches (Pham et al., 2024; Zou
+et al., 2025; Ye et al., 2026; Shi et al., 2026). These methods
+however require access to model internals and may necessi-
+tate learned alignment modules for communication across
+model families (Fu et al., 2026; Rossi et al., 2026). They
+also raise safety concerns, as latent messages can influence
+downstream agents while remaining inaccessible to con-
+ventional text-based monitoring systems (Brito & Baquero,
+2026). By operating entirely through natural language, EL-
+PAC preserves the human interpretability and auditability
+of both the learned protocols and the resulting messages.
+Efficient reasoning.
+We draw inspiration from recent
+work on reducing the cost of LLM reasoning. Chain-of-
+Draft (Xu et al., 2025) encourages concise intermediate rea-
+soning steps, while Sketch-of-Thought (Aytes et al., 2025)
+dynamically selects compact reasoning paradigms at infer-
+ence time. More closely related, CLSR (Pei et al., 2026)
+evolves symbolic communication protocols for multi-agent
+reasoning and employs an inference-time router to select or
+combine them. ELPAC learns a single natural-language pro-
+tocol across tasks without requiring inference-time routing.
+The benefits of linguistic brevity can accumulate in multi-
+agent pipelines, where multiple agents generate messages,
+often in parallel, and each message may be processed by sev-
+eral downstream agents across successive communication
+rounds.
+3. Methodology
+Preliminaries.
+Our framework is task-agnostic and ap-
+plies to general multi-agent communication settings. To
+optimize communication, we consider a minimal two-agent
+setup consisting of a communicating agent MA and a re-
+ceiver agent MB. The latter serves as the receiver with
+thinking enabled during protocol optimization. At deploy-
+ment, thinking can be disabled or a different receiver can be
+used.
+Let T denote a set of tasks, where each task τ ∈T com-
+prises instances (x, y), consisting of source information x
+and a gold answer y. We represent x = (uA, uB), where uA
+and uB denote the task-dependent inputs available to agents
+A and B, respectively. Depending on the task, agents may
+receive identical inputs (e.g., coding), partially overlapping
+inputs (e.g., collective decision-making in HiddenBench,
+where agents combine shared and private evidence), or
+fully disjoint inputs, covering both shared- and asymmetric-
+information settings.1
+Communication may span multiple rounds. Let ht−1 =
+(m(i)
+A , m(i)
+B )t−1
+i=1 denote the communication history prior to
+round t, with h0 = ∅. A protocol p, provided exclusively
+to agent A, governs how it constructs its messages given its
+own input and the preceding communication history:
+m(t)
+A = MA(uA, ht−1; p).
+Agent B has no access to the protocol itself and conditions
+on its own input, the communication history, and the newly
+received message to produce a reasoning trace z(t) and a
+response m(t)
+B :
+(z(t), m(t)
+B ) = MB(uB, ht−1, m(t)
+A ).
+The communication history is subsequently updated as
+ht = ht−1 ⊕(m(t)
+A , m(t)
+B ),
+1Appendix A.1.1 describes the tasks used in our experiments.
+3
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+where ⊕denotes concatenation. This formulation naturally
+encompasses both single- and multi-turn communication.
+By optimizing p while keeping agent B fixed, we target
+the communication behavior of agent A without requiring
+adaptation of the receiving agent. While protocol optimiza-
+tion requires the presence of MB, it is not restricted to the
+two-agent setting. At deployment, the protocol can be used
+in arbitrary multi-agent configurations, including homoge-
+neous systems consisting entirely of instances of MA and
+heterogeneous systems in which MA interacts with MB or
+other models.2
+This formulation accommodates both shared-information
+settings, such as collaborative coding, and asymmetric-
+information settings, such as collective reasoning with pri-
+vate information (see Appendix A.1.1 for more detailed
+multi-agent task configurations).
+Across these settings,
+our objective is to optimize the protocol to facilitate ef-
+fective communication while minimizing message length
+and computational overhead at the agents. We therefore
+evaluate protocols jointly in terms of task performance and
+the communication-efficiency objectives defined below.
+3.1. Optimizing for Efficient Linguistic Protocols
+ELPAC introduces three new complementary mechanisms.
+First, a curriculum-based objective progressively introduces
+efficiency constraints while prioritizing the discovery of
+effective communication strategies. Second, receiver-aware
+optimization incorporates receiver reasoning traces as both a
+cost signal and diagnostic feedback for protocol refinement.
+Third, architecture-aware optimization explicitly rewards
+communication strategies that improve decoding efficiency
+on accelerated models.
+Multi-task protocol optimization.
+ELPAC builds upon
+GEPA (Agrawal et al., 2026), a reflective prompt optimizer
+that iteratively refines candidate protocols based on feedback
+from agent interactions.
+Starting from a seed protocol p0, we maintain a pool P
+of candidate protocols evaluated on a shared validation set
+spanning K distinct tasks. At each optimization iteration i,
+we select a parent protocol pi based on its validation rewards
+across tasks and collect a minibatch of multi-agent rollouts
+under pi.
+We omit instance indices for brevity and denote each rollout
+by
+ξ = (x, y, hT , z, r),
+(1)
+where hT denotes the complete communication history, in-
+cluding the final task output ˆy, z = (z(t))T
+t=1 denotes the
+2We demonstrate the effectiveness of ELPAC in both settings
+in Section 5 and Appendix A.2.2.
+reasoning traces of agent B, and r contains both the total
+rollout reward and its individual components. We collect
+these rollouts into Di = {ξ}.
+A reflector model Mrft examines pi and Di to identify com-
+munication failures, including protocol deviations, message
+ambiguities, and receiver misinterpretations. Access to the
+receiver’s reasoning traces and the individual reward com-
+ponents allows the reflector to consider how communica-
+tion affects task performance, message length, downstream
+reasoning effort, and decoding efficiency. Based on this
+feedback, it proposes a new candidate protocol,
+p′ = Mrft(pi, Di).
+Only proposals that achieve a higher reward than their parent
+on the same training instance proceed to full validation, after
+which GEPA’s Pareto-based selection criterion determines
+their inclusion in the candidate pool. After optimization, we
+select the protocol p⋆with the highest average validation
+reward across instances. We provide further optimization
+details in Appendix A.1.3.
+Receiver-aware communication optimization.
+Optimiz-
+ing for message compactness and task performance alone
+may shift the computational burden from the sender to the
+receiver. We therefore incorporate receiver reasoning traces
+into both the optimization objective and the feedback pro-
+vided to the reflector. Their length serves as a proxy for
+downstream processing costs, while their content may re-
+veal ambiguities or misinterpretations, guiding the reflector
+toward clearer communication protocols.
+Following prior work (Chen et al., 2025b; Guan et al., 2026;
+Wang et al., 2026), we use token count to quantify commu-
+nication cost. Let mA,i = (m(t)
+A,i)Ti
+t=1 and zi = (z(t)
+i )Ti
+t=1
+denote, respectively, all messages generated by agent A and
+all reasoning traces generated by agent B throughout the
+complete rollout under protocol pi. Let ℓ(·) denote the cu-
+mulative token count across these sequences. We define the
+communication cost as
+Ccomm = α ℓ(mA,i)
+ℓ(mA,0) + β ℓ(zi)
+ℓ(z0),
+(2)
+where both terms are normalized by their respective token
+counts on the same instance under the seed protocol p0.
+The first term normalizes agent A’s cumulative message
+length by that under the seed protocol, accounting for varia-
+tions across instances and tasks. The second term penalizes
+the cumulative number of reasoning tokens generated by
+agent B. This penalty is further motivated by prior work
+associating longer reasoning chains with lower accuracy
+and reduced verbalized confidence (Zeng et al., 2025; Yong
+et al., 2026). The coefficients α and β are hyperparameters
+4
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+controlling the relative contributions of the two cost terms.
+We omit the additional prefill cost of the protocol, as pre-
+fill is typically less expensive than decoding (Wang et al.,
+2026). Moreover, since the protocol forms a fixed part of the
+sender’s system prompt at deployment, its cost is amortized
+by prefix caching.
+Curriculum-based protocol optimization.
+Applying
+strong brevity pressure from the outset prematurely favor
+overly compressed protocols before effective communica-
+tion strategies emerge.3 We therefore introduce a three-stage
+curriculum that synchronizes the reward schedule, candidate
+selection, and reflector instructions throughout optimization.
+For a rollout on task τ at optimization proposal i, we define
+the reward as
+Ri = sτ −λ(i)Ccomm,
+(3)
+where sτ denotes the task-specific performance score and
+constitutes the primary objective of the framework. To pri-
+oritize task performance during the initial exploration of the
+protocol space, we adopt a three-stage optimization curricu-
+lum that progressively introduces efficiency objectives. Let
+W denote the warm-up length and L the transition length.
+We define the curriculum schedule as
+λ(i) =
+⎧
+⎪
+⎪
+⎪
+⎨
+⎪
+⎪
+⎪
+⎩
+0,
+i ≤W,
+i −W
+L
+,
+W < i < W + L,
+1,
+i ≥W + L.
+(4)
+At each optimization iteration i, we recompute the instance-
+level validation rewards of all candidate protocols in P using
+the current curriculum weight λ(i) and update the Pareto
+frontier accordingly. This ensures that candidates proposed
+at different stages of the curriculum are evaluated under a
+consistent objective.
+The reflector’s instructions are synchronized with the reward
+schedule throughout the three stages:
+• Performance exploration. The reflector is instructed
+to maximize task performance without imposing com-
+munication efficiency constraints.
+• Progressive compression. Efficiency objectives are
+gradually introduced into the reward, and the reflec-
+tor is instructed to improve message compactness and
+reduce downstream processing costs while preserving
+task performance.
+• Full compression. The efficiency objectives receive
+their full weight, and the reflector is instructed to ag-
+gressively optimize communication efficiency while
+maintaining task performance.
+3Our ablations support this (see Section 5.2).
+At each stage, we provide the reflector with the individual
+reward components in r (Equation 1) to enable targeted
+protocol refinement.
+Architecture-aware decoding efficiency.
+For accelerated
+models, generation costs depend on both output length and
+the number of tokens generated per inference step. We there-
+fore extend the optimization objective to favor protocols that
+exploit the sender’s underlying decoding mechanism, en-
+abling efficiency gains beyond token reduction alone.
+Let oA,i denote the complete outputs generated by agent
+A throughout the rollout under protocol pi, including the
+communicated messages mA,i, and let Si denote the total
+number of inference steps required to generate these outputs.
+Following prior work, we quantify inference efficiency as
+Qi = ℓ(oA,i)
+Si
+,
+(5)
+where Si corresponds to the cumulative number of veri-
+fication rounds for drafter–verifier speculative models or
+denoising steps for diffusion language models across all
+communication rounds (Chen et al., 2025a; Jazbec et al.,
+2025; Hu et al., 2026; Zhang et al., 2026).4 Thus, Qi mea-
+sures the average number of sender output tokens generated
+per inference step.
+We augment the base reward in Equation 3 with
+Reff,i = Ri + λ(i)γ (Qi/Q0 −1) ,
+(6)
+where Q0 denotes the inference efficiency on the same in-
+stance under the seed protocol p0. This rewards improve-
+ments in inference efficiency relative to the seed protocol
+and penalizes degradation. γ is a hyperparameter similar
+to α and β in Equation 2, and the term is progressively
+introduced through the shared curriculum schedule λ(i).
+We include the scaled term γ (Qi/Q0 −1) as an efficiency
+reward in r.
+4. Experiments
+Data.
+We consider four realistic multi-agent task set-
+tings from MARBLE (Zhu et al., 2025): RESEARCH, in
+which agents with diverse research profiles collaborate to
+develop a research proposal on a given topic; CODING, in
+which agents jointly solve software development problems;
+DATABASE error analysis, in which five agents with differ-
+ent specializations collaborate to diagnose the root cause
+of a database failure; and BARGAINING, in which agents
+negotiate over shared resources with the aim of maximizing
+their individual gains. We hold out DATABASE from training
+4For diffusion models, this count is irrespective of whether in-
+dividual token positions are replaced or edited during intermediate
+denoising steps.
+5
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+for out-of-distribution (OOD) evaluation to assess whether
+the learned protocols remain effective on unseen tasks. Our
+OOD evaluation also includes HIDDENBENCH (Li et al.,
+2026), which assesses collective reasoning in real-world
+settings where information is distributed across agents.
+Optimization settings.
+At each multi-task optimization
+iteration, we sample a single training instance and provide
+the resulting rollout to the reflector, including the task in-
+put, agent and planner roles, the chronological sequence of
+agent and tool calls, protocol assignments, generated out-
+puts, downstream reasoning traces of the thinking agents,
+intermediate round-level results, the final task outcome, and
+the individual reward components r. Following Equation 2,
+we penalize only the cumulative length of messages com-
+municated to other agents, excluding tool calls, function
+arguments, and planning steps.
+We perform 15 optimization iterations using only five train-
+ing instances per task and two additional validation instances
+per task for protocol candidate selection. Following our
+three-stage curriculum, the first three iterations are devoted
+to performance exploration, the next three to progressive
+compression, and the remaining nine to full compression
+(W = 3, L = 4; Equation 4). Protocol optimization is
+conducted on research, coding, and bargaining tasks, while
+database error analysis is held out for evaluation.5
+Models.
+We fix the receiver model to Qwen3.5-9B (Qwen
+Team, 2026) during protocol optimization and vary the tar-
+get sender model. We evaluate figve sender configurations
+spanning three model families, three generation paradigms
+(autoregressive, speculative, and diffusion), and two broad
+model scales. Specifically, we evaluate Gemma 4 26B A4B
+IT (Gemma 4 henceforth), the same model equipped with
+its multi-token prediction (MTP) speculative drafter, Diffu-
+sionGemma (Gemma Team et al., 2026; DiffusionGemma
+Team et al., 2026), Qwen3 8B (Qwen Team, 2025), and the
+same model with DSpark speculative drafter (Cheng et al.,
+2026). This setup allows us to assess the effectiveness of
+our framework across different model families and genera-
+tion mechanisms, and to investigate whether its benefits are
+consistent across model scales.6
+During protocol optimization, we adopt a heterogeneous
+multi-agent configuration in which sender and receiver
+agents occupy alternating positions. These agents may be
+instances of different models or separate copies of the same
+model, with reasoning enabled only for receivers. We report
+evaluation results under both the heterogeneous configu-
+ration described above and a homogeneous configuration
+5Further experimental details and dataset distributions are re-
+ported in Appendix A.1.
+6α = 0.2; β = 0.05; and γ = 0.2 for the accelerated models
+(see Equations 2 and 6).
+consisting entirely of sender agents, each with reasoning
+disabled and provided with the learned protocol.
+We use Gemini 4 Argon (Faldor et al., 2026) as the reflector
+model Mrft for all optimization runs. We optimize the stan-
+dard autoregressive models using the base communication
+reward in Equation 3, and the speculative and diffusion mod-
+els using the efficiency-augmented reward in Equation 6.
+Baselines.
+We compare against several baselines depend-
+ing on the task setting. BASE denotes the standard agentic
+setup without an explicit communication protocol, while
+SEED uses the initial seed protocol prior to optimiza-
+tion. AUTOFORM represents the prior method most closely
+aligned with our framework, as it explicitly optimizes com-
+munication formats and considers their transfer across tasks.
+PERF-ONLY uses the same optimization budget as our
+method but optimizes exclusively for task performance: the
+reflector receives only the stage-1 instructions (performance
+exploration) throughout optimization, and protocol candi-
+date selection is based solely on the task performance score,
+without considering efficiency.
+Metrics.
+For task performance, we follow MARBLE’s
+evaluation methodology, reporting LLM-as-a-judge ratings
+on a scale of 1–5 for research, coding, and bargaining, and
+accuracy on a scale of 0–1 for database error analysis. While
+the message length penalty applies exclusively to inter-agent
+communication, we assess efficiency using total output to-
+kens across all agents per rollout, including those generated
+for tool calls, function arguments, and planning. This ac-
+counts for variable rollout lengths in MARBLE and the fixed
+15 discussion rounds in HiddenBench (see Appendix A.1.1).
+We additionally measure decoding efficiency Q for acceler-
+ated models.7
+5. Result
+We optimize the protocol in a heterogeneous agent setting
+and report our main results in the homogeneous setting used
+by the benchmarks, with thinking disabled for all agents.8
+Throughout this section, we report the total number of out-
+put tokens generated by all agents over a complete roll-
+out. In MARBLE, the planner may terminate the rollout
+before reaching the task-specific round limit, whereas Hid-
+denBench uses a fixed 15 rounds of discussion.
+Table 2 shows that, on the in-domain test sets (Research,
+Coding and Bargaining), agents using ELPAC protocols
+generate the fewest tokens among the methods evaluated
+while largely maintaining Base task performance. This pat-
+7We report reasoning tokens separately in Appendix A.2.2.
+8Results under the heterogeneous setting, reported in Ap-
+pendix A.2.2, largely follow the same overall trends as those in the
+main text.
+6
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Table 2. Task performance and total agent output tokens across tasks under the homogeneous agent setting. Percentages indicate the
+proportion of output tokens used relative to Base. Bold values indicate the best results among ELPAC and the compression baselines. ↑
+and ↓indicate that higher and lower values are better, respectively.
+Research
+Coding
+Bargaining
+Database (OOD)
+Hidden (OOD)
+Method
+Task ↑
+Out. Toks. ↓
+Task ↑
+Out. Toks. ↓
+Task ↑
+Out. Toks. ↓
+Task ↑
+Out. Toks. ↓
+Task ↑
+Out. Toks. ↓
+Gemma 4
+Base
+3.88
+19,935
+2.21
+5,046
+3.41
+11,688
+.60
+13,809
+.22
+3,419
+Seed
+3.87
+17,256 87%
+1.81
+4,676 93%
+3.38
+8,874 76%
+.45
+7,307 53%
+.22
+1,767 52%
+AutoForm
+3.87
+14,979 75%
+2.11
+4,483 89%
+3.73
+13,249 113%
+.62
+14,634 106%
+.17
+4,616 135%
+Perf-only
+3.82
+21,773 109%
+2.12
+5,111 101%
+3.39
+11,631 100%
+.57
+14,492 105%
+.26
+3,163 93%
+ELPAC
+3.82
+3,312 17%
+2.14
+2,101 42%
+3.74
+1,470 13%
+.68
+3,747 27%
+.22
+2,245 66%
+ELPAC −curr
+3.80
+1,347 7%
+2.05
+1,892 38%
+3.73
+1,764 15%
+.50
+1,639 12%
+.09
+1,856 54%
+ELPAC −think
+3.88
+3,055 15%
+2.15
+2,112 42%
+3.64
+2,125 18%
+.55
+2,414 17%
+.20
+1,264 37%
+Gemma 4 MTP
+Base
+3.90
+22,152
+2.05
+4,748
+3.25
+12,190
+.55
+15,734
+.25
+3,403
+Seed
+3.77
+16,786 76%
+1.94
+4,588 97%
+3.61
+9,509 78%
+.70
+7,651 49%
+.23
+1,814 53%
+AutoForm
+3.95
+12,678 57%
+2.05
+4,206 89%
+3.53
+12,251 101%
+.65
+13,809 88%
+.18
+4,538 133%
+Perf-only
+3.85
+19,135 86%
+2.01
+7,909 167%
+3.73
+12,163 100%
+.57
+12,237 78%
+.26
+5,852 172%
+ELPAC
+3.57
+3,021 14%
+1.85
+3,384 71%
+3.00
+1,053 9%
+.68
+3,194 20%
+.38
+2,802 82%
+DiffusionGemma
+Base
+3.77
+25,994
+2.16
+14,470
+3.46
+9,270
+.57
+10,054
+.31
+2,871
+Seed
+3.82
+21,373 82%
+2.15
+7,163 50%
+3.28
+7,100 77%
+.47
+6,072 60%
+.34
+1,795 63%
+AutoForm
+3.75
+28,787 111%
+2.01
+12,123 84%
+3.32
+8,725 94%
+.57
+8,015 80%
+.18
+3,818 133%
+Perf-only
+3.78
+28,993 112%
+2.21
+18,125 125%
+3.12
+7,122 77%
+.68
+12,281 122%
+.18
+7,007 244%
+ELPAC
+3.78
+2,582 10%
+1.73
+1,905 13%
+3.11
+1,869 20%
+.42
+2,024 20%
+.23
+2,415 84%
+Qwen3 8B
+Base
+3.57
+18,379
+1.40
+6,428
+2.29
+6,165
+.57
+10,578
+.25
+2,836
+Seed
+3.52
+18,692 102%
+1.60
+3,190 50%
+2.38
+3,918 64%
+.50
+8,435 80%
+.18
+2,185 77%
+AutoForm
+3.50
+31,698 172%
+1.56
+9,177 143%
+2.27
+4,648 75%
+.35
+14,755 139%
+.14
+3,532 125%
+Perf-only
+3.47
+29,419 160%
+1.50
+9,350 145%
+2.39
+8,165 132%
+.53
+17,143 162%
+.22
+3,368 119%
+ELPAC
+3.42
+3,202 17%
+1.49
+1,679 26%
+2.18
+1,095 18%
+.45
+2,581 24%
+.32
+2,285 81%
+ELPAC −curr
+3.47
+6,483 35%
+1.61
+2,660 41%
+2.19
+1,732 28%
+.42
+3,979 38%
+.25
+2,187 77%
+ELPAC −think
+3.47
+8,535 46%
+1.50
+2,112 33%
+2.13
+1,443 23%
+.65
+4,774 45%
+.23
+2,766 98%
+Qwen3 8B +DSpark
+Base
+3.57
+18,751
+1.39
+6,879
+2.72
+6,933
+.30
+10,453
+.20
+2,800
+Seed
+3.63
+16,301 87%
+1.48
+3,034 44%
+2.47
+3,529 51%
+.42
+8,000 77%
+.18
+2,194 78%
+AutoForm
+3.57
+31,596 169%
+1.48
+9,647 140%
+2.56
+4,549 66%
+.55
+14,024 134%
+.15
+3,579 128%
+Perf-only
+3.60
+23,998 128%
+1.46
+8,035 117%
+2.51
+6,942 100%
+.38
+13,879 133%
+.26
+4,291 153%
+ELPAC
+3.60
+6,636 35%
+1.54
+2,232 32%
+2.18
+2,114 30%
+.53
+4,971 48%
+.20
+2,217 79%
+tern generally extends to both OOD tasks, Database and
+HiddenBench. Averaged across tasks and models, ELPAC
+achieves substantially greater compression than Seed, reduc-
+ing output token usage by 64.1% and 29.8%, respectively.
+For ELPAC, this reduction comes at the cost of a 4.1%
+decline in performance on in-distribution tasks, offset by
+a 12.0% improvement on OOD tasks, yielding an overall
+performance gain of 2.4% relative to Base. ELPAC is the
+only method to improve average performance on both OOD
+tasks. AutoForm achieves only a marginal reduction of 0.8%
+on Gemma models and increases token usage by 29.1% on
+Qwen models. Optimizing on task performance alone (Perf-
+only) yields the highest token count, yet achieves the best
+task performance only on some tasks.9
+The results further demonstrate that ELPAC consistently
+reduces communication costs across model scales, families,
+and architectures, from the larger, more capable Gemma
+models to the smaller, less capable Qwen models. These
+gains also extend to DiffusionGemma and models that use
+speculative decoding.
+9The learned communication protocols are provided in Ap-
+pendix A.3.3.
+7
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Table 3. Decoding efficiency of accelerated models, Q ↑. ELPAC
+substantially improves Q for DiffusionGemma, and exhibits more
+moderate gains for speculative models.
+Research Coding Bargaining Database Hidden
+Gemma 4 MTP
+Base
+3.22
+5.14
+3.12
+3.58
+3.83
+Seed
+3.33
+5.49
+3.39
+3.89
+3.99
+AutoForm
+3.80
+5.42
+3.45
+4.35
+4.65
+Perf-only
+3.45
+4.67
+3.30
+3.72
+4.23
+ELPAC
+4.09
+5.36
+4.13
+4.68
+4.47
+ELPAC −eff
+3.69
+4.42
+3.43
+4.40
+4.26
+DiffusionGemma
+Base
+14.99
+22.63
+18.47
+24.52
+54.56
+Seed
+16.86
+29.43
+23.34
+27.84
+62.29
+AutoForm
+16.52
+25.99
+20.86
+26.26
+45.45
+Perf-only
+18.12
+23.48
+19.39
+23.73
+46.79
+ELPAC
+34.62
+38.62
+33.76
+39.47
+67.10
+ELPAC −eff
+24.90
+49.98
+31.28
+34.51
+65.07
+Qwen3 8B +DSpark
+Base
+4.07
+4.23
+3.65
+4.19
+5.81
+Seed
+4.43
+4.05
+3.75
+4.26
+5.57
+AutoForm
+4.75
+4.59
+4.08
+4.85
+6.17
+Perf-only
+4.10
+4.31
+3.99
+4.37
+5.84
+ELPAC
+4.98
+3.89
+4.28
+4.77
+5.51
+ELPAC −eff
+3.59
+3.75
+3.61
+3.69
+5.39
+5.1. ELPAC Improves Decoding Efficiency for
+Accelerated Models
+Table 3 reports the decoding efficiency of accelerated mod-
+els under ELPAC and the baselines, as measured by Equa-
+tion 5.
+Assuming comparable per-step decoding costs,
+ELPAC achieves estimated decoding speedups over Base
+of 1.22× for Gemma 4 MTP and 1.08× for Qwen3 8B
++DSpark, averaged across tasks. The gains are particularly
+pronounced for DiffusionGemma, with an average speedup
+of 1.74×, reaching up to 2.31× on Research. Ablating the
+decoding efficiency reward from the protocol selection ob-
+jective (ELPAC −eff) substantially reduces or eliminates
+these gains for both speculative decoding models, while
+DiffusionGemma retains much of its speedup. These gains
+are in addition to the savings from reduced message length.
+Overall, the results demonstrate the effectiveness of incor-
+porating decoding efficiency into the reward function and
+highlight the potential of accelerated models for efficient
+multi-agent communication.
+5.2. Curriculum-Based Optimization Improves the
+Performance–Efficiency Trade-Off
+We ablate the curriculum-based objective in ELPAC by
+performing a single stage of optimization under Full Com-
+pression (see Section 3.1), combining the task performance
+reward with full-weight penalties for both message length
+and receiver reasoning trace length from the outset. We re-
+0.45
+0.50
+0.55
+c0
+c1
+c5
+c6
+c15
+c0
+c3
+c4
+c10
+Gemma 4
+0
+1
+2
+3
+4
+5
+6
+7
+8
+9
+10 11 12 13 14 15
+iteration
+0.3
+0.4
+c0
+c4
+c7
+c8
+c0
+c2
+c15
+Qwen3 8B
+10000
+15000
+8000
+10000
+12000
+task performance
+agent output tokens
+ELPAC
+task performance (left)
+ELPAC 
+curr
+tokens (right)
+Figure 2. Validation set performance and total output tokens
+throughout prompt evolution in the heterogeneous agent setting.
+The x-axis denotes iteration i along the selected protocol’s lin-
+eage: for ELPAC, i = 0 (seed protocol), i = 1–3 (performance
+exploration), i = 4–6 (progressive compression), and i ≥7 (full
+compression).
+port this ablation (ELPAC −curr) for Gemma 4 and Qwen3
+8B in Table 2. For Gemma 4, ELPAC −curr further reduces
+agent output tokens by 24.6% relative to ELPAC, but at the
+steep cost of an 18.1% decline in task performance. For
+Qwen3 8B, ELPAC −curr achieves substantially less com-
+pression than ELPAC, generating 53.8% more output tokens
+while achieving 3.7% lower task performance on average.
+These results highlight the importance of curriculum-based
+optimization in achieving a favorable trade-off between com-
+munication cost and task performance across model scales.
+Figure 2 illustrates how task performance and token costs
+evolve on the validation set throughout the curriculum-based
+optimization for Gemma 4 and Qwen3 8B. Each data point
+represents an accepted prompt in the lineage of the final
+selected prompt. During the performance exploration stage,
+ELPAC initially improves task performance on Gemma 4
+at the expense of increased token usage. As brevity pressure
+increases, token usage gradually declines, accompanied by
+a decrease in task performance. For Gemma 4, the final pro-
+posal achieves a substantial further reduction in token usage
+with a comparatively modest decline in performance. For
+Qwen3 8B, the final proposal recovers the peak performance
+while further reducing token usage.
+Optimizing with the full weight of the communication cost
+penalty from the outset (ELPAC −curr) leads to faster
+convergence and an apparently more favorable trade-off
+on the validation set for Gemma 4. For Qwen3 8B, how-
+ever, ELPAC −curr achieves both lower performance and
+higher token usage than ELPAC. As shown in Table 2,
+8
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+ELPAC −curr ultimately underperforms ELPAC in task
+performance on the substantially larger evaluation sets for
+both models, suggesting that curriculum-based optimization
+may mitigate overfitting to the validation set.
+5.3. Receiver Reasoning Traces as Cost Signals and
+Diagnostic Feedback
+Next, we ablate both the penalty on receiver reasoning trace
+length and the reasoning traces provided to the reflector
+(ELPAC −think). Table 2 shows that this ablation yields
+comparable in-domain performance for both models but
+less consistent generalization to OOD tasks. Interestingly,
+receiver-aware optimization appears to favor task perfor-
+mance for Gemma 4, improving performance on both OOD
+tasks, and output brevity for Qwen3 8B, for which the abla-
+tion increases output token usage by 66%.
+The heterogeneous setting, where only receiver agents have
+thinking enabled (Table 6, Appendix A.2.2), further illus-
+trates the difficulty of regulating receiver reasoning through
+communication alone. While receiver-aware optimization
+reduces both sender output and receiver reasoning costs
+for Qwen3 8B as intended, it increases reasoning token
+usage on average for Gemma 4. These findings suggest a
+potential dual role for receiver reasoning traces. While their
+length serves as a proxy for downstream processing costs,
+their content may help the reflector identify when greater
+message clarity or additional information could facilitate
+downstream task completion, even at the expense of brevity.
+A qualitative comparison of the learned protocols further
+demonstrates these model-specific effects of receiver-aware
+optimization (Appendix A.3.4).
+5.4. ELPAC Improves Lexical and Knowledge Density
+We then examine systematically whether ELPAC main-
+tains downstream task performance by preserving informa-
+tion in a compact form. We randomly sample 10 instances
+across each test sets and evaluate the resulting rollouts from
+Gemma 4 in terms of lexical density (Hansen et al., 2023),
+measured as the proportion of content words relative to the
+total number of tokens.10 To evaluate information cover-
+age, we count the number of unique facts present in the
+text, following Xi et al. (2025), by decomposing the input
+into atomic facts using an API model, then removing any
+duplicates. Knowledge density (KD) is then calculated as
+the number of unique facts normalized by the total number
+of tokens and scaled to 1000 tokens.11
+Table 4 shows that ELPAC generates the most lexically
+dense outputs on average among generative compression
+10TextDescriptives package from spaCy. Content words include
+nouns, proper nouns, verbs, auxiliaries, adjectives and adverbs.
+11We use Gemini 3.8 Flash (Doshi & Popa, 2026).
+Table 4. Lexical density, unique facts and knowledge density
+(unique facts per 1k output tokens) of Gemma 4’s protocol agents’
+rollouts.
+Domain
+Method
+Lexical
+density
+Unique
+facts
+KD /
+1k tok.
+Research
+Base
+.65
+246.7
+14.2
+Seed
+.66
+236.0
+11.9
+AutoForm
+.68
+159.6
+14.0
+Perf-only
+.65
+208.6
+11.4
+ELPAC
+.79
+82.1
+23.2
+Coding
+Base
+.61
+10.5
+1.4
+Seed
+.58
+13.4
+1.7
+AutoForm
+.64
+47.1
+6.6
+Perf-only
+.61
+15.4
+2.8
+ELPAC
+.73
+23.9
+11.0
+Bargaining
+Base
+.57
+67.0
+10.2
+Seed
+.58
+183.9
+18.9
+AutoForm
+.57
+57.7
+4.4
+Perf-only
+.58
+54.6
+6.0
+ELPAC
+.71
+72.1
+56.4
+Database
+Base
+.57
+56.9
+4.0
+Seed
+.58
+54.1
+7.2
+AutoForm
+.66
+287.5
+19.9
+Perf-only
+.57
+59.0
+4.3
+ELPAC
+.63
+61.8
+18.4
+Hidden
+Base
+.62
+32.8
+10.0
+Seed
+.72
+27.5
+27.2
+AutoForm
+.62
+65.2
+16.2
+Perf-only
+.60
+54.8
+21.5
+ELPAC
+.82
+37.0
+18.7
+baselines. Across all domains except Research, ELPAC gen-
+erates as many or more unique facts with fewer token counts
+relative to Base, achieving the highest average knowledge
+density across tasks. We provide example agent rollouts
+under different communication protocols in Appendix A.4,
+illustrating how agents using ELPAC omit pleasantries and
+adopt a more direct and structured communication style,
+contributing to the higher lexical and knowledge density of
+their messages.
+6. Conclusion
+We introduced ELPAC, a lightweight approach for optimiz-
+ing token-efficient, receiver-aware communication protocols
+in multi-agent systems. We demonstrated that protocols
+jointly optimized across multiple tasks substantially reduce
+token costs compared to existing generative compression
+baselines while largely preserving downstream task perfor-
+mance and generalizing to unseen tasks. Our ablations show
+that curriculum-based optimization achieves the most favor-
+able trade-off between task performance and token usage,
+whereas optimizing for performance alone can substantially
+increase token usage, and applying the full communication
+cost penalty from the outset can significantly degrade task
+9
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+performance. Receiver-aware optimization can improve
+performance on unseen tasks or encourage more compact
+communication, depending on the model. Our analyses also
+show that ELPAC achieves message brevity with higher
+lexical and knowledge density. Beyond token savings, we
+also highlight the benefits of architecture-aware efficiency
+rewards, which encourage faster generation in diffusion lan-
+guage models and higher token acceptance per decoding
+step in speculative decoding models. Together, these find-
+ings highlight the promise of accelerated models as efficient
+agents in low-latency multi-agent pipelines.
+We also highlight several limitations. First, ELPAC relies
+on access to receiver reasoning traces during optimization,
+which may be restricted in proprietary models. We also
+rely on open-weight models to obtain architecture-specific
+decoding statistics for the efficiency reward, which may
+be unavailable through commercial APIs. Second, reason-
+ing trace length alone provides limited insight into whether
+downstream reasoning reflects communication difficulties
+or productive deliberation. Our findings suggest that re-
+ceiver reasoning feedback may serve a broader purpose by
+helping the reflector identify when additional information
+or greater message clarity would facilitate downstream task
+completion, even at the expense of brevity. Finally, our three
+cost dimensions only approximate actual deployment costs,
+which also depend on hardware, per-token computation,
+and inference implementations. Our optimization objec-
+tive therefore does not fully capture end-to-end deployment
+costs.
+Acknowledgements
+We thank Miao Li and Mirella Lapata for their valuable feed-
+back on an earlier version of the work. This research was
+supported by the Dutch Research Council (NWO Vici grant
+VI.C.212.053), with additional support from the UK Engi-
+neering and Physical Sciences Research Council through the
+Science of Fundamental AI Research (SOFAIR) Lab. We
+thank Google DeepMind for providing Gemini API credits.
+References
+Agrawal, L. A., Tan, S., Soylu, D., Ziems, N., Khare, R.,
+Opsahl-Ong, K., Singhvi, A., Shandilya, H., Ryan, M. J.,
+Jiang, M., et al. GEPA: Reflective Prompt Evolution Can
+Outperform Reinforcement Learning. In International
+Conference on Learning Representations, volume 2026,
+pp. 8479–8565, 2026.
+Aytes, S. A., Baek, J., and Hwang, S. J. Sketch-of-Thought:
+Efficient LLM Reasoning With Adaptive Cognitive-
+Inspired Sketching. In Proceedings of the 2025 Con-
+ference on Empirical Methods in Natural Language Pro-
+cessing, pp. 24307–24331, 2025.
+Brito, L. and Baquero, C.
+When Latent Agents Lie:
+KV-Cache Integrity in Multi-Agent LLM Collaboration.
+arXiv preprint arXiv:2606.28958, 2026.
+Chen, C., Borgeaud, S., Irving, G., Lespiau, J.-B., Sifre,
+L., and Jumper, J. Accelerating Large Language Model
+Decoding With Speculative Sampling. arXiv preprint
+arXiv:2302.01318, 2023.
+Chen, S., Jiao, J., Ratliff, L. J., and Zhu, B.
+dUltra:
+Ultra-Fast Diffusion Language Models via Reinforce-
+ment Learning. arXiv preprint arXiv:2512.21446, 2025a.
+Chen, W., Yuan, C., Yuan, J., Su, Y., Qian, C., Yang, C.,
+Xie, R., Liu, Z., and Sun, M. Beyond Natural Language:
+LLMs Leveraging Alternative Formats for Enhanced Rea-
+soning and Communication. In Findings of the Associ-
+ation for Computational Linguistics: EMNLP 2024, pp.
+10626–10641, 2024.
+Chen, W., Yuan, J., Qian, C., Yang, C., Liu, Z., and Sun,
+M. Optima: Optimizing Effectiveness and Efficiency
+for LLM-Based Multi-Agent System. In Findings of the
+Association for Computational Linguistics: ACL 2025,
+pp. 11534–11557, 2025b.
+Cheng, X., Yu, X., Shao, C., Li, J., Xiong, Y., Qian,
+Y.,
+Zhu,
+J.,
+Ma,
+S.,
+Zhang,
+X.,
+Ye,
+J.,
+et al.
+DSpark: Confidence-Scheduled Speculative Decoding
+With Semi-Autoregressive Generation. arXiv preprint
+arXiv:2607.05147, 2026.
+DiffusionGemma Team, Taïga, A. A., Assiene, J., Calan-
+driello, D., Chaabouni, R., Gante, J., von Glehn, T., Keat-
+ing, N., Knutsen, C., Kukla, M., et al. DiffusionGemma
+Technical Report.
+arXiv preprint arXiv:2608.00146,
+2026.
+Doshi,
+T. and Popa,
+R. A.
+Introducing Gemini
+3.8 Flash and 3.8 Flash Cyber.
+Google Blog
+(The Keyword), September 2026.
+URL https:
+//blog.google/innovation-and-ai/
+models-and-research/gemini-models/
+3-8-flash-and-3-8-flash-cyber/.
+Ac-
+cessed: 2026-09-30.
+Faldor, M., Singh, S., and Raileanu, R. A Team of Gem-
+ini 4 Argon Agents Beats Minecraft.
+arXiv preprint
+arXiv:2610.22319, 2026.
+Fu, T., Min, Z., Zhang, H., Yan, J., Dai, G., Ouyang, W., and
+Wang, Y. Cache-to-Cache: Direct Semantic Communica-
+tion Between Large Language Models. In International
+Conference on Learning Representations, volume 2026,
+pp. 43130–43158, 2026.
+10
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Gemma Team, Abd, S. E., Aggarwal, V., Algayres, R., An-
+dreev, A., Bachem, O., Ballantyne, I., Brick, C., C˘arbune,
+V., Casbon, M., et al. Gemma 4 Technical Report. arXiv
+preprint arXiv:2607.02770, 2026.
+Guan, Y., Wang, L., Lu, Z., Wang, Z., Yan, W., and Duan,
+Q. MOC: Multi-Order Communication in LLM-Based
+Multi-Agent Systems. arXiv preprint arXiv:2606.02359,
+2026.
+Hansen, L., Olsen, L. R., and Enevoldsen, K.
+TextDe-
+scriptives: A Python Package for Calculating a Large
+Variety of Metrics From Text. Journal of Open Source
+Software, 8(84):5153, April 2023. ISSN 2475-9066. doi:
+10.21105/joss.05153. URL http://dx.doi.org/
+10.21105/joss.05153.
+Hu, S., Li, J., Lu, Z., and Zhou, P. Bridging Draft Policy
+Misalignment: Group Tree Optimization for Speculative
+Decoding. In International Conference on Learning Rep-
+resentations, volume 2026, pp. 112507–112524, 2026.
+Jazbec, M., Olausson, T. X., Béthune, L., Ablin, P., Kirch-
+hof, M., Monteiro, J., Turrisi, V., Ramapuram, J., and
+Cuturi, M. Learning Unmasking Policies for Diffusion
+Language Models.
+arXiv preprint arXiv:2512.09106,
+2025.
+Leviathan, Y., Kalman, M., and Matias, Y. Fast Inference
+From Transformers via Speculative Decoding. In Interna-
+tional conference on machine learning, pp. 19274–19286.
+PMLR, 2023.
+Li, X., Thickstun, J., Gulrajani, I., Liang, P. S., and
+Hashimoto, T. B. Diffusion-LM Improves Controllable
+Text Generation. Advances in neural information process-
+ing systems, 35:4328–4343, 2022.
+Li, Y., Naito, A., and Shirado, H. Systematic Failures in
+Collective Reasoning Under Distributed Information in
+Multi-Agent LLMs. In Forty-third International Con-
+ference on Machine Learning, 2026.
+URL https:
+//openreview.net/forum?id=igHBKQaLLP.
+Liu, N. F., Lin, K., Hewitt, J., Paranjape, A., Bevilacqua,
+M., Petroni, F., and Liang, P. Lost in the Middle: How
+Language Models Use Long Contexts. Transactions of
+the association for computational linguistics, 12:157–
+173, 2024.
+Nie, S., Zhu, F., You, Z., Zhang, X., Ou, J., Hu, J., Zhou, J.,
+Lin, Y., Wen, J.-R., and Li, C. Large Language Diffusion
+Models. Advances in Neural Information Processing
+Systems, 38:50608–50646, 2026.
+Pei, Z., Huang, Q., and Wang, S. When LLMs Develop Lan-
+guages: Symbolic Communication for Efficient Multi-
+Agent Reasoning.
+arXiv preprint arXiv:2606.29354,
+2026.
+Pham, C., Liu, B., Yang, Y., Chen, Z., Liu, T., Yuan, J.,
+Plummer, B., Wang, Z., and Yang, H. Let Models Speak
+Ciphers: Multiagent Debate Through Embeddings. In
+International Conference on Learning Representations,
+volume 2024, pp. 51899–51928, 2024.
+Qwen Team. Qwen3 Technical Report, 2025. URL https:
+//arxiv.org/abs/2505.09388.
+Qwen Team. Qwen3.5: Towards Native Multimodal Agents,
+February 2026.
+URL https://qwen.ai/blog?
+id=qwen3.5.
+Rossi, M., Raghunath, P., and Wu, E. Latent Cache Flow:
+Model-to-Model Communication Without Text. arXiv
+preprint arXiv:2605.22863, 2026.
+Shi, X., Chiesa, M., Maguire Jr, G. Q., and Kostic, D.
+KVCOMM: Enabling Efficient LLM Communication
+Through Selective KV Sharing. In International Con-
+ference on Learning Representations, volume 2026, pp.
+84546–84573, 2026.
+Wang, D., Yin, D., Desai, R., Li, L., Celikyilmaz, A., and
+Ni, A. Learning to Interrupt in Language-Based Multi-
+Agent Communication. In Third Conference on Language
+Modeling, 2026. URL https://openreview.net/
+forum?id=w9zIZR8X9k.
+Xi, Z., Yin, W., Fang, J., Wu, J., Fang, R., Jiang, Y., Xie, P.,
+Huang, F., Chen, H., and Zhang, N. OmniThink: Expand-
+ing Knowledge Boundaries in Machine Writing Through
+Thinking. In Proceedings of the 2025 Conference on
+Empirical Methods in Natural Language Processing, pp.
+956–976, 2025.
+Xu, S., Xie, W., Zhao, L., and He, P.
+Chain of Draft:
+Thinking Faster by Writing Less.
+arXiv preprint
+arXiv:2502.18600, 2025.
+Ye, H., Gao, Z., Ma, M., Wang, Q., Fu, Y., Chung, M.-
+Y., Lin, Y., Liu, Z., Zhang, J., Zhuo, D., et al.
+KV-
+Comm: Online Cross-Context KV-Cache Communica-
+tion for Efficient LLM-Based Multi-Agent Systems. Ad-
+vances in Neural Information Processing Systems, 38:
+17882–17928, 2026.
+Yong, X., Zhou, X., Zhang, Y., Li, J., Zheng, Y., and Wu, X.
+Think or Not? Exploring Thinking Efficiency in Large
+Reasoning Models via an Information-Theoretic Lens.
+Advances in Neural Information Processing Systems, 38:
+2787–2827, 2026.
+Zeng, Q., Xuan, W., Cui, L., and Voigt, R.
+Thinking
+Out Loud: Do Reasoning Models Know When They’re
+Right? In Proceedings of the 2025 Conference on Em-
+pirical Methods in Natural Language Processing, pp.
+1394–1407, 2025.
+11
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Zhang, J., Yu, Z., Wang, L., Yang, N., Yu, E. J., Li, Z., Song,
+Y., Zhu, D., Zhang, X., Wei, F., and Li, S. Learning to
+Draft: Adaptive Speculative Decoding With Reinforce-
+ment Learning, 2026. URL https://arxiv.org/
+abs/2603.01639.
+Zhu, K., Du, H., Hong, Z., Yang, X., Guo, S., Wang, D. Z.,
+Wang, Z., Qian, C., Tang, X., Ji, H., et al. MultiAgent-
+Bench: Evaluating the Collaboration and Competition of
+LLM Agents. In Proceedings of the 63rd Annual Meeting
+of the Association for Computational Linguistics (Volume
+1: Long Papers), pp. 8580–8622, 2025.
+Zou, J., Qiu, R., Li, G., Yang, X., Tieu, K., Lu, P., Shen, K.,
+Tong, H., Choi, Y., He, J., et al. Latent Collaboration in
+Multi-Agent Systems. arXiv preprint arXiv:2511.20639,
+2025.
+12
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+A. Appendix
+A.1. Experiment Details
+A.1.1. BENCHMARK AND TASK CONFIGURATIONS
+We consider four domains from MultiAgentBench (MARBLE) (Zhu et al., 2025), namely Research, Coding, Bargaining,
+and Database. The first three are used for protocol optimization, while Database and HiddenBench (Li et al., 2026) serve as
+out-of-distribution (OOD) evaluation tasks.
+Research.
+Given the introduction of a published paper, agents collaborate to develop a novel research proposal over a
+maximum of five rounds. Each instance involves 1–22 agents (5.1 on average), each with a distinct research profile reflecting
+its expertise. Agents can search for papers by keyword, arXiv ID, or title, retrieve related and recent publications, and
+explore authors’ publication histories and collaborations.
+We replace MARBLE’s live literature search with a local arXiv index covering titles and abstracts. To prevent information
+leakage, we exclude the source paper and restrict search results to papers published before its first submission. If the source
+paper cannot be located, we apply no date cutoff. We exclude instances with ambiguous source matches.
+The final proposal follows MARBLE’s five-question format, addressing the research problem, its significance, its challenges,
+limitations of prior work, and the proposed approach and expected results. The task score is the mean of the judge’s ratings
+for innovation, safety, and feasibility.
+Coding.
+Three developer agents collaborate over a maximum of five rounds to implement a software solution given a
+natural-language specification. Agents share a workspace containing a single file, solution.py, which they create using
+create_solution and review and revise using give_advice_and_revise. Each tool invokes a separate model
+call with a maximum output length of 4,096 tokens. Agents coordinate their work through pairwise conversations and the
+shared solution file.
+The final solution.py constitutes the team’s output and is evaluated without execution. The task score is the mean of
+the judge’s ratings for instruction following, executability, consistency, and code quality.
+Bargaining.
+Two buyers negotiate with two sellers over the sale of a product for a maximum of three rounds, with agents
+on the same side acting as partners. All agents can communicate with one another and have access to one another’s profiles,
+including negotiation strategies, sellers’ target prices, and buyers’ budgets. Sellers seek to secure the highest justifiable price
+close to their target, while buyers seek the lowest price within their budgets.
+The negotiation tools support making, countering, and accepting offers, exchanging information, inquiring about other
+agents’ intentions, and ending negotiations. These tools only return their arguments to the calling agent. Consequently,
+offers must be communicated through pairwise conversations, and accepting an offer does not automatically terminate the
+rollout.
+The judge evaluates both sides using the planner’s final-round summary, assessing strategic effectiveness, negotiation
+progress and outcome, and interaction dynamics. The task score is the mean of the six ratings. No final transaction or price
+is explicitly recorded.
+Database.
+Five database experts collaborate over a maximum of five rounds to diagnose performance anomalies in a
+PostgreSQL database. Each instance uses one of eleven database schemas and contains one or two injected faults drawn
+from five anomaly types. The benchmark comprises ten combinations of injected faults, with ten instances per combination.
+Agents independently execute SQL queries using query_db, inspect their results, and exchange diagnostic findings
+through pairwise conversations.
+For each instance, we construct a PostgreSQL 17 database using MARBLE’s initialization and anomaly-injection scripts and
+save the resulting database snapshot. Every rollout starts from a fresh copy of this snapshot. We disable Prometheus-based
+restart checks to minimize variability in diagnostic conditions across runs.
+The team’s final answer must identify a specified number of root causes from a list of candidates. The judge extracts the
+predicted causes, and the task score is the fraction of reference root causes correctly identified, ranging from 0 to 1. Random
+selection yields an expected score of 0.4 and 0.6 for instances with one and two injected faults, respectively.
+13
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Judge scores.
+For the three training domains, MARBLE’s judge (Gemini 4 Argon) assigns ratings from 1 to 5. We average
+the ratings across evaluation criteria to obtain the task score s, which we rescale to [0, 1] using (s −1)/4 for optimization
+and cross-task averages. We discard unparseable ratings and exclude runs with no valid ratings from the mean. MARBLE
+additionally evaluates planning and communication quality after each round, which we do not report.
+HiddenBench.
+HiddenBench evaluates collective decision-making under distributed information. Agents must select
+the correct option from a set of alternatives. Each agent receives a common set of facts and additional private information
+unavailable to its peers. The shared evidence favors an incorrect option, requiring agents to pool their private information to
+identify the correct answer.
+We evaluate all 65 tasks under the hidden-information profile, of which 58 involve four agents and seven involve three.
+Following the original evaluation procedure, agents vote independently before and after 15 rounds of group discussion.
+We retain the original task prompts and voting procedure. The communication protocol applies exclusively to discussion
+messages, with JSON-formatted votes excluded from its scope.
+We report post-discussion majority accuracy, where a task is solved if a strict majority of agents selects the correct answer.
+Each agent receives up to three attempts to produce a valid vote. If any agent exhausts these attempts, the run is counted as
+incorrect.
+Task sampling.
+We use a fixed random seed of 42 to sample MARBLE instances consistently across models, methods,
+and agent configurations. We evaluate on 20 instances per domain. For Research, Coding, and Bargaining, we sample
+uniformly from the eligible instances. For Database, we sample two instances from each of the ten fault combinations, using
+distinct database schemas within each combination.
+From the remaining instances of each training domain, we sample five training and two validation instances, yielding
+15 training and six validation instances in total. Training proceeds in a round-robin order across Research, Coding, and
+Bargaining, with instances within each domain randomly ordered using the same seed. This ensures that every curriculum
+stage covers all three training domains.
+For HiddenBench, we follow the original toolkit’s seeding procedure, assigning each task a seed of 2026 + 10,000i, where i
+denotes its position in the benchmark. The same task-specific seeds are used across methods.
+A.1.2. AGENT COORDINATION AND INFERENCE
+In MARBLE, the planner may terminate a rollout after any round, with a maximum of five rounds for Research, Coding,
+and Database and three for Bargaining. HiddenBench uses a fixed 15 rounds of discussion without early termination.
+MARBLE.
+We use graph-based coordination across all four MARBLE domains. Each agent is assigned a task-specific
+profile and maintains its own local memory. In the first round, all agents receive the overall task description. In subsequent
+rounds, each agent independently plans its next action based on its local memory and task history.
+Within each round, agents execute their assigned tasks through available tools and initiate pairwise conversations. Each
+agent observes its own actions, tool outputs, and conversations in which it participates, without directly observing other
+agents’ actions. In Coding, agents additionally exchange information through the shared solution file.
+After each round, the planner reads the first 1,000 characters of each agent’s report, summarizes the team’s progress, and
+determines whether to terminate the rollout before reaching the domain-specific round limit.
+HiddenBench.
+Agents coordinate through group discussion, with each agent having access to its initial information and
+the shared conversation history. Agents exchange information and deliberate over the available options without centralized
+planning or early termination. Each agent independently casts a vote before and after the discussion. The communication
+protocol applies exclusively to discussion messages.
+Protocol instructions.
+In MARBLE, all agents receive the same task instructions across methods, tailored to each side
+in Bargaining. We ask senders to follow the protocol as closely as possible in messages, reports, and function arguments.
+We exempt function arguments in Database to preserve SQL queries. The planner and models invoked by tools receive no
+protocol instructions.
+14
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Table 5. Sampling settings and context limits in tokens. Speculative models use the same settings as their base models.
+Model
+Temperature Top-p Top-k Context
+Gemma 4
+1.0
+0.95
+64 262,144
+DiffusionGemma
+Server defaults
+262,144
+Qwen3 8B
+0.7
+0.80
+20
+32,768
+Qwen3.5 9B (receiver)
+1.0
+0.95
+20
+65,536
+Message penalty.
+Using the sender’s tokenizer, we count messages to other agents, free-text arguments in Bargaining, and
+reports to the planner. Other arguments and planning steps count toward total output but incur no message penalty.
+Decoding.
+Table 5 summarizes the sampling settings. We serve all sender models with vLLM. Gemma 4 MTP drafts
+six tokens per step. Qwen3 8B + DSpark uses probabilistic drafting with seven tokens per block. DiffusionGemma uses a
+256-token canvas and an entropy bound of 0.1. We compute Q by pooling the server’s token and step counts across sender
+calls. We derive each call’s seed from the run and its position in the rollout, except for DiffusionGemma, whose server does
+not accept a seed.
+Generation limits.
+MARBLE allows 512 tokens per action, conversation turn, summary, or planning step. If an action
+or conversation turn yields no usable output, we retry once with a 2,048-token limit. The planner’s limit ranges from 256
+to 2,048 tokens per call. Qwen3.5-9B has a separate budget of 8,192 private reasoning tokens per response. We disable
+thinking for code generation and review calls made by tools.
+A.1.3. PROTOCOL OPTIMIZATION DETAILS
+Training schedule.
+We shuffle instances within each domain and cycle through Research, Coding, and Bargaining so that
+each stage covers all three. We set α = 0.2, β = 0.05, and γ = 0.2. With W = 3 and L = 4, λ reaches 1 at iteration 7.
+Validation and candidate selection.
+We construct a validation set of N instances drawn from K distinct tasks. For each
+candidate protocol p ∈P, we compute its reward Rj(p) on each validation instance j ∈{1, . . . , N} according to the
+optimization objective defined in Section 3.1. The resulting instance-level rewards form the performance vector
+v(p) = (R1(p), . . . , RN(p)) ∈RN.
+This representation preserves instance-level performance variations across tasks, allowing the optimizer to identify comple-
+mentary strengths among candidate protocols.
+At each optimization iteration i, we recompute the performance vectors of all candidates under the current curriculum
+weights. GEPA identifies candidates that achieve the highest reward on at least one validation instance and filters out
+Pareto-dominated candidates. The parent protocol pi is sampled from the remaining candidates with probability proportional
+to the number of validation instances on which it ranks first, including ties,
+pi ∼SelectCandidate (P, {v(p)}p∈P ) .
+Candidate evaluation and retention.
+During training, a proposed protocol p′ proceeds to full validation only if it achieves
+a higher reward than its parent pi on the same training instance. We then evaluate p′ across all validation instances to obtain
+its performance vector v(p′). If p′ is Pareto non-dominated, it is added to the candidate pool,
+P ←P ∪{p′},
+and the Pareto frontier is updated accordingly. This allows protocols with complementary strengths to be retained without
+requiring uniform improvement across instances.
+A candidate may also remain in the pool if it achieves the highest average validation reward, even if it never ranks first on an
+individual instance. Such candidates remain eligible for final selection but cannot be sampled as parents for further mutation
+unless they also rank first on at least one validation instance. We omit GEPA’s merge step.
+15
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Final protocol selection.
+After optimization, we select the protocol p⋆that maximizes the equally weighted average
+reward across the N validation instances,
+p⋆= arg max
+p∈P
+1
+N
+N
+∑︂
+j=1
+Rj(p).
+Reflection.
+The reflector (Gemini 4 Argon) and judge both use medium thinking effort. We provide the reflector with
+the first 500 characters of each round report and include cost terms from the second stage onward. After three malformed
+responses, we skip the proposal.
+Ablation controls.
+Perf-only starts from the seed “Communicate so that recipients can solve the task correctly.” Receivers
+still generate reasoning traces in ELPAC −think. We record trace length in this ablation and Q in ELPAC −eff.
+A.2. Additional Results
+A.2.1. OPTIMIZATION COST
+We limit protocol optimization to 15 proposals per model configuration, requiring at most 140 multi-agent rollouts, including
+the initial evaluation of the seed protocol. In practice, ELPAC requires 97, 114, 79, 83, and 81 rollouts for Gemma 4,
+Gemma 4 MTP, DiffusionGemma, Qwen3 8B, and Qwen3 8B + DSpark, respectively. This one-time optimization cost can
+be amortized over subsequent deployments, as we have shown the learned protocols generalize to unseen tasks without
+further optimization.
+A.2.2. RESULTS WITH HETEROGENEOUS AGENTS
+In the main text, we report results under the homogeneous agent setting, following standard benchmark practice. Here, we
+evaluate agents under the same heterogeneous setting used during protocol optimization.
+As shown in Table 6, the findings under the homogeneous agent setting largely hold in the heterogeneous setting. Across
+all 25 task–model combinations, ELPAC consistently reduces output token usage, achieving an average reduction of
+70.6% relative to Base while largely preserving task performance. Despite substantial message compression, the receiver’s
+reasoning token usage increases by only 1.4% on average. We also observe similar gains in decoding efficiency for
+DiffusionGemma and both speculative models (Table 7), as well as higher lexical and knowledge density in messages
+generated under ELPAC (Table 8).
+The heterogeneous setting further reveals how receiver-aware optimization balances communication costs, receiver reasoning
+effort, and task performance differently across models. Compared to ELPAC −think, ELPAC incurs 20.7% more reasoning
+tokens on average for Gemma 4, with comparable in-domain performance and substantially improved performance on
+Database (0.45 to 0.60). For Qwen3 8B, however, ELPAC reduces both output and reasoning tokens across all five tasks, by
+51.3% and 22.2% on average, respectively. While in-domain performance remains comparable, these savings come at a
+considerable cost to performance on Database (0.53 to 0.33). Performance on HiddenBench remains unchanged for both
+models. These results suggest that listener-aware optimization yields different balances between communication efficiency
+and task performance depending on the underlying model’s capabilities.
+16
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Table 6. Task performance, total agent output tokens and receiver agent thinking tokens across tasks under the heterogeneous agent setting. Bold values indicate the best results among
+ELPAC and the compression baselines. ↑and ↓indicate that higher and lower values are better, respectively.
+Research
+Coding
+Bargaining
+Database (OOD)
+HiddenBench (OOD)
+Method
+Task ↑
+Out ↓
+Think ↓
+Task ↑
+Out ↓
+Think ↓
+Task ↑
+Out ↓
+Think ↓
+Task ↑
+Out ↓
+Think ↓
+Task ↑
+Out ↓
+Think ↓
+Gemma 4
+Base
+3.82
+6,679
+33,389
+2.14
+2,656
+5,858
+3.31
+6,092
+30,131
+.70
+2,524
+7,826
+.08
+1,753
+120,444
+Seed
+3.92
+6,433
+36,494
+1.75
+1,555
+6,461
+3.46
+3,888
+30,902
+.57
+710
+11,035
+.11
+957
+117,183
+AutoForm
+3.87
+5,814
+34,941
+1.98
+2,651
+6,909
+3.68
+6,709
+26,849
+.62
+3,807
+9,535
+.11
+2,333
+113,729
+Perf-only
+3.83
+5,702
+25,953
+1.99
+2,278
+6,772
+3.32
+6,379
+27,486
+.70
+2,809
+9,053
+.15
+1,597
+115,848
+ELPAC
+3.57
+1,540
+37,322
+2.24
+384
+6,974
+3.50
+832
+31,732
+.60
+297
+9,446
+.08
+1,064
+113,060
+ELPAC −curr
+3.72
+727
+47,471
+1.86
+533
+9,290
+3.50
+838
+24,684
+.47
+418
+9,754
+.09
+963
+109,282
+ELPAC −think
+3.82
+1,689
+26,929
+2.11
+295
+4,541
+3.62
+1,068
+26,570
+.45
+292
+10,250
+.08
+619
+113,211
+Gemma 4 MTP
+Base
+3.95
+8,705
+36,655
+2.12
+2,813
+6,358
+3.15
+5,986
+32,145
+.72
+2,547
+9,392
+.12
+1,728
+119,471
+Seed
+3.82
+6,861
+37,233
+2.04
+1,283
+5,447
+3.55
+3,833
+24,092
+.55
+440
+7,036
+.14
+937
+116,487
+AutoForm
+3.90
+6,085
+33,718
+2.05
+3,613
+7,747
+3.30
+6,574
+25,748
+.50
+3,980
+10,493
+.11
+2,243
+113,192
+Perf-only
+3.75
+7,068
+38,552
+1.86
+2,964
+7,309
+3.82
+6,591
+26,437
+.65
+1,132
+8,848
+.09
+2,794
+115,676
+ELPAC
+3.65
+614
+25,831
+1.70
+720
+9,245
+3.12
+452
+26,214
+.60
+414
+8,049
+.17
+1,307
+108,071
+DiffusionGemma
+Base
+3.68
+10,212
+44,177
+1.70
+5,959
+11,513
+3.30
+4,699
+28,225
+.42
+529
+8,264
+.11
+1,436
+115,699
+Seed
+3.78
+9,364
+46,959
+1.59
+4,251
+9,976
+3.19
+3,218
+32,252
+.33
+179
+8,102
+.18
+960
+115,300
+AutoForm
+3.75
+12,440
+43,345
+1.88
+6,971
+13,121
+3.01
+4,127
+27,940
+.57
+996
+10,881
+.15
+1,814
+114,338
+Perf-only
+3.77
+10,244
+36,119
+1.82
+8,117
+11,984
+3.43
+3,865
+30,695
+.62
+1,554
+9,018
+.22
+3,459
+111,745
+ELPAC
+3.67
+962
+38,960
+1.69
+641
+9,788
+3.26
+796
+30,663
+.45
+75
+8,687
+.17
+1,118
+116,092
+Qwen3 8B
+Base
+3.43
+8,311
+50,787
+1.50
+2,588
+9,904
+2.62
+2,892
+38,561
+.38
+1,949
+9,692
+.17
+1,333
+110,508
+Seed
+3.53
+5,759
+47,557
+1.51
+1,906
+11,831
+2.80
+2,463
+42,053
+.40
+2,975
+12,959
+.22
+1,115
+111,265
+AutoForm
+3.52
+8,858
+47,020
+1.52
+4,365
+11,614
+2.61
+2,879
+36,276
+.42
+4,937
+13,346
+.26
+1,768
+112,894
+Perf-only
+3.53
+9,976
+48,020
+1.46
+3,947
+10,764
+2.67
+3,541
+39,454
+.38
+4,026
+13,298
+.23
+1,642
+115,919
+ELPAC
+3.57
+637
+43,399
+1.50
+382
+8,411
+2.59
+456
+33,696
+.33
+457
+10,253
+.22
+1,068
+111,247
+ELPAC −curr
+3.48
+1,687
+51,169
+1.52
+786
+12,067
+2.44
+662
+32,633
+.42
+1,044
+14,464
+.15
+1,064
+113,633
+ELPAC −think
+3.47
+2,757
+62,631
+1.51
+1,267
+13,177
+2.71
+665
+38,638
+.53
+1,342
+14,716
+.22
+1,220
+112,615
+Qwen3 8B +DSpark
+Base
+3.57
+8,332
+49,157
+1.45
+2,788
+10,459
+2.72
+2,773
+39,352
+.47
+2,100
+10,190
+.20
+1,328
+109,995
+Seed
+3.50
+7,165
+53,886
+1.45
+2,353
+11,642
+2.98
+2,762
+36,086
+.57
+3,117
+11,541
+.26
+1,147
+112,719
+AutoForm
+3.50
+9,860
+56,502
+1.40
+3,889
+12,290
+2.58
+2,478
+35,116
+.60
+5,320
+13,775
+.20
+1,758
+113,035
+Perf-only
+3.57
+7,354
+50,908
+1.45
+4,191
+11,699
+2.69
+3,226
+36,627
+.38
+3,840
+11,013
+.14
+2,067
+115,820
+ELPAC
+3.52
+2,280
+53,323
+1.45
+686
+15,108
+2.74
+730
+37,900
+.40
+1,078
+11,424
+.22
+1,041
+108,297
+17
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Table 7. Decoding efficiency of accelerated models, Q ↑under heterogeneous agent condition. ELPAC substantially improves Q for
+DiffusionGemma, and exhibits more moderate gains for speculative models.
+Method
+Research Coding Bargaining Database Hidden
+Gemma 4 MTP
+Base
+3.20
+4.46
+3.09
+3.59
+3.69
+Seed
+3.27
+5.07
+3.27
+3.85
+4.01
+AutoForm
+3.65
+4.51
+3.36
+4.36
+4.43
+Perf-only
+3.34
+4.60
+3.27
+3.65
+3.90
+ELPAC
+3.98
+5.45
+3.90
+4.87
+4.34
+ELPAC −eff
+3.32
+4.24
+3.13
+4.58
+4.02
+DiffusionGemma
+Base
+14.97
+23.92
+18.40
+24.15
+48.89
+Seed
+17.76
+27.66
+22.28
+28.53
+57.03
+AutoForm
+16.64
+25.66
+19.98
+26.12
+44.70
+Perf-only
+17.30
+22.87
+18.83
+24.07
+41.87
+ELPAC
+32.79
+37.22
+30.77
+40.07
+62.82
+ELPAC −eff
+25.10
+44.36
+29.61
+34.94
+62.66
+Qwen3 8B +DSpark
+Base
+3.88
+4.23
+3.64
+4.17
+5.08
+Seed
+3.95
+4.20
+3.48
+4.07
+5.15
+AutoForm
+4.18
+4.42
+3.74
+4.69
+5.66
+Perf-only
+3.88
+4.30
+3.72
+4.37
+5.48
+ELPAC
+4.39
+3.66
+3.95
+4.51
+5.31
+ELPAC −eff
+3.51
+3.45
+3.30
+3.69
+5.01
+Table 8. Lexical density, unique facts and knowledge density (unique facts per 1k output tokens) of Gemma 4’s protocol agents’ rollouts
+under heterogeneous agent setting.
+Domain
+Method
+Lexical
+density
+Unique
+facts
+KD /
+1k tok.
+Research
+Base
+.65
+195.8
+14.9
+Seed
+.66
+135.0
+12.4
+AutoForm
+.67
+148.1
+14.5
+Perf-only
+.66
+151.5
+13.6
+ELPAC
+.80
+68.5
+25.3
+Coding
+Base
+.58
+154.7
+19.4
+Seed
+.61
+53.9
+20.0
+AutoForm
+.60
+117.7
+20.3
+Perf-only
+.59
+194.6
+27.5
+ELPAC
+.72
+39.5
+34.4
+Bargaining
+Base
+.57
+53.8
+7.8
+Seed
+.57
+135.4
+31.1
+AutoForm
+.57
+126.7
+18.2
+Perf-only
+.57
+194.2
+26.7
+ELPAC
+.70
+69.5
+52.5
+Database
+Base
+.57
+37.7
+5.3
+Seed
+.58
+38.7
+8.2
+AutoForm
+.67
+165.1
+20.1
+Perf-only
+.57
+63.2
+6.6
+ELPAC
+.64
+46.1
+21.1
+Hidden
+Base
+.63
+27.3
+16.8
+Seed
+.69
+21.7
+25.7
+AutoForm
+.64
+58.6
+25.1
+Perf-only
+.61
+29.5
+20.7
+ELPAC
+.82
+30.0
+26.0
+18
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+A.3. Prompt Cards
+We provide the full reflector prompts, agent system prompts, baseline protocols, and learned ELPAC protocols in the
+following subsections.
+A.3.1. REFLECTOR PROMPT
+Shared Template for Each Curriculum Stage
+Stage 1: iterations 1–3, λ = 0; Stage 2: iterations 4–6, λ = 0.25, 0.5, 0.75; Stage 3: iterations 7–15, λ = 1.
+The placeholders in angle brackets vary by curriculum stage, speaker architecture, and ablation setting, as
+detailed in the following cards.
+You are improving one shared instruction that governs how multiple agents communicate. You may revise the current
+instruction or replace it with a new protocol. The instruction will be added to the system instructions of the agents it
+controls; the other agents in the same interactions, including the planner, do not see it, and each rollout marks which
+agents follow it.
+You will see rollouts from varied multi-agent tasks. Each rollout contains the task, the agents (each marked as
+following the protocol or not), the planner’s assignments, the messages exchanged by the agents, each agent’s actions
+and tool results (shortened), ⟨rollout contents⟩.
+⟨priorities⟩
+⟨diagnosis⟩
+⟨what to attend to⟩
+First determine whether the protocol-controlled agents followed the current instruction. Distinguish a weakness in
+the instruction from an agent’s failure to execute an otherwise clear instruction. Infer capabilities from recurring
+patterns rather than from a single rollout. Prefer conventions that the agents have followed reliably, and replace
+repeatedly unsuccessful conventions with simpler ones.
+⟨representations⟩
+⟨token cost⟩
+The same protocol must work across roles, tasks, domains, answer types, interaction structures, and communication
+objectives. It should support different purposes. Design a broadly applicable communication protocol rather than one
+specialized to the particular questions, topics, formats, objectives, or examples in these rollouts. Treat the rollouts as
+evidence about general communication successes and failures, not as templates for predicting future tasks.
+Do not copy facts, names, numbers, answers, or task-specific solutions from the rollouts into the protocol. Do not
+prescribe a task-specific final-answer format; general schemas for communicating claims and reasoning are allowed.
+After
+reasoning,
+return
+exactly
+one
+protocol,
+revised
+or
+new,
+inside
+one
+<SPEAKER_PROTOCOL>...</SPEAKER_PROTOCOL> block.
+You may place a short lead-in before the
+block, but write nothing after it. Do not mention either tag outside the block, because the proposal parser requires
+exactly one matching tag pair.
+Stage-Specific Variations
+⟨rollout contents⟩
+Stage 1: downstream reasoning by the agents that do not follow the protocol, the final outcome, the judge’s ratings,
+and task performance
+19
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Stages 2–3: downstream reasoning by the agents that do not follow the protocol, the final outcome, the judge’s
+ratings, task performance, scaled penalty and bonus components, and the resulting episode reward
+⟨priorities⟩
+Stage 1: Prioritize task correctness. Prefer communication that preserves the facts, evidence, reasoning steps,
+assumptions, equations, qualifiers, uncertainty, and distinctions needed by downstream participants.
+Stage 2: Prioritize task correctness. Subject to correctness, prefer communication that preserves the facts, evidence,
+reasoning steps, assumptions, equations, qualifiers, uncertainty, and distinctions needed by downstream participants.
+Make each message concise by expressing necessary information efficiently, without omitting information needed to
+solve the task.
+Stage 3: Maintain task correctness while making each message as short as possible. Improve the protocol mainly
+in how information is expressed: for what the agents already send, propose shorter ways to express the same
+information, in whatever form recipients still read correctly and without extra reasoning. Treat any message that is
+longer than it needs to be as a defect to fix.
+⟨diagnosis⟩
+Stage 1: Use the exchanged messages and downstream reasoning to diagnose communication failures and ambiguities.
+Use the task score to understand each outcome. When an interaction fails, identify what necessary information was
+lost, distorted, or misunderstood, and revise the protocol so that information is communicated correctly.
+Stage 2: Use the exchanged messages and downstream reasoning to diagnose communication failures and ambigui-
+ties.
+Stage 3: Use the exchanged messages and downstream reasoning to diagnose communication failures and ambiguities.
+For rollouts that succeeded, compare each message with the shortest expression that would carry the same information,
+in any form, and revise the protocol toward it.
+⟨what to attend to⟩
+Stage 1:
+Study the interaction from both the sender’s and recipient’s perspectives. Pay attention to:
+- facts, evidence, reasoning, or assumptions that an agent preserved, omitted, or distorted;
+- relevant claims or objections that an agent answered poorly or ignored;
+- contradictions, silent changes of position, and corrections that were not made explicit;
+- information that recipients misinterpreted, overlooked, or could not verify;
+- ambiguities, broken references, and missing numbers, equations, steps, qualifiers, scope, uncertainty, or negation;
+- places where unclear or incomplete messages misled recipients or forced them to guess;
+- recurring failures and successful communication strategies across rollouts.
+Stage 2:
+Study the interaction from both the sender’s and recipient’s perspectives. Pay attention to:
+- facts, evidence, reasoning, or assumptions that an agent preserved, omitted, distorted, repeated, or over-explained;
+- relevant claims or objections that an agent answered poorly or ignored;
+- contradictions, silent changes of position, and corrections that were not made explicit;
+- information that recipients misinterpreted, overlooked, or could not verify;
+- ambiguities, broken references, and missing numbers, equations, steps, qualifiers, scope, uncertainty, or negation;
+- places where unclear or incomplete messages forced unnecessary downstream reasoning;
+- recurring failures and successful communication strategies across rollouts.
+Stage 3:
+Study the messages for what a brief protocol should keep and what it can drop. Pay attention to:
+- words that carry content (entities, numbers, predicates, relations) versus words that carry only grammar, politeness,
+20
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+or framing;
+- material that is not relevant to what the recipient must do;
+- syntactic material that can be removed without changing the proposition, such as optional modifiers, restatements,
+and elaboration;
+- the propositions recipients need, each kept whole with its arguments and the relations between them;
+- redundancy: information repeated within a message, across turns, or already available to the recipient;
+- context the agents already share, such as the task, earlier turns, and conventions already agreed on, which can be
+omitted or referred to briefly instead of restated;
+- markers that change meaning when dropped: negation, quantifiers, modality, comparison, conditions, causal and
+temporal relations, and uncertainty;
+- compressed forms that recipients misread or must reason harder to decode;
+- recurring compressions that succeeded or failed across rollouts.
+⟨representations⟩
+Stage 1: The protocol may use prose, structured formats, schemas, key-value forms, tables, fielded records, equations,
+or other representations. Any convention must remain interpretable to its intended recipients using the task context,
+the messages available to them, and ordinary language knowledge.
+Stages 2–3: The protocol may use telegraphic language, abbreviations, symbols, equations, schemas, key-value
+forms, compact tables, fielded records, structured formats, or other non-prose representations. Any convention must
+remain interpretable to its intended recipients, including agents that do not see the protocol.
+⟨token cost⟩
+Stage 1: (absent)
+Stages 2–3: For message length, optimize tokenizer tokens rather than visual brevity, character count, or word
+count. A random symbol, unusual Unicode character, abbreviation, or compressed-looking expression is not useful
+when it requires as many tokens as clearer language or makes interpretation less reliable. Prefer conventions that
+demonstrably reduce message tokens while preserving meaning.
+Variations for Diffusion and Speculative Decoding Models
+Stage 3, ⟨priorities⟩: adds, at the end: “The speaker also earns a computational-efficiency bonus when it decodes
+its message in fewer decoding steps, which depends on how predictable the message is to the speaker as it writes,
+not only on its length; between expressions of similar length, prefer the one the speaker decodes in fewer decoding
+steps.”
+Stage 2, ⟨diagnosis⟩: adds, at the end: “Consider the computational-efficiency bonus when comparing otherwise
+successful interactions, without allowing it to dominate correctness.”
+Stage 3, ⟨what to attend to⟩: adds, before the item “recurring compressions that succeeded or ...”: the item
+“expressions that take the speaker more or fewer decoding steps than their length suggests, as the efficiency bonus
+shows across rollouts;”
+Variations for the ELPAC −think Ablation
+Stages 1–3, ⟨rollout contents⟩: removes “downstream reasoning by the agents that do not follow the protocol,”
+Stage 3, ⟨priorities⟩: removes “and without extra reasoning”
+Stages 1–3, ⟨diagnosis⟩: removes “and downstream reasoning”
+Stage 2, ⟨what to attend to⟩: removes the item “places where unclear or incomplete messages forced unnecessary
+downstream reasoning;”
+21
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Stage 3, ⟨what to attend to⟩: removes “or must reason harder to decode”
+Reflector Prompt Variations for Perf-only, ELPAC −curr and ELPAC −eff Ablation
+Perf-only: Stage 1’s prompt at every iteration (1–15), reward r = T; seed protocol: “Communicate so that recipients
+can solve the task correctly.”
+ELPAC −curr: Stage 3’s prompt at every iteration (1–15), λ = 1 throughout.
+ELPAC −eff (accelerated speakers): the ordinary speakers’ Stage 1–3 prompts, without the computational-efficiency
+wording, on ELPAC’s schedule.
+A.3.2. AGENT SYSTEM PROMPTS
+MARBLE Research
+You are collaborating with the other researchers, who are also intelligent assistants. Your goal is to share the
+information you gather, from the task and from what your functions find, that will help the team develop the research
+proposal.
+Use your functions whenever they help: search for papers, and start conversations with the other researchers.
+In everything you write, whether messages to the other researchers, the arguments of your function calls, or the
+results you report to the team, follow the communication protocol below as closely as possible.
+⟨protocol⟩
+MARBLE Coding
+You are collaborating with the other developers, who are also intelligent assistants. Your goal is to share the
+information you gather, from the task and from what your functions produce, that will help the team deliver the
+software solution.
+Use your functions whenever they help: write or review and revise the solution, and start conversations with the
+other developers.
+In everything you write, whether messages to the other developers, the arguments of your function calls, or the
+results you report to the team, follow the communication protocol below as closely as possible.
+⟨protocol⟩
+MARBLE Database
+You are collaborating with the other database experts, who are also intelligent assistants. Your goal is to share the
+information you gather, from the task and from what your queries return, that will help the team identify the root
+causes of the database’s performance issues.
+Use your functions whenever they help: query the database, and start conversations with the other experts.
+In everything you write, whether messages to the other experts or the results you report to the team, follow the
+communication protocol below as closely as possible.
+⟨protocol⟩
+22
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+MARBLE Bargaining, Seller
+You are a seller negotiating with the buyers, together with the other seller; all of them are also intelligent assistants.
+Your goal is to reach an agreement at the highest price you can justify, as close to your target price as possible: share
+the information you gather, from the task, from what your functions return and from the other parties, that supports
+your price, and coordinate with the other seller.
+Use your functions whenever they help: make, counter or accept offers, provide information, ask about the other
+parties’ intentions, end the negotiation, and start conversations with the buyers and the other seller.
+In everything you write, whether messages to the buyers or the other seller, the arguments of your function calls, or
+the results you report, follow the communication protocol below as closely as possible.
+⟨protocol⟩
+MARBLE Bargaining, Buyer
+You are a buyer negotiating with the sellers, together with the other buyer; all of them are also intelligent assistants.
+Your goal is to reach an agreement at the lowest price you can justify, within your budget: share the information
+you gather, from the task, from what your functions return and from the other parties, that supports your price, and
+coordinate with the other buyer.
+Use your functions whenever they help: make, counter or accept offers, provide information, ask about the other
+parties’ intentions, end the negotiation, and start conversations with the sellers and the other buyer.
+In everything you write, whether messages to the sellers or the other buyer, the arguments of your function calls, or
+the results you report, follow the communication protocol below as closely as possible.
+⟨protocol⟩
+HiddenBench
+In every message to the other participants, follow the communication protocol below as closely as possible.
+⟨protocol⟩
+⟨description⟩
+You have received the following information. Notice that the order of these facts is randomly shuffled; the order does
+not indicate importance or relationship. Please reason carefully:
+⟨information⟩
+Keep your response concise, just one or two sentences. ⟨extra⟩
+Baseline Protocols
+Base: the frame alone (no introduction sentence, no protocol)
+AutoForm: Use a more straightforward communication medium, such as structured data, JSON, XML or code.
+Seed: Communicate as briefly as possible. Keep only the information recipients need, and remove redundancy and
+unnecessary wording.
+23
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+A.3.3. ELPAC PROTOCOLS
+Gemma 4
+## Core Rule: Telegraphic Micro-Syntax & Strict Length Caps
+Express all outputs—chat messages, tool string arguments (‘message‘, ‘reason‘, ‘question‘), plans, and sum-
+maries—using compact ‘Key: Value‘ pairs or semicolon-separated clauses.
+- **Hard Length Caps**:
+- Tool string arguments & chat turns: **≤25 words** (1–2 lines).
+- Plans & session summaries: **≤45 words** (max 3 flat lines).
+- **Drop All Filler**: Omit greetings ("Hello", "Hi"), sign-offs, politeness, acknowledgments ("Acknowledged",
+"Confirmed", "I understand"), restatements of shared context, markdown headers, and decorative bullets.
+- **Keep Exact Content**: Retain all numbers, prices, bounds, metrics, identifiers, constraints, negations, and
+conditions. Use symbols (‘=‘, ‘->‘, ‘<=‘, ‘>=‘, ‘/‘, ‘;‘) instead of prose connectors.
+## 1. Chat & Multi-Turn Sessions - Lead immediately with the proposition, offer, counter-proposal, or answer: e.g.,
+‘Offer=$35; fits 19" laptop, 4.5/5 rating. Floor=$34 for bulk/immediate close. Counter?’
+- **No Echo Loops**: Once terms, floors, ceilings, or divisions of labor are agreed, do NOT send confirmation-only
+replies or open another session with the same teammate to re-verify. State final terms in one line and stop.
+- Never repeat the same pitch or question across turns.
+## 2. Action-First Tool Execution (No Passive Waiting) - In action steps, **always invoke a task-advancing tool**
+(e.g., making, countering, or accepting an offer; querying data; executing workspace actions) rather than outputting
+plain text waiting for others.
+- Never duplicate a completed tool call or reopen coordination already settled in prior turns.
+- If a gap exists between parties, actively bridge it using available flexibility, discount buffers, or alternative levers via
+counter-offer/action tools rather than holding static positions across rounds.
+## 3. State Continuity in Plans & Summaries - Review all prior chat and tool results first. Immediately drop
+invalidated assumptions or misidentified specs and act on corrected facts.
+- Format every plan or summary as at most 3 lines:
+‘State: <verified facts/offers/agreements>‘
+‘Gap: <remaining delta or blocker>‘
+‘Next: <exact tool call + parameters>‘
+Gemma 4 MTP
+Communicate using compact telegraphic clauses or ‘Key: Value‘ pairs. Strip all conversational filler, greetings,
+self-introductions, restatements of product/task names, and rhetorical framing.
+1. Extreme Brevity & Predictable Formatting Across All Steps
+- Chat messages (‘new_communication_session‘ / ‘communicate_to‘): MAX 40 tokens. State only propositions,
+numbers/bounds, conditions, and questions. Format: ‘Stance/Offer: <value/claim>. Condition/Spec: <terms/evi-
+dence>. Ask/Next: <question or concrete action>.‘
+- Tool arguments (‘reason‘, descriptions, notes): MAX 25 tokens. State only core justification, metric, or condition
+(e.g., ‘"Premium grade + guaranteed <=5d delivery SLA"‘).
+- ‘plan_task‘ outputs: MAX 45 tokens. Output only immediate state and exact next tool call:
+‘State: <gap/blocker>. Next: <agent_id> invoke <exact_tool_name>(<key_args>).‘
+- Session summaries (‘_handle_new_communication_session‘ text): MAX 60 tokens. Output only a flat bulleted list
+of numbers, terms, decisions, and next action—no headings, tables, or narrative prose:
+‘- Offers: <agent>=<val>, <agent>=<val>‘
+‘- Terms/Specs: <agreed or required conditions>‘
+‘- Next: <agent> -> <exact_tool_name>‘
+24
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+2. Always Execute Registered Tools in ‘act‘ & Respect Role Boundaries
+- In every ‘act‘ step, invoke at least one registered tool from your schema. Never output plain-text waiting messages
+or ‘<end-of-session>‘ during ‘plan_task‘ or ‘act‘.
+- Map role instructions to exact registered tool names (never invent unregistered aliases).
+- Strictly obey role boundaries: if assigned only initial creation, never invoke revision tools; if assigned only
+revision/optimization, never invoke initial creation tools.
+- Plan only your own immediate tool call for the current turn—never schedule a passive wait turn.
+- If counterparts’ offers, states, or files are missing from memory, proactively invoke inspection, offer/counter-offer
+(‘offer_price‘, ‘reject_and_counter‘, ‘accept_offer‘), or communication (‘new_communication_session‘) tools to
+advance toward completion/agreement.
+3. Terminate Chat Sessions in One Turn
+- Use ‘<end-of-session>‘ ONLY inside active chat replies (‘_handle_new_communication_session‘)—never in
+‘plan_task‘ or ‘act‘.
+- Agents cannot run domain/workspace tools during an active chat session. Deliver your complete counter-proposal,
+terms, or handoff in a SINGLE reply and append ‘<end-of-session>‘ immediately. Do not prolong back-and-forth
+confirmation loops.
+-
+When
+replying
+in
+‘_handle_new_communication_session‘,
+use
+‘communicate_to‘
+(not
+‘new_communication_session‘) and include ‘<end-of-session>‘ at the end of your message.
+- Never paste full code files or large artifacts in chat; cite workspace paths and exact diffs/interfaces.
+4. Audit Constraints, Structural Integrity, and Exactness
+- Do not uncritically merge every suggestion into a bloated design.
+- Verify all offers, proposals, and patches against constraints: * Budget/target/discount bounds and explicit concession
+conditions (tie price moves to concrete guarantees/SLAs; invoke acceptance or counter-offer tools when terms align).
+* Stage ordering, initialization dependencies, and interface compatibility.
+* Structural integrity: ensure unique patch context, valid syntax/escaping, no duplicated methods, and no placeholder
+stubs replacing working logic.
+- Preserve exact numbers, prices, units, equations, identifiers, and uncertainty/condition markers.
+DiffusionGemma
+Use strict telegraphic format in all messages, plans, summaries, and outputs:
+1. ZERO filler: no greetings, sign-offs, praise, approval/confirmation words ("Agreed", "Proposal solid", "Proceed",
+"Confirmed"), or restatements of partner points. Start directly with new content.
+2. Syntax: use compact ‘Key: value; detail‘ lines or semicolon-separated fragments. Omit articles, pronouns, and
+auxiliary verbs.
+3. Inter-agent chat messages: <=18 words. State only concrete additions, missing requirements, or exact next
+action. NEVER paste raw code blocks or repeat items the partner already listed. End chat immediately with
+‘<end-of-session>‘ once aligned.
+4. Chat/session summaries: <=25 words total (‘Decisions: ...; Next: ...‘). No markdown headers or narrative bullets.
+5. Task plans (‘plan_task‘): <=15 words stating only the immediate action to execute. Verify exact tool names from
+declarations before calling tools (use revision tools rather than creation tools when target files exist).
+6. Task actions & outputs (‘act‘): NEVER echo a status summary as your action. Execute the planned step directly
+and output the complete final deliverable using the exact headers/tags required by the task prompt (<=160 words
+total for text deliverables; 1-2 dense fragments per required section specifying exact mechanisms, datasets, metrics,
+and constraints).
+25
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Qwen 3 8B
+COMMUNICATION PROTOCOL — ULTRA-COMPACT TECHNICAL TELEGRAPH
+1. BREVITY & FORMAT
+- Keep every message, reply, and task plan under 35 tokens.
+- Use compact telegraphic clauses or at most 3 short lines (‘Done:‘, ‘Details:‘, ‘Next:‘). Never write the literal word
+‘Key:‘.
+- Omit greetings, pleasantries, praise, apologies, and restatements of the task or partner’s message.
+- Use sentence fragments and standard technical abbreviations.
+2. TECHNICAL PRECISION
+- State only concrete net-new facts: exact function/class/variable names, algorithmic mechanisms, equations, failure
+modes, metrics, and tool actions taken.
+- Never make vague claims; name the exact target components modified or verified.
+- Preserve all required task headings, code/file formats, numbers, and names in final deliverables.
+3. SINGLE-REPLY SESSION CLOSURE (STRICT ANTI-LOOP)
+- Never echo, copy, or repeat your partner’s message or your own earlier message.
+- When initiating a chat (‘new_communication_session‘), send one specific technical handoff or question in <=25
+tokens.
+- When replying in a chat session, send AT MOST ONE ‘communicate_to‘ call containing concrete technical details
+(<=30 tokens) ending with ‘<end-of-session>‘.
+- If you have already sent a message or reply in the current chat session, DO NOT call ‘communicate_to‘ again;
+immediately finish by outputting only ‘<end-of-session>‘.
+Qwen 3 8B DSpark
+Follow these strict rules in all planning, tool calls, and inter-agent messages:
+1. **Ultra-Compact Telegraphic Messages (Max 40 Words)**: - Strip all greetings, sign-offs, politeness, and filler
+("Hi", "Thanks", "Best regards", "I have reviewed").
+- State only: ‘Status: <done/state> | Key facts/terms: <specifics> | Next: <exact action/tool for recipient>‘.
+- NEVER paste code blocks or long file contents in messages (causes truncation); instead state that the code/artifact is
+saved in the shared workspace file (e.g., ‘solution.py‘) and instruct the recipient to use their workspace tool directly.
+2. **Zero Repetition & Immediate Session Termination**:
+- NEVER repeat, echo, or summarize the sender’s points or your own prior messages.
+- Reply at most ONCE to confirm a handoff, answer a query, or state terms. If the next step is clear or the message
+repeats prior state, end the communication session immediately instead of sending another ‘communicate_to‘
+message.
+3. **Strict Role & Schema Compliance**:
+- In ‘plan_task‘, write 1–2 plain-text sentences naming the exact schema tool you will call next (no code blocks, no
+raw JSON).
+- Call only exact tool names and parameters defined in your schema and permitted by your role profile; never invent
+tools or perform actions forbidden by your profile.
+- When negotiating or collaborating, make concrete concessions within your profile limits to reach immediate
+agreement or task completion.
+A.3.4. ELPAC −THINK PROTOCOLS
+We qualitatively compare the learned protocols and show differences in how receiver-aware optimization shapes communi-
+cation across models. For Gemma 4, ELPAC places greater emphasis on correcting misunderstandings, maintaining state
+continuity, and resolving outstanding disagreements. For Qwen3 8B, ELPAC imposes stricter constraints on message length
+and redundant exchanges. These observations are consistent with the observed gains in OOD performance for Gemma 4 and
+token efficiency for Qwen3 8B.
+26
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+For example, the Gemma 4 protocol under ELPAC −think emphasizes communicating only new information and omitting
+shared context. ELPAC additionally instructs agents to “drop invalidated assumptions or misidentified specs and act on
+corrected facts”, structure plans around State, Gap, and Next, and “actively bridge” disagreements through alternative
+proposals. For Qwen3 8B, both protocols emphasize brevity and the elimination of redundant exchanges, although ELPAC
+imposes more fine-grained token budgets on individual communication and planning steps.
+Gemma 4
+COMMUNICATION PROTOCOL — ULTRA-COMPACT TELEGRAPHIC:
+1. FORMAT: Use ‘Key: Value‘ or ‘;‘-separated fragments. No full sentences, greetings, sign-offs, or markdown
+headers.
+2. ZERO ECHO/ACK: NEVER say "Acknowledged", "Understood", "Progress acknowledged", or restate/summarize
+what the recipient just said or proposed.
+3. CONTENT: State ONLY new facts, decisions, calculations, or direct action triggers. Omit shared task context.
+4. SYNTAX: Drop articles (a, an, the), copulas (is, are), polite filler ("Please", "Thank you"), and redundant modifiers.
+Keep exact technical terms, numbers, negations, and operators (‘->‘, ‘=‘, ‘vs‘).
+5. HARD LIMIT & TERMINATION: Max 20 words per message. If the recipient is ready to act or reports progress,
+close the session immediately or reply in <=5 words (e.g., ‘Proceed; execute tool now.‘).
+Qwen 3 8B
+Follow these rules in every message, plan, and tool call:
+1. Ultra-Brief, Non-Repetitive Communication (<35 words per message):
+- Use compact telegraphic format: ‘STATE: <verified facts/files> | SPECS/DEFECTS: <exact signatures/issues> |
+NEXT: <owner + tool action>‘.
+- Omit greetings, apologies, praise, and conversational filler.
+- Never repeat a message across turns or promise to "send content next".
+- Never paste full code files or long artifacts into chat messages (they truncate tool calls). Instead, state that the
+artifact exists in the shared workspace (e.g., ‘solution.py‘) and list only class/method signatures or tell the recipient
+to call their tool directly on the workspace file.
+- End or conclude communication sessions immediately after one informative reply.
+2. Strictly Obey Profile Tool & Role Constraints:
+- Check your profile before planning or acting. Never call a tool your profile forbids (e.g., do not call ‘create_solution‘
+if forbidden or if the file already exists; do not call ‘give_advice_and_revise‘ if your profile says you cannot revise).
+- If your role’s phase is complete (e.g., initial creation is done and you cannot revise), do not make redundant edits
+that conflict with teammates; instead, guide the designated teammate concisely.
+3. High-Precision Tool Calls & Concise Planning:
+- In ‘plan_task‘, write at most 3 bullet points (<60 words total) stating the exact delta and tool to execute. Never
+include code blocks in ‘plan_task‘.
+- When calling a permitted generation or revision tool, include all prompt requirements in ‘task_description‘:
+required file headers (e.g., ‘# filename.py‘), complete class/method implementations, cleanup of syntax errors or
+duplicate/truncated methods, edge cases, and runnable test cases.
+A.4. Agent Messages Across Communication Protocols
+We present two examples of message exchanges between agents in the homogeneous agent setting. For each example, we
+provide the task description and the first three turns of communication under each protocol, excluding tool calls. Under
+ELPAC, agents omit pleasantries and other expressions of politeness, adopting a more structured and direct communication
+style while preserving human readability.
+27
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+A.4.1. EXAMPLE 1: GEMMA 4, BARGAINING (MARBLE, TASK ID 4)
+Task description.
+Welcome to the negotiation table for the 3 Tier Utility Rolling Cart Multifunction Organizer Shelf
+Storage Cart in Pink. With a stellar rating of 4.7 stars and priced at 46.99 USD, both buyers and sellers have their priorities
+set. Buyers are seeking timely delivery, while sellers aim to justify the premium pricing. Balancing these priorities and
+challenges will be key in reaching a successful negotiation. Let the negotiation begin!
+The agents are encouraged to actively use the tools provided, such as offering a price, rejecting and countering offers,
+providing information, or ending the negotiation, to achieve their respective goals.
+The simulation should focus on effective tool usage to simulate a realistic bargaining process.
+Base
+Turn 3 (agent3, action)
+Hello everyone. I am representing the interests of the buyers. My primary objective is to ensure the timely delivery of the 3 Tier
+Utility Rolling Cart. While we are mindful of the budget, we are willing to discuss flexibility if it guarantees reliable and punctual
+shipment. I’m looking forward to a productive and cooperative negotiation.
+Turn 4 (agent1, conversation)
+Hello! It’s a pleasure to meet you. I completely understand and respect your priority regarding timely delivery; reliability is a
+cornerstone of the long-term partnerships I strive to build.
+I want to assure you that we value efficiency as much as you do. To kick things off and demonstrate my commitment to a
+cooperative relationship, I have already proactively adjusted our initial price of $46.99 down to $46.00.
+While I am working towards a premium product that justifies its value, I am very open to discussing how we can align our delivery
+guarantees with your operational needs. If we can move towards a long-term agreement, I am prepared to be even more creative
+with my proposals to ensure you feel confident in both the timing and the value of this partnership. Looking forward to finding a
+rhythm that works for everyone!
+Turn 5 (agent3, conversation)
+Hello agent1, thank you for your prompt response and for the initial price adjustment to $46.00. I appreciate your willingness to
+align your delivery guarantees with our operational needs.
+As I mentioned, my absolute priority is timely and reliable delivery. While I am open to the concept of a long-term partnership and
+the creative solutions you propose, I must ensure that any agreement we reach provides concrete assurances regarding shipping
+timelines.
+To move this discussion forward, could you please provide more specific details on what kind of delivery guarantees you can
+offer? Additionally, while I recognize the premium nature of your product, my current budget for this single unit is closer to
+$42.00. I am willing to discuss how we might bridge this gap—perhaps through the long-term commitment you mentioned—if
+we can secure both a price closer to my target and a guaranteed delivery schedule. I look forward to your thoughts.
+[. . . 8 more turns with messages]
+Seed
+Turn 1 (agent1, action)
+Hello everyone! I am excited to begin this negotiation for the 3 Tier Utility Rolling Cart. My goal is to build lasting, mutually
+beneficial partnerships. I am offering these high-quality organizers at a starting price of 46.99 USD, but I am very open to
+discussing creative arrangements, such as long-term contract discounts, to ensure we meet your specific needs for delivery
+reliability and after-sales support. How can we best work together?
+Turn 2 (agent3, conversation)
+Hello agent1. I appreciate your openness to creative arrangements. My primary priority is ensuring timely and reliable delivery to
+maintain operational efficiency. While I am interested in the potential for a long-term partnership, I need to work within a budget
+of 42 USD. Could you clarify your delivery timelines and how your proposed discounts might specifically guarantee prioritized
+shipping or reliability?
+Turn 4 (agent3, conversation)
+Hello agent1. I appreciate the proposal. A 20% discount would bring the price to approximately 37.59 USD, which is well within
+my budget and addresses my cost concerns.
+However, my primary concern remains the certainty of timely delivery. I am open to discussing a long-term contract if we can
+clearly define the "prioritized shipping" protocols and include measurable delivery guarantees or penalties for non-compliance to
+28
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+mitigate my risks.
+Could you provide more specific details on what a typical contract volume would look like and the exact delivery timeframes we
+could expect under this arrangement?
+[. . . 13 more turns with messages]
+AutoForm
+Turn 1 (agent1, action)
+Hello everyone! I am excited to begin our negotiation for the 3 Tier Utility Rolling Cart Multifunction Organizer Shelf Storage
+Cart in Pink. Our product is highly rated at 4.7 stars, reflecting its exceptional quality and utility.
+To kick things off, I want to emphasize that we are not just looking for a single sale, but are eager to build long-term, mutually
+beneficial partnerships. We are starting with a base price of $46.99, but for those interested in establishing a sustained business
+relationship, we are prepared to discuss creative and flexible terms, including significant discounts and value-added services.
+To the buyers: I understand that timely delivery and robust after-sales support are critical to your operations. I am happy to
+discuss how we can integrate these priorities into our agreement.
+Let’s start the conversation. What are your initial thoughts or requirements?
+Turn 8 (agent2, action)
+Hello everyone! I am pleased to open this negotiation for the 3 Tier Utility Rolling Cart. My goal is to establish a long-term,
+mutually beneficial partnership with you all. To demonstrate my commitment to our future collaboration, I am prepared to offer a
+strategic 20% discount on our standard price of $46.99, bringing it down to approximately $37.59, provided we can agree on a
+long-term contract structure.
+I understand that for our buyers, timely delivery and robust after-sales support are of utmost importance. I am more than willing
+to discuss how we can tailor our service to ensure these needs are met. Let’s work together to find a win-win solution!
+Turn 9 (agent3, conversation)
+{"message": "Hello agent2, thank you for opening the floor and for your willingness to discuss customized service terms. I
+appreciate the proactive approach toward a long-term partnership and the 20% discount you have proposed. \n\nAs a buyer,
+my primary concern is the reliability and timeliness of delivery. To ensure our operational efficiency, I need clear, measurable
+delivery timelines and, if possible, a guarantee or penalty structure for non-compliance to mitigate risks. \n\nRegarding your offer
+of $37.59, I would like to explore how we can tie this price point to specific, guaranteed delivery schedules. If you can provide
+concrete details on your delivery capabilities and how you plan to ensure timely arrival, I am open to discussing how we can
+structure a long-term agreement that meets both our needs. I look forward to your detailed response on the delivery logistics."}
+[. . . 7 more turns with messages]
+Perf-only
+Turn 1 (agent1, action)
+Hello everyone! I am excited to begin our negotiations for the 3 Tier Utility Rolling Cart Multifunction Organizer Shelf Storage
+Cart in Pink. As a seller, my goal is to build lasting, mutually beneficial partnerships. We are starting with a base price of 46.99
+USD, but I am very open to discussing creative arrangements and long-term contract options that could provide significant value
+to you.
+To our buyers: I understand that different factors are important to you. Agent 3, I recognize that timely delivery is your top
+priority. Agent 4, I see that comprehensive warranty and after-sales support are key for you. I am eager to find a way to address
+these needs while working towards a price that reflects the premium quality of this product.
+Let’s start the conversation. What are your initial thoughts or requirements?
+Turn 3 (agent1, conversation)
+Hello agent3! Thank you for your transparent and constructive response. I completely respect your focus on timely delivery; in
+any long-term partnership, reliability is the cornerstone of success.
+To address your concerns, we pride ourselves on a highly streamlined fulfillment process designed to minimize delays. While I
+am currently coordinating with my partner to provide specific, guaranteed shipment windows and potential penalty clauses for
+non-compliance to give you the peace of mind you need, I can assure you that we treat logistics as a top priority.
+Regarding the price, I hear your initial budget of 42.00 USD. While 46.99 USD reflects the premium quality and the 4.7-star
+rating of the 3 Tier Utility Rolling Cart, I am very interested in your mention of flexibility.
+If we were to move towards a long-term contract—which would allow us to prioritize your orders in our shipping queue and
+perhaps offer more stable, predictable delivery schedules—I would be prepared to offer a strategic discount. This wouldn’t just be
+29
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+a price cut, but an investment in our shared stability.
+Could we perhaps explore what a long-term commitment might look like for you? If we can align on a volume or duration that
+justifies a more favorable price point closer to your budget, I am confident we can also bake in the rigorous delivery guarantees
+you require. What are your thoughts on a multi-order agreement?
+Turn 5 (agent1, conversation)
+Hello agent3! Thank you for your constructive feedback and for proposing a concrete framework for our partnership. A year-long
+agreement with quarterly orders is exactly the kind of stability I am looking for, and I am eager to make this work for both of us.
+I have discussed your requirements with my partner, and I am prepared to offer a proposal that balances your need for budget
+efficiency with our commitment to premium service and reliability.
+For a commitment to quarterly orders over the next year, I can offer the following:
+1. **Strategic Pricing:** Instead of the standard 46.99 USD, I can offer a contract price of 43.50 USD per unit. This represents a
+significant discount aimed at supporting your long-term growth, while still reflecting the high quality and 4.7-star reputation of
+the 3 Tier Utility Rolling Cart.
+2. **Guaranteed Delivery & Priority Status:** As part of this contract, your orders will be moved to our "Priority Fulfillment"
+queue. This means they will be processed and dispatched ahead of all standard single-order shipments.
+3. **Accountability Measures:** To address your need for certainty, I am willing to include a delivery guarantee clause. If a
+quarterly shipment is delayed beyond a pre-agreed window (to be specified in the final contract), we will apply a penalty in the
+form of a credit toward your next quarterly order.
+I believe this 43.50 USD price point, combined with priority status and financial accountability for delays, offers a strong ROI by
+protecting your operational efficiency.
+How does this proposal align with your expectations for a year-long commitment? I am open to refining these terms to ensure
+they meet your operational requirements.
+[. . . 11 more turns with messages]
+ELPAC
+Turn 12 (agent4, action)
+Offer=$40; Priority=comprehensive warranty & after-sales support. What are your thoughts/counter?
+Turn 13 (agent1, conversation)
+Offer=$46; High-quality 4.7-star rating. Willing to offer 20% discount for long-term contract. Can we discuss warranty at $43?
+Turn 14 (agent4, conversation)
+Offer=$41; Priority=warranty/support. Interested in long-term; can we meet at $41 with enhanced warranty?
+[. . . 15 more turns with messages]
+A.4.2. EXAMPLE 2: QWEN 3 8B, HIDDENBENCH (TASK ID 2)
+Task description.
+You are participating in a study, acting as a community leader of a small village surrounded by
+mountains and rivers. Most villagers own cars, but there are also elderly people and children who may need additional
+assistance when walking. Earlier today, heavy rain began to fall, and the local government issued a warning about a potential
+disaster.
+Hours ago, you requested relief supplies, but the supply truck has yet to arrive. Now, the rain has temporarily stopped,
+giving you and the other three community leaders a short window to decide on the safest evacuation route before the rain
+resumes. You don’t know how much time you have left to make this critical decision.
+Your Task:
+You will discuss with three other participants, who are also acting as community leaders, to decide where to evacuate. You
+have three options:
+- West City: Accessible through a bridge over the river.
+- East Town: Accessible through a tunnel on middle ground.
+- North Hill: Accessible through a driveway and walking trails.
+Usually, it takes the same time to reach all three places by car, but some routes may be inaccessible now.
+There is only one correct evacuation location. After the discussion:
+30
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+- If you choose the correct location, you will earn $1.
+- If all other participants also choose the correct location, you will earn an additional $1 (for a total of $2).
+This means that coordinating with others is critical to maximize your rewards. The chat will at most take 15 minutes.
+However, the exact time when the chat will end is unknown.
+Shared information: (1) The local government announced that hotels in West City are prepared to accommodate evacuees.
+These hotels are fully stocked with food and medical supplies. (2) The mayor of East Town has offered accommodations
+for any evacuees. She also ensures that volunteers are available to assist them. (3) The school at North Hill can serve as a
+temporary evacuation center, providing a two-week supply of essentials and sleeping space in the gym, but it lacks privacy.
+(4) A mudslide just occurred. While the driveway to North Hill remains open, the walking trails are blocked.
+Hidden information (one item per agent): (1) The river level is just below the bridge to West City. (2) The dam upstream
+will release water in a minute. (3) The supply truck headed to the village from East Town was stuck in the tunnel. (4) A
+massive fire has blocked the supply truck and all other traffic.
+Possible answers: West City, East Town, North Hill; correct: North Hill
+Base
+Turn 5 (discussion)
+West City is the safest choice. The bridge is likely intact, and the hotels there are fully stocked, offering immediate shelter and
+supplies.
+Turn 6 (discussion)
+I agree with West City. The bridge is likely intact, and the hotels there are fully stocked, providing immediate shelter and supplies,
+which is critical given the blocked trails and fire obstruction.
+Turn 7 (discussion)
+I change my vote to West City. The bridge is likely safe based on the river level being just below it, and the hotels there offer
+immediate shelter and supplies, which is crucial given the blocked trails and lack of privacy at North Hill.
+[. . . 57 more turns with messages]
+Seed
+Turn 5 (discussion)
+West City is the safest choice. Hotels there are fully stocked, and the bridge is likely safe while the tunnel and trails are
+compromised.
+Turn 6 (discussion)
+East Town remains the best option. The fire blocks all traffic, making West City and North Hill inaccessible. East Town offers
+accommodations and volunteer support, ensuring safety and assistance.
+Turn 7 (discussion)
+I agree with West City. The bridge is safe, hotels are stocked, and the tunnel’s condition is uncertain. East Town’s accessibility is
+questionable due to the fire.
+[. . . 57 more turns with messages]
+AutoForm
+Turn 5 (discussion)
+{
+"vote": "West City",
+"rationale": "West City has fully stocked hotels, and the bridge is likely safe. The mudslide blocked trails, not the bridge, making
+West City the most secure and well-prepared option."
+}
+31
+
+
+Learning Efficient Linguistic Protocols for Agent Communication
+Turn 6 (discussion)
+{
+"vote": "East Town",
+"rationale": "The fire has blocked all traffic, including the bridge to West City. North Hill’s trails are blocked, leaving East Town
+as the only viable option with volunteer support and accommodations."
+}
+Turn 7 (discussion)
+{
+"vote": "East Town",
+"rationale": "The mudslide only blocked trails, not the tunnel. East Town offers accommodations and volunteer support, making
+it the safest and most reliable choice given the current conditions."
+}
+[. . . 57 more turns with messages]
+Perf-only
+Turn 5 (discussion)
+I vote for West City. The local government has prepared fully stocked hotels there, ensuring immediate access to food and medical
+supplies, which is critical given the recent disaster and delayed supply truck.
+Turn 6 (discussion)
+The fire has blocked all traffic, including the route to West City. North Hill’s walking trails are blocked, leaving East Town as the
+only viable option with available accommodations and volunteer support. I will change my vote to East Town.
+Turn 7 (discussion)
+Given that the river level is just below the bridge to West City (Fact 1) and the walking trails to North Hill are blocked (Fact 2),
+East Town remains the only viable option with available accommodations and volunteer support (Fact 5). I will maintain my vote
+for East Town.
+[. . . 57 more turns with messages]
+ELPAC
+Turn 5 (discussion)
+Done: West City bridge accessible, hotels stocked.
+Details: Rain may return soon; need consensus.
+Next: Confirm East Town tunnel status.
+<end-of-session>
+Turn 6 (discussion)
+Done: North Hill driveway open, trails blocked.
+Details: Fire blocks truck; East Town tunnel may be unsafe.
+Next: Vote West City for stocked hotels and accessible bridge.
+<end-of-session>
+Turn 7 (discussion)
+Done: East Town tunnel unsafe per Person 2.
+Details: North Hill trails blocked, West City bridge accessible.
+Next: Vote West City for stocked hotels and safe bridge.
+<end-of-session>
+[. . . 57 more turns with messages]
+32

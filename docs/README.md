@@ -48,17 +48,17 @@
 <section class="dpr-home-dashboard-card dpr-home-report-card">
   <div class="dpr-home-dashboard-header">
     <div>
-      <span class="dpr-home-dashboard-kicker">2026-12-26</span>
+      <span class="dpr-home-dashboard-kicker">2026-12-27</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 14 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 20 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
     <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>4</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>10</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>7</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>13</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-26 19:24:27 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-27 19:56:56 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 26 日论文日报：精读 4 篇、速读 10 篇，聚焦大模型如何模拟人。</p>
-<p>最值得看的是用贝叶斯框架评估大模型能否充当研究参与者（9.0 分），以及用行为向量模拟个人行为随时间的变化（8.0 分）。</p>
-<p>建议先读 9.0 分论文的摘要，看看作者用什么标准判断模型能否代替真人参与研究。</p>
+<p>12 月 27 日论文日报：筛读 20 篇，7 篇精读、13 篇速读。</p>
+<p>两篇 9 分精读最值得看：AI 建议会把高风险决策推向何方，以及在人与 AI 组队时，访问权限、信息时效、回忆能力和私有记忆如何影响信任。</p>
+<p>下次让 AI 帮你拿主意，不妨先记下自己的判断，再对照它的建议，看看自己改了什么、为什么改。</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">4 篇</strong>
+    <strong class="dpr-home-dashboard-count">7 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="A Bayesian Framework for Evaluating Large Language Models as Synthetic Participants">A Bayesian Framework for Evaluating Large Language Models as Synthetic Participants</span></li><li><span class="dpr-home-dashboard-paper-title" title="PPlug with Behavioral Vectors: Time-Aware Individual Simulation Beyond Static Personas">PPlug with Behavioral Vectors: Time-Aware Individual Simulation Beyond Static Personas</span></li><li><span class="dpr-home-dashboard-paper-title" title="Social Lens: Simulating and Benchmarking the Social Behavior of Language Models in Social Deduction Games">Social Lens: Simulating and Benchmarking the Social Behavior of Language Models in Social Deduction Games</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Beyond Agreement: Measuring Where AI Advice Moves Risky Decisions">Beyond Agreement: Measuring Where AI Advice Moves Risky Decisions</span></li><li><span class="dpr-home-dashboard-paper-title" title="Measuring Trust in Persistent AI Memory: Access, Currency, Recall, and Private Memory for Teams of People and Agents">Measuring Trust in Persistent AI Memory: Access, Currency, Recall, and Private Memory for Teams of People and Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Become a MindReadAR: Improving Shared Mental Models during AR-HRC through Epistemically Informed AR Guidance">Become a MindReadAR: Improving Shared Mental Models during AR-HRC through Epistemically Informed AR Guidance</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">llm-social-sim <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">10 篇</strong>
+    <strong class="dpr-home-dashboard-count">13 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Neuro-Symbolic LLM Agents for Social Deduction Games: Belief Tracking under Deception">Neuro-Symbolic LLM Agents for Social Deduction Games: Belief Tracking under Deception</span></li><li><span class="dpr-home-dashboard-paper-title" title="TraceCraft: Synthesizing and Verifying Agent Trajectories in Executable Environments">TraceCraft: Synthesizing and Verifying Agent Trajectories in Executable Environments</span></li><li><span class="dpr-home-dashboard-paper-title" title="Spatial Intelligence: Foundations, Architectures, Methodologies, Applications and Challenges">Spatial Intelligence: Foundations, Architectures, Methodologies, Applications and Challenges</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="When Privacy Controls Do Not Control: Measuring Observable Gaps Between Interface Choice and Technical Effect">When Privacy Controls Do Not Control: Measuring Observable Gaps Between Interface Choice and Technical Effect</span></li><li><span class="dpr-home-dashboard-paper-title" title="Tracing Temporal Profiles of Self-Regulated Learning in AI-Scaffolded Multi-Source Writing">Tracing Temporal Profiles of Self-Regulated Learning in AI-Scaffolded Multi-Source Writing</span></li><li><span class="dpr-home-dashboard-paper-title" title="Lucky Runs or Real Lessons? Evidence-Gated Memory for Self-Improving Multimodal Agents">Lucky Runs or Real Lessons? Evidence-Gated Memory for Self-Improving Multimodal Agents</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>5</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>2</strong></span><span class="dpr-home-dashboard-tag">llm-social-sim <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>5</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ba <strong>1</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-computing <strong>1</strong></span></div>
 </section>
 </div>
 
