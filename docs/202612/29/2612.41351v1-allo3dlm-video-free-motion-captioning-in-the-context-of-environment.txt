@@ -1,0 +1,3406 @@
+Allo3DLM: Video-Free Motion Captioning in the Context of Environment
+Dominik Hollidt
+ETH Zürich
+dominik.hollidt@inf.ethz.ch
+Christian Holz
+ETH Zürich
+christian.holz@inf.ethz.ch
+Allo3DLM
+LLM
+Motion-Environment
+Encoder
+motion-environment tokens
+User: What is the person doing in this environment?
+Allo3DLM: The person walks along a semicircular path to the right 
+through the living room, then stops in front of the sofa. The person
+then leans forward and reaches for a pillow.
+User: What are the arms doing?
+Allo3DLM: The person swings both arms alternately at the sides,
+then extends the left arm forward to reach for a pillow on the sofa.
+User: What are the legs doing?
+Allo3DLM: The person alternately steps both feet forward while
+turning to the right.
+User: What is the person’s posture?
+Allo3DLM: The person walks upright through the living room
+towards the sofa, then leans forward.
+static point cloud
+motion + pre-scanned environment
+motion
+body-worn sensors
+Figure 1. Allo3DLM takes a person’s motion in a known environment and creates accurate captions. It merges the motion of the user with
+the static point cloud of the environment to get a tight coupling between motion in the context of the environment.
+Abstract
+Understanding user motion in its environmental context is es-
+sential for wearable assistants that guide users through tasks
+or detect mistakes. Recognizing what a user is doing requires
+understanding their motion in relation to the environment to
+distinguish, for example, raising an arm from opening a cabi-
+net. We introduce the task of environment-aware motion cap-
+tioning using motion data situated in a pre-scanned, static
+3D environment, without egocentric video at inference time.
+Our method Allo3DLM takes motion and a static environ-
+mental point cloud as input and answers questions about the
+user’s movements and interactions. A motion-environment
+encoder models the spatial and semantic coupling between
+user motion and the surrounding environment. Our claim-
+accounted pair selection in judge-based direct preference op-
+timization improves caption correctness and reduces halluci-
+nations. It prefers sampled captions that contain claims that
+are supported by other sampled captions. Despite operating
+without egocentric video, Allo3DLM performs comparably
+or better, outperforming video-based baselines on language
+metrics by up to 5.9% on BERT-F1, 5.3% on CIDEr, and
+achieving the highest LLM judge scores. A human evalu-
+ation further demonstrates a 4.8% improvement in human
+annotator ratings over competing baselines.
+1. Introduction
+Natural-language descriptions of human motion require en-
+vironmental context. The same body movement can imply
+different actions depending on the surrounding scene e.g.
+squatting versus sitting down on a chair. Yet many existing
+motion-language methods model motion in isolation from
+the surrounding scene [15, 32, 37, 62].
+Recent methods [3, 20, 62] incorporate egocentric images
+into motion understanding by leveraging smart wearable de-
+vices, such as Project Aria glasses [12] or Spectacles [1],
+which capture first-person images and provide head tracking.
+These signals enable motion understanding in the context of
+the surrounding environment, but offer only limited observa-
+tions of the wearer’s body due to occlusions and restricted
+camera coverage. The Nymeria [39] or EgoHTR [6] datasets
+show how to bridge that gap by utilizing small wearable iner-
+tial measurement units (IMUs) to obtain full-body motion in
+the 3D world. Ego4o [62] jointly addresses whole-body mo-
+tion recovery and motion captioning from egocentric images
+and raw IMU measurements.
+However, access to egocentric video at inference time
+can be limited due to privacy concerns, battery life, com-
+fort reasons, or hardware constraints, motivating approaches
+that obtain environmental context without live video. In
+1
+arXiv:2612.41351v1  [cs.CV]  24 Dec 2026
+
+
+frequently visited environments, such as the user’s home, a
+scene representation can be acquired in advance and reused.
+Body-worn IMUs [2, 19, 42, 76], WiFi [27, 47, 59, 70] or
+RADAR [68, 78, 80, 81] can be used to provide environment-
+aligned body motions in a privacy-preserving and unintru-
+sive fashion. Under this assumption, we introduce the task
+of environment-aware motion captioning without requiring
+online egocentric video. Given body motion situated in a
+pre-scanned, static environment, the goal is to describe the
+person’s interactions with static scene elements, such as
+furniture and rooms, captured by the scan.
+We address environment-aware motion captioning with
+Allo3DLM, a novel method that generates environment-
+aware motion captions from motion in a static, pre-scanned
+3D environment, without requiring online egocentric video.
+A central challenge is to model the motion interaction
+with the surrounding scene. Environment-aware motion
+captioning must model both where the motion takes place
+and what the motion means in that context. Spatial context
+disambiguates similar motions: raising an arm near a shelf
+may suggest reaching for a cup, while near a window it may
+suggest closing a blind. Motion semantics identify relevant
+scene regions and clarify temporal interactions, e.g. whether
+a hand moves toward or away from an object. We address
+this gap with a motion-environment encoder whose motion-
+conditioned query tokens preserve motion semantics and use
+spatial anchors to attend to relevant scene tokens, jointly
+capturing what the body is doing and where it occurs.
+A second challenge is generating comprehensive narra-
+tions from incomplete reference captions without hallucinat-
+ing content. A single ground-truth annotation rarely captures
+every movement, so overlap-based training and metrics do
+not reward correct details beyond the reference. Direct Pref-
+erence Optimization [48] (DPO) with a rubric-based LLM
+judge improves coverage but mainly favors longer captions,
+increasing hallucinations that the judge cannot verify. In-
+spired by prior work [40, 63], we propose claim-accounted
+pair selection (CAP) for DPO to favor supported content
+rather than caption length. CAP decomposes sampled cap-
+tions into claims and checks them against the reference and
+other samples of the same window. When selecting prefer-
+ence pairs, CAP favors positive samples without contradic-
+tions and with claims supported by the reference or other
+captions. CAP increases BERT and CIDEr scores and pro-
+duces the highest caption correctness among all evaluated
+methods.
+Evaluating environment-aware narrations requires ac-
+counting for both incomplete references and scene-
+dependent meaning, motivating us to complement language-
+based metrics with an LLM-based judge and a human evalu-
+ation study.
+Our contributions are:
+• Allo3DLM, a novel method for environment-aware motion
+captioning from human motion in a pre-scanned 3D scene,
+without egocentric video at inference time.
+• A motion-environment encoder module that models the
+evolving spatial-semantic relationships between human
+motion and the 3D environment.
+• A claim-accounted pair selection strategy for DPO that
+favors captions whose claims are supported by other sam-
+pled captions, improving narration correctness.
+• An extended evaluation combining language-based met-
+rics, an LLM-based judge, and human assessments. It
+shows that Allo3DLM produces better or comparable re-
+sults without requiring video at inference time.
+2. Related Work
+2.1. Human Motion Capture
+Human motion is commonly recovered from external
+video [10, 36, 53, 56, 64, 71], from body-worn egocentric
+cameras [17, 18, 24, 43, 50, 60, 61], or, in XR, from three-
+point head and hand tracking [11, 25, 26]. Cameras, however,
+raise privacy concerns, suffer from occlusions and poor il-
+lumination, and their power and compute demands hinder
+continuous, all-day capture on wearable devices. Sparse
+body-worn IMUs offer a low-power and privacy-preserving
+alternative [22, 28, 42, 74, 76], and are further improved
+by UWB [2, 19, 69] or time-of-flight [72] ranging between
+sensors. Nymeria [39] and EgoHTR [6] demonstrate that
+such wearables capture full-body motion in the wild at scale.
+Pairing IMUs with a body-worn camera additionally local-
+izes the user in the scene [16, 75, 77], but reintroduces the
+camera. In fixed environments such as homes or offices,
+WiFi [27, 47, 59, 70] and radar [68, 78, 80, 81] even recover
+body pose without any wearable or camera. Human motion
+is therefore readily available without video. We study how
+to understand it in the context of its environment.
+2.2. Motion Understanding
+Motion–language datasets such as HumanML3D [14] or
+BABEL [45] enable the development of motion-text models
+for motion captioning and motion generation [9, 15, 32,
+66]. Specifically, multi-modal LLMs that model motion as
+a second language with special tokens produced promising
+results [7, 23, 37, 82]. However, these models describe
+motion in isolation from the surrounding scene.
+Closest to our work, recent egocentric methods obtain
+environmental context from smart glasses. EgoLM [20]
+combines egocentric video with head and wrist tracking
+and Ego4o [62] fuses sparse IMUs with egocentric images.
+Concurrent work of Ego3DLM [3] identifies the benefit of
+a 3D scene point cloud for joint motion forecasting and
+narration, strengthening our motivation to integrate static en-
+vironment point clouds. All three still rely on live egocentric
+imagery for scene context, and their narration quality drops
+2
+
+
+substantially without it [20, 62]. In contrast, our work draws
+environmental context from a static, pre-scanned 3D scene
+and requires no egocentric video at inference time.
+2.3. Multi-Modal Language Models
+LLMs have been extended to images [4, 34] and to 3D point
+clouds and scenes [8, 21, 67]. Post-training with DPO [48] or
+GRPO [52] further aligns such models, with humans or LLM
+judges using rubrics or checklists as rewards in unverifiable
+domains [13, 58]. Ego3DLM [3] applies GRPO to motion
+forecasting and narration. Preference optimization, however,
+tends to reward longer outputs [35, 44], which increases
+hallucinations [33]. Factuality-aware preference tuning [33,
+57] and sampling-based consistency checks [40, 63] address
+this for text generation and inspire our claim-accounted pair
+selection.
+3. Method
+3.1. Problem Statement
+We study environment-aware motion captioning: generating
+a textual description (caption/narration) of human motion
+in the context of a known static 3D scene without requiring
+online video. We represent motion as a sequence of SMPL
+parameters M = (θt)T
+t=1, where θt specifies the body con-
+figuration at frame t. The environment is represented by
+a point cloud P ∈RN×3, obtained by scanning the scene
+once with a camera in an offline preprocessing step, each
+point is associated with one feature vector.
+Given M and P, our goal is to learn a model fϕ that gen-
+erates a caption y describing the motion and its relationship
+to the environment:
+ˆy = fϕ(M, P).
+(1)
+At inference time, the model uses only the motion sequence
+and the precomputed point cloud; no images or online video
+streams are required.
+3.2. Model Overview
+Figure 2 gives an overview of Allo3DLM. Our pipeline con-
+sists of a one-time static environment extraction (Sec. 3.3)
+stage and an inference stage that generates environment-
+aware motion narrations. During offline preprocessing, the
+environment is scanned once to obtain a 3D point cloud. At
+inference time, only this point cloud and the motion sequence
+are used, without images or video.
+The model follows the bi-modal architecture of Mo-
+tionGPT3 [82] with GPT-2 as the language backbone: a
+language branch processes text tokens, while a motion–
+environment branch processes motion and environment to-
+kens. Information exchange happens through shared self-
+attention layers [82].
+We extend this architecture with
+a motion–environment encoder (Sec. 3.5) that produces
+motion-conditioned environment tokens capturing the spatial
+relationships between the motion and the scene. Together,
+the two branches generate a narration conditioned on the
+text prompt, the motion tokens, and the motion-conditioned
+environment tokens.
+Our training pipeline (Sec. 3.6) comprises three super-
+vised training stages followed by preference optimization:
+Stage 1: Motion-branch pretraining, Stage 2: Multimodal
+multi-task pretraining and Stage 3: Joint instruction fine-
+tuning. These stages progressively align motion, environ-
+ment, and language, incorporate environment-conditioned
+captioning, and adapt the model to instruction-based gen-
+eration. A final Stage 4: claim-accounted pair selection
+DPO stage improves the factual correctness of the generated
+narrations. Full training details are provided in Sec. C.1. In
+the following sections, we describe the scene representation,
+the construction of motion-environment tokens and the CAP
+DPO.
+3.3. Static Environment Extraction
+To avoid privacy concerns of continuous video recordings,
+we build a static environment point cloud in a one-time pre-
+computing step. We start from a semi-dense SLAM point
+cloud e.g. provided by Aria MPS [12, 39], and discard points
+with low depth confidence. We then project the points into
+every sixth RGB frame: a point is considered visible in a
+frame if it is tracked by one of the SLAM cameras at that
+timestamp and projects inside the undistorted RGB image.
+For each visible point, we bilinearly sample the dense RA-
+DIO [49] features (v2.5-B, 768→256-d Gaussian random
+projection) of the frame at its projected location and average
+these features over all frames in which the point is visible,
+keeping track of its number of observations. To sparsify the
+cloud, we first merge points on a 5 cm voxel grid, computing
+observation-weighted means of positions and features, and
+discard voxels with fewer than 8 accumulated observations.
+We then apply farthest point sampling, retaining 30% of
+the voxels. The resulting scene representation consists of
+point coordinates P and corresponding semantic features
+F ∈RN×256, with one feature vector per point.
+3.4. Part-aware motion VAE
+To allow the language model to effectively ingest input mo-
+tion, we generate motion encodings for the input motion.
+Similar to Ego4o [62], we observe that part-aware motion
+encodings are beneficial for fine-grained motion distinctions.
+First, the SMPL motion is transformed into the established
+263-dimensional HumanML3D format [14], and then each
+body part gets encoded into its own motion token. We parti-
+tion the HumanML3D feature vector x ∈RT ×263 into K=6
+disjoint groups x(k): root, spine–head, left/right arm, and
+left/right leg. Each part gets encoded by its own transformer
+encoder (µk, σk) = Ek
+(︁
+x(k))︁
+. A single shared decoder D
+3
+
+
+wearable IMUs
+SMPL motion
+offline, once
+smart glasses
+scene point cloud
+Part
+VAE
+root
+spine-head
+left arm
+right arm
+left leg
+right leg
+part tokens
+Motion-Environment Encoder
+where
+what
+id
+where
+what
+id
+where
+what
+id
+time
+joint positions
+PTv3
+scene tokens
+geometry-biased
+cross-attention
+2 layers + self-attn.
+6 × 4 = 24 queries
+tokens
+text
+motion
+motion-environment
+prompt
+bi-modal GPT-2
+text
+branch
+motion-
+environment
+branch
+Allo3DLM:
+The person walks
+into the dining area
+and then turns to
+the right.
+training only
+LLM judge
+GT caption
+greedy
+sample 1
+...
+sample 8
+DPO
+claim-accounted
+pairs
+Figure 2. Overview of Allo3DLM. A motion-environment encoder processes motion interactions in the 3D environment and extracts tokens
+passed through a bi-modal LLM architecture. The LLM is trained in a multi-stage process and followed by a claim-accounted pair selection
+in direct preference optimization to increase the correctness of the generated captions.
+reconstructs the full motion from all part latents, so coordi-
+nation between parts is modeled only in the decoder:
+zk ∼N
+(︁
+µk, σ2
+k
+)︁
+,
+ˆx = D
+(︁
+{zk + ek}K
+k=1
+)︁
+,
+(2)
+where zk ∈R128 and ek is a learned part embedding. The
+part motion tokens zk get projected to the LM input space,
+hk = Wkzk. The LM therefore receives K part tokens per
+motion instead of one global token. The VAE is trained with
+LVAE = Lrec + λposLpos + λKLLKL,
+(3)
+where Lrec is the smooth-ℓ1 reconstruction loss, Lpos ap-
+plies the same loss to the joint-position channels of the Hu-
+manML3D features, and LKL regularizes the posterior over
+latents toward a standard normal prior. Full definitions are
+provided in Sec. C.1. The VAE is frozen after training.
+3.5. Motion-Environment Encoder
+Modeling the interaction between the motion and the envi-
+ronment is crucial for environment-aware motion narration.
+Motion tokens by themselves are position-invariant: they de-
+scribe how each body part moves, but not where in the scene
+this happens. Hence, we design a motion-environment en-
+coder that tightly interacts with the input motion, see Fig. 3.
+The motion-environment encoder takes three inputs: joint
+positions in the scene and part motion tokens {zk}, which
+together build the query tokens, and a point cloud sampled
+around the motion trajectory.
+Point Encoding. First, given the global scene point cloud,
+we sample points around the user’s trajectory. We sample
+8,192 points within 5 m of the trajectory. 70% are drawn
+uniformly to retain the room layout, and 30% with proba-
+bility ∝exp(−d/σ), where d is the distance to the closest
+body joint of the window and σ=1 m. This concentrates
+resolution where the interaction takes place. We encode the
+sampled point cloud Ps using Point Transformer V3 [65] to
+Motion-Environment Encoder
+24 queries = 6 anchors × 4 time slices
+slice 1
+slice 2
+slice 3
+slice 4
+pelvis
+head
+L wrist
+R wrist
+q
+L ankle
+R ankle
+time
+one query (R wrist)
+what
+part token of the arm, from the
+Part VAE
+where
+pelvis-relative position, velocity,
+height above ﬂoor
+id
+learned anchor + slice
+embedding
+hand
+wrists only: PointNet on 32 scan
+points within 30 cm
+scene point cloud
+8,192 points within 5 m of the path:
+70% uniform, 30% close to the joints
+PTv3
+scene tokens + positions
+geometry-biased
+cross-attention × 2
+attention of R wrist
+scene points close to the joint
+receive more attention
+24 queries
+24 motion-environment tokens
++ self-attention
+to GPT-2
+contact head
+wrist tokens, BCE
+Figure 3. The Motion-environment encoder captures the motion-
+scene interaction. Query tokens capture what the body part does
+and where it is, and attend to PTv3 scene tokens through geometry-
+biased cross-attention layers, favoring closer scene points.
+obtain M scene tokens sm and their 3D positions cm:
+{(sm, cm)}M
+m=1 = PTV3(Ps).
+Motion-Environment Attention. To capture the dynamics
+between the motion and the environment, we construct a
+set of motion-conditioned query tokens that attend to the
+scene tokens. Each query token allows to retrieve scene
+information relevant to both what the body part does and
+where it moves.
+We divide the motion window into S = 4 equal temporal
+segments and construct one query per body part and segment.
+Each body part is represented by an anchor joint: the pelvis,
+head, left/right wrist, or ankles. For each anchor a and seg-
+ment s, we compute the mean scene-space position pa,s and
+a kinematic descriptor ga,s containing its pelvis-relative po-
+sition, velocity, and height above the floor. We combine the
+position-based descriptor with the corresponding semantic
+4
+
+
+part motion token zk(a) to form the query token:
+qa,s = MLP
+(︁
+[ Wzk(a) ; MLP(ga,s) ]
+)︁
++ ea + es,
+(4)
+where ea and es are learned anchor and slice embeddings.
+Hand contact requires additional fidelity. For wrist queries,
+we additionally encode the nearest 32 scan points within
+30 cm using PointNet [46] and add the resulting local feature
+to the query.
+Geometry-biased attention. Points in the environment that
+are close to the motion are typically more relevant. There-
+fore, during the cross-attention between query tokens and
+the scene a geometric attention bias is added. It depends on
+the 3D offset between scene token position cm and anchor
+point pa,s, i.e. δa,s,m = cm −pa,s:
+ℓa,s,m = q⊤
+a,skm
+√
+d
++ MLP
+(︁
+γ(δa,s,m)
+)︁
+−λ ∥δa,s,m∥
+τa
+, (5)
+where γ is a Fourier encoding and τa is an anchor-specific
+radius e.g. 0.3 m for the hands, 1.5 m for the pelvis. The
+distance term gives each anchor a soft locality prior, which
+the network can relax through the learnable λ and the zero-
+initialized MLP. After two such cross-attention layers and
+one self-attention layer across all queries, the 6×4=24 to-
+kens are projected to the LM dimensionality.
+Contact supervision. To ground the hand tokens in phys-
+ical interaction, a linear head on each wrist token predicts
+whether the hand touches the scene in that slice. The auxil-
+iary task is trained with a binary cross-entropy loss (λc=0.1).
+3.6. Training Procedure
+We extend the three-stage training schedule of Mo-
+tionGPT3 [82], adding environment-conditioned captioning
+and a final preference-optimization stage. In environment-
+conditioned captions, the part motion tokens and the en-
+vironment tokens are each enclosed by their own delim-
+iters, e.g. “Describe the person’s actions in the environment
+<soe> E <eoe> based on this motion <som> M <eom>”.
+The part-aware VAE remains frozen throughout, and the
+model is trained autoregressively on next-token prediction.
+The training objective combines text cross-entropy, the aux-
+iliary motion diffusion loss, and hand-contact supervision:
+L = λCELCE(y, ˆy) + λdiffLdiff + λcLcontact.
+(6)
+Stage 1 pretrains the motion branch through text-to-motion
+generation with the language branch frozen. Stage 2 re-
+tains the frozen language branch and introduces the multi-
+task objectives of MotionGPT3, extended with environment-
+conditioned captioning and joint training of the motion–
+environment encoder. Stage 3 unfreezes the language branch
+for joint instruction fine-tuning at a reduced learning rate.
+The resulting model initializes preference optimization and
+serves as its reference policy πref. Full training details are
+provided in Sec. C.1.
+3.6.1. DPO with Claim-Accounted Pairs
+After instruction tuning, the model often samples a better
+caption than it decodes greedily. We therefore post-train
+the language model with DPO [48] on pairs built from its
+own samples. For 20k training windows, an LLM judge
+(Qwen3-32B [55]) scores the greedy caption and the 8 sam-
+ples against the reference caption, and the best and the worst
+candidate form a preference pair.
+Claim-accounted pair selection. A reference caption names
+only part of what happens in a window, so the judge can nei-
+ther confirm nor penalize additional events. Standard DPO
+exploits this gap: captions grow longer and append plausible
+but unverified events, see Sec. 4.2. In text domains, such
+claims can be checked against a knowledge source [33, 57],
+for a motion caption, the only evidence is its incomplete ref-
+erence. Claim-accounted pair selection (CAP) therefore adds
+the other samples of the same window as a second source of
+evidence, inspired by sampling-based consistency [40, 63].
+The judge splits each candidate into claims and counts those
+that the reference supports, those that contradict it (ncontra),
+those that are absent from the reference but shared by at
+least three candidates (nshared), and additional events with-
+out any support (nextra). It also flags captions that contradict
+themselves or are not understandable as inconsistent. Each
+candidate is scored as
+s = o + 0.5 min(3, nshared) −nextra −ncontra
+−3 · 1[inconsistent],
+(7)
+where o is the judge’s overall score. This reward setup
+prefers captions that are supported by others and non-
+conflicting, often the case for shorter captions. To mitigate
+the reduction in verbosity, we introduce length matching: the
+rejected caption is the lowest-scoring candidate within ±5
+words of the chosen one, so that a pair carries less length
+signal and DPO learns which claims to make rather than how
+many. CAP changes only the pair selection, not the DPO
+objective. We provide all details in Section C.3.
+4. Evaluation
+We evaluate Allo3DLM on the Nymeria dataset [39], mea-
+suring its ability to generate motion narrations grounded in a
+static 3D environment. Nymeria provides human-annotated
+captions covering atomic actions, arm and leg movements,
+and body postures, alongside body motion (converted to
+SMPL), egocentric videos, and environment point clouds.
+We reserve 20% of scenes for testing, with training, valida-
+tion, and test partitions disjoint at the scene and sequence
+levels. Test environments are unseen during training. In total,
+approximately 60,000 windows are used for evaluation.
+We compare Allo3DLM with video-based methods
+Ego4o [62], Ego3DLM [3], and zero-shot Qwen3-VL-
+8B [4, 5, 55]. All models are trained on the same data and
+5
+
+
+Table 1. Allo3DLM outperforms all baselines on the Nymeria test set, without having access to video at inference time. #Words is the mean
+caption length (ground truth: 27.6 words). The LLM judge (Gemma-4-31B-it, listwise) rates Overall on a 1–10 scale and correctness and
+coverage on a 1–5 scale. Mean rank is computed over the 4 jointly ranked candidates. Best results are in bold, second best are underlined.
+Language metrics
+LLM judge
+Method
+Video-free BERT-F1↑
+CIDEr↑
+BLEU-4↑
+ROUGE-L↑
+#Words
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Qwen3-VL
+✗
+0.188
+0.105
+0.070
+0.278
+22.8
+3.50
+2.90
+2.41
+2.27
+Ego4o
+✗
+0.321
+0.434
+0.185
+0.409
+29.8
+5.94
+1.90
+3.70
+3.57
+Ego3DLM
+✗
+0.293
+0.397
+0.176
+0.394
+27.1
+5.53
+2.06
+3.47
+3.40
+Allo3DLM (ours)
+✓
+0.340
+0.457
+0.186
+0.417
+22.6
+6.01
+1.86
+3.93
+3.45
+adapted to receive human motion directly. Qwen3-VL is not
+fine-tuned but gets an additional caption from a plain motion-
+to-text model, for more details see Sec. D. Importantly, all
+baselines have access to online egocentric videos, whereas
+Allo3DLM uses only human motion and the static scene
+scan. Environment-aware motion captioning focuses on in-
+teractions with the static environment, rather than portable
+objects that cannot be inferred from a pre-scanned point
+cloud, such as a phone being grabbed or a knife being held.
+Since 35% of Nymeria’s captions describe such interactions,
+we evaluate on a static variant of its test split, replacing these
+references with generic descriptions; see Sec. E.1 for details.
+4.1. Evaluation Protocol
+We
+report
+language-based
+metrics,
+BLEU,
+CIDEr,
+ROUGE-L, and BERT-F1. These metrics can capture seman-
+tic and lexical similarities between predicted and ground-
+truth captions. However, they fail to give credit to captions
+that focus on a different aspect than the ground-truth caption,
+i.e. "leaving the kitchen" vs. "entering the living room".
+Therefore, we extend the language metrics with reference-
+based LLM assessment, and human evaluation grounded in
+rendered motion and scene geometry.
+4.1.1. LLM-Based Assessment
+The language-based metrics are complemented by an LLM
+judge that grades and ranks the generated caption candidates.
+For each test instance, the judge receives grading instructions
+including eight grading examples, the ground-truth caption,
+and captions from all evaluated methods in randomized order.
+The judge scores each candidate caption for correctness,
+coverage, specificity, and overall quality using a rubric [29,
+73], and ranks the candidates.
+Unlike lexical-overlap metrics, the judge can account for
+semantic equivalence or differences in wording or emphasis.
+It can also reward plausible details that are not explicitly
+covered by the ground-truth caption, e.g. GT: “The person
+is running forward” vs. pred: “The person is swinging both
+arms while running forward”.
+However, because it has no access to the underlying mo-
+tion or scene geometry, its assessment is limited to infor-
+mation supported by the reference caption and cannot fully
+rule out details that are not covered by the GT caption or
+hallucinations. Errors involving the static scene are penal-
+ized, while mentions of dynamic handheld objects are neither
+rewarded nor penalized.
+To mitigate potential LLM family bias associated with
+DPO, we use Gemma-4-31B [54] as the test-time judge. The
+complete prompt, scoring rubric, and decoding settings are
+provided in the Supplementary Material (Sec. E.2).
+4.1.2. Human Evaluation
+Annotators assess candidate narrations against rendered mo-
+tion in the static environment, complementing language-
+based metrics and LLM assessment that rely on potentially
+incomplete ground-truth captions. For each motion win-
+dow, annotators rate all candidate captions on an anchored
+1–7 overall-quality scale, yielding a ranking. Captions are
+anonymized and presented in randomized order, with stan-
+dardized renderings and annotation instructions.
+Suppl.
+Fig. 10 shows the annotation interface. The full evaluation
+protocol is provided in Sec. E.3. We also include ground-
+truth captions as an annotation-quality check. Eight an-
+notators evaluated 1,440 captions from Ego4o, Ego3DLM,
+Allo3DLM, and Allo3DLM without DPO/CAP DPO.
+4.2. Quantitative Results
+Allo3DLM outperforms all video-based baselines on stan-
+dard language metrics despite having no access to egocentric
+video at inference time, see Tab. 1. Compared with the
+strongest baseline, Ego4o, Allo3DLM improves BERT-F1
+by +5.9% and CIDEr from 0.434 to 0.457 (+5.3%), with
+smaller gains in BLEU-4 and ROUGE-L. It also achieves
+the highest overall LLM-judge score (+0.07) and lowest
+mean rank, while improving correctness by +6.2%. Ego4o
+retains the highest coverage score (3.57 vs. 3.45), but pro-
+duces longer captions on average (+7.2 words). Together,
+these results demonstrate that Allo3DLM generates accurate
+motion descriptions in static environments without relying
+on video at inference time. For more results, see Sec. B.1.
+Human evaluation supports these findings, see Tab. 2.
+Allo3DLM achieves the highest overall rating with +0.208
+over Ego4o and lowest mean rank, outperforming all base-
+lines. These results align with the language-metrics and
+6
+
+
+Table 2. Human evaluation ranks different models against each
+other. Models are scored 1–7. Allo3DLM receives the best scores.
+Method
+Video-free
+Overall↑
+Mean rank↓
+Ego4o
+✗
+4.342
+2.304
+Ego3DLM
+✗
+4.183
+2.379
+Allo3DLM (ours) w/o DPO
+✓
+4.392
+2.292
+Allo3DLM (ours) w/o CAP DPO
+✓
+4.500
+2.221
+Allo3DLM (ours)
+✓
+4.550
+2.188
+Table 3. Scene encoder ablations show that each component im-
+proves the model’s performance. No DPO was used. Separate
+5-way judge call.
+Model
+Judge↑
+CIDEr↑
+BERT-F1↑
+Ours (full)
+5.80
+0.444
+0.336
+w/o environment
+−1.38
+−0.080
+−0.040
+w/o motion-environment enc.
+−0.13
+−0.027
+−0.010
+w/o temporal slices
+−0.12
+−0.010
+−0.004
+w/o geometric bias
+−0.10
+−0.020
+−0.007
+judge scores, showing that Allo3DLM produces better cap-
+tions than the baselines.
+4.3. Qualitative Results
+We present qualitative results in Fig. 4, the supplementary
+material Sec. A.1, and the accompanying video. Figure 4
+shows that Allo3DLM generates captions that closely de-
+scribe the interaction between body motion and the envi-
+ronment, identifying relevant rooms, furniture, and motion
+characteristics. It grounds actions in scene context, interpret-
+ing arm movements near a drawer as opening and closing
+it. Standard DPO increases coverage by producing longer
+captions, while CAP DPO mitigates this tendency, yielding
+concise, precise descriptions without omitting key details.
+4.4. Ablation Studies
+We evaluate the contribution of each component in Tab. 3.
+Replacing the motion-environment encoder with a standard
+encoder, which appends joint positions over time as points
+to the scene scan and reads out tokens using learned global
+queries, reduces Judge by 0.13, CIDEr by 0.027, and BERT-
+F1 by 0.010. This highlights the benefit of explicitly model-
+ing motion-environment interactions.
+Using a single temporal slice instead of multiple slices
+reduces Judge score by 0.12, showing the importance of pre-
+serving when and where motion occurs in the environment.
+Geometry-biased attention further improves performance
+by encouraging attention to nearby scene elements. Re-
+moving this bias reduces language metrics and Judge score
+by 0.10. As shown in Suppl. Fig. 6, without this bias,
+query tokens may attend to points and objects far from the
+corresponding body part, potentially introducing irrelevant
+context. Removing environment tokens causes the largest
+performance drop across all metrics: 1.38 in Judge, 0.080
+in CIDEr, and 0.040 in BERT-F1. This underscores the
+importance of scene context for grounded motion narration.
+4.5. Preference Optimization
+We investigate the effects of CAP DPO in Tab. 4. Allo3DLM
+utilizing CAP achieves the highest BERT-F1, CIDEr, and
+LLM-judged correctness among the variants. Compared
+with no DPO, standard DPO increases the overall judge
+score by 0.38 and coverage by 0.22, but produces longer
+captions (+2.7 words) with more repetitions, clauses, and
+motion verbs (Suppl. Tab. 13). These gains come with lower
+language-metric scores and more unsupported content: con-
+tradicting claims with the ground truth increase from 0.521
+to 0.537 per caption, and unverifiable added actions increase
+from 0.32 to 0.38 per caption, see details in Sec. B.2. The
+percentage of verifiable motion claims refuted by body kine-
+matics also increases from 6.8% to 7.0%. Qualitative inspec-
+tion suggests that some additional clauses contain plausible
+but unsupported details that the judge cannot readily refute.
+CAP DPO mitigates this drift and produces shorter and
+more precise captions. Compared with standard DPO, it
+improves CIDEr by 9.6% and correctness by 0.11, while
+reducing contradictions by 14.0%, unverifiable actions by
+36.8%, and kinematically refuted claims from 7.0% to 5.8%.
+Although its shorter captions receive lower coverage and
+overall judge scores, human annotators slightly prefer CAP
+DPO in both overall rating and mean rank (Tab. 2). These
+results support claim-accounted pair selection as a means of
+improving caption precision and reducing unsupported con-
+tent, rather than maximizing judge scores through broader
+coverage. Further results are provided in Sec. B.4.
+5. Discussion
+Our results suggest that explicit motion-environment ground-
+ing can compensate for the absence of online egocentric
+video. Video-based baselines receive richer online observa-
+tions, including dynamic visual details, whereas Allo3DLM
+receives only body motion and relies on a previously ac-
+quired static point cloud for scene context. Nevertheless,
+it exceeds or matches these baselines on static-scene cap-
+tioning. Removing scene input degrades performance, and
+the ablation without the motion-environment encoder shows
+that explicitly modeling motion-environment interactions
+provides benefits beyond access to scene context alone.
+Allo3DLM is particularly strong at describing leg motion
+(Sec. B.1), which is often occluded or outside the egocentric
+camera’s field of view. This highlights the benefits point
+clouds may have over FOV-limited video-based approaches
+for motion-environment understanding and offers a promis-
+ing basis for wearable assistance in known environments
+when online video is unavailable or undesirable.
+7
+
+
+GT
+The person is standing and slightly leaning forward towards the bathroom sink with
+his right hand holding the surface of the sink and then leaning further using his left
+hand he opens the bathroom sink cabinet and drawer.
+The person is walking in the bedroom. The person turns to the left and sits on the bed
+then lies on the bed.
+Ego4o
+The person is leaning forward while standing in the bedroom as he opens and closes
+the drawer using his left hand, then opens and closes the drawer on the other side of
+the counter using his right hand.
+The person is walking in the bedroom, then he turns right and sits on the bed with
+both feet on the floor.
+Ours + DPO
+The person is leaning forward while standing in front of the bathroom sink as he
+opens and closes the bathroom drawer with his left hand, and then straightens up.
+The person then slightly leans to the left as he holds on the bathroom drawer with his
+right hand.
+The person is walking forward in the bedroom, then she turns to her left and sits on
+the bed. The person lies down on the bed, then she leans forward as she sits on the
+bed with both hands on the bed.
+Ours + CAP DPO The person is leaning forward while standing in front of the bathroom sink as he
+opens and closes the bathroom drawer using his left hand.
+The person is walking forward in the bedroom, then she turns to her left and sits on
+the bed.
+Figure 4. Qualitative comparison on two static-scene atomic-action windows. Body poses are shown from early (blue) to late (orange).
+Phrases consistent with the ground truth are shown in green, contradictions in red; uncoloured phrases are not covered by the ground truth.
+Table 4. Ablation of CAP DPO. CAP improves language scores and correctness, and reduces claims that contradict the human annotations
+(Contr., per caption), added actions that the annotations neither support nor contradict (Unv. act., per caption), and motion claims refuted by
+the body kinematics (Refuted, % of checked claims). Results from a separate judge call with the three variants.
+Language
+LLM judge
+Claim audit
+Kinematic
+Method
+BERT-F1↑CIDEr↑
+#Words
+Overall↑
+Correctness↑Coverage↑
+Contr.↓Unv. act.↓
+Refuted↓
+Allo3DLM
+0.340
+0.457
+22.6
+5.66
+3.80
+3.27
+0.462
+0.24
+5.8%
+w/o CAP
+0.332
+0.417
+28.3
+5.93
+3.69
+3.58
+0.537
+0.38
+7.0%
+w/o DPO
+0.336
+0.444
+25.6
+5.55
+3.59
+3.36
+0.521
+0.32
+6.8%
+Without access to online videos, Allo3DLM focuses on
+static motion-environment interactions. It performs well on
+captions that describe motion in a static environment and
+were not rewritten, outperforming Ego4o by 0.29 in judge
+score (Suppl. Tab. 18). Its slightly lower performance on cap-
+tions requiring rewriting reflects a harder setting. Although
+the references are rewritten to focus on static interactions,
+the underlying activities can still involve dynamic details that
+are ambiguous from motion and a static scan alone. Errors in-
+clude confusing picking up an object with placing hands on a
+table, or interacting with a pot or pan with operating the stove.
+Static scans cannot reveal currently manipulated objects or
+subsequent scene changes, whereas video-based methods can
+observe these cues directly. Retaining the rewritten captions
+makes the evaluation conservative rather than restricting it to
+interactions fully observable by Allo3DLM. Its stronger per-
+formance on naturally static interactions therefore highlights
+its ability to understand motion–environment interactions,
+while the rewritten subset exposes the limitations of relying
+on previously acquired scene context.
+Future work could investigate complementary wearable
+sensing modalities, including IMUs [31], microphones [41],
+electromagnetic sensing [30], EMG [51], and tactile sen-
+sors [38] to extend motion and scene context with object
+interactions that are ambiguous from body motion alone. In-
+tegrating such cues could extend environment-aware motion
+understanding to dynamic-object interactions while retaining
+operation without online video.
+6. Conclusion
+We presented Allo3DLM, a method for environment-aware
+motion captioning that replaces online egocentric video with
+a static, pre-scanned 3D scene. On Nymeria, Allo3DLM
+outperforms video-based baselines in static environment-
+aware motion captioning, achieving higher overall LLM-
+judge scores, language metrics, and human ratings without
+online egocentric video. Its motion-environment encoder
+anchors motion-conditioned queries in the scene, capturing
+what each body part does and where. Claim-accounted pair
+selection in DPO increases correctness by 0.21 over training
+without DPO and reduces unsupported claims.
+These results show that body motion and a one-time scan
+can support accurate narration of motion–environment inter-
+actions in static scenes.
+8
+
+
+7. LLM Usage Statement
+This work utilized LLMs (Claude Code and ChatGPT) to
+accelerate code development, helping to replicate baselines,
+run experiments, and refine figures, text, and sentences.
+Further, self-hosted LLMs (Gemma 4 and Qwen3) served
+as judges for preference-pair selection and evaluation.
+References
+[1] SPECS | AR Glasses — specs.com.
+https://www.
+specs.com/. [Accessed 03-11-2026]. 1
+[2] Rayan Armani, Changlin Qian, Jiaxi Jiang, and Christian
+Holz. Ultra inertial poser: Scalable motion capture and track-
+ing from sparse inertial sensors and ultra-wideband ranging.
+In ACM SIGGRAPH 2024 Conference Papers, pages 1–11,
+2024. 2
+[3] Yujin Bae, Jaewoo Jeong, Hyeonseong Kim, and Kuk-Jin
+Yoon. Ego-human motion prediction with 3D-aware LLM.
+In European Conference on Computer Vision, pages 20–39.
+Springer, 2026. 1, 2, 3, 5, 11
+[4] Jinze Bai, Shuai Bai, Shusheng Yang, Shijie Wang, Sinan Tan,
+Peng Wang, Junyang Lin, Chang Zhou, and Jingren Zhou.
+Qwen-VL: A versatile vision-language model for understand-
+ing, localization, text reading, and beyond. arXiv preprint
+arXiv:2308.12966, 2023. 3, 5
+[5] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang Gao,
+Chunjiang Ge, Wenbin Ge, Zhifang Guo, Qidong Huang,
+Jie Huang, Fei Huang, Binyuan Hui, Shutong Jiang, Zhao-
+hai Li, Mingsheng Li, Mei Li, Kaixin Li, Zicheng Lin, Jun-
+yang Lin, Xuejing Liu, Jiawei Liu, Chenglong Liu, Yang Liu,
+Dayiheng Liu, Shixuan Liu, Dunjie Lu, Ruilin Luo, Chenxu
+Lv, Rui Men, Lingchen Meng, Xuancheng Ren, Xingzhang
+Ren, Sibo Song, Yuchong Sun, Jun Tang, Jianhong Tu, Jian-
+qiang Wan, Peng Wang, Pengfei Wang, Qiuyue Wang, Yux-
+uan Wang, Tianbao Xie, Yiheng Xu, Haiyang Xu, Jin Xu,
+Zhibo Yang, Mingkun Yang, Jianxin Yang, An Yang, Bowen
+Yu, Fei Zhang, Hang Zhang, Xi Zhang, Bo Zheng, Humen
+Zhong, Jingren Zhou, Fan Zhou, Jing Zhou, Yuanzhi Zhu,
+and Ke Zhu. Qwen3-VL technical report. arXiv preprint
+arXiv:2511.21631, 2025. 5, 12
+[6] Alex Brandes, Haig Conti Georges Sajelian, Manthan Pa-
+tel, Dominik Hollidt, Chenhao Li, Matthias Heyrman, Oliver
+Hausdoerfer, Manuel Kaufmann, Xi Wang, Jonas Frey, An-
+gela P. Schoellig, Christian Holz, Marc Pollefeys, and Marco
+Hutter. EgoHTR: Egocentric 4D demonstrations of human
+terrain traversal. arXiv preprint arXiv:2607.13472, 2026. 1, 2
+[7] Ling-Hao Chen, Shunlin Lu, Ailing Zeng, Hao Zhang,
+Benyou Wang, Ruimao Zhang, and Lei Zhang. MotionLLM:
+Understanding human behaviors from human motions and
+videos. IEEE Transactions on Pattern Analysis and Machine
+Intelligence, 2025. 2
+[8] Sijin Chen, Xin Chen, Chi Zhang, Mingsheng Li, Gang Yu,
+Hao Fei, Hongyuan Zhu, Jiayuan Fan, and Tao Chen. LL3DA:
+Visual interactive instruction tuning for omni-3D understand-
+ing, reasoning, and planning. In 2024 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+26418–26428. IEEE, 2024. 3
+[9] Xin Chen, Biao Jiang, Wen Liu, Zilong Huang, Bin Fu, Tao
+Chen, and Gang Yu. Executing your commands via motion
+diffusion in latent space. In 2023 IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+18000–18010. IEEE, 2023. 2, 9
+[10] Yue Chen, Xingyu Chen, Yuxuan Xue, Anpei Chen, Yuliang
+Xiu, and Gerard Pons-Moll. Human3R: Everyone everywhere
+all at once. In International Conference on Learning Repre-
+sentations, pages 42584–42613, 2026. 2
+[11] Yuming Du, Robin Kips, Albert Pumarola, Sebastian Starke,
+Ali Thabet, and Artsiom Sanakoyeu. Avatars grow legs: Gen-
+erating smooth human motion from sparse tracking inputs
+with diffusion model. In 2023 IEEE/CVF Conference on Com-
+puter Vision and Pattern Recognition (CVPR), pages 481–490.
+IEEE, 2023. 2
+[12] Jakob Engel, Kiran Somasundaram, Michael Goesele, Al-
+bert Sun, Alexander Gamino, Andrew Turner, Arjang Talat-
+tof, Arnie Yuan, Bilal Souti, Brighid Meredith, Cheng Peng,
+Chris Sweeney, Cole Wilson, Dan Barnes, Daniel DeTone,
+David Caruso, Derek Valleroy, Dinesh Ginjupalli, Duncan
+Frost, Edward Miller, Elias Mueggler, Evgeniy Oleinik, Fan
+Zhang, Guruprasad Somasundaram, Gustavo Solaira, Harry
+Lanaras, Henry Howard-Jenkins, Huixuan Tang, Hyo Jin
+Kim, Jaime Rivera, Ji Luo, Jing Dong, Julian Straub, Kevin
+Bailey, Kevin Eckenhoff, Lingni Ma, Luis Pesqueira, Mark
+Schwesinger, Maurizio Monge, Nan Yang, Nick Charron,
+Nikhil Raina, Omkar Parkhi, Peter Borschowa, Pierre Moulon,
+Prince Gupta, Raul Mur-Artal, Robbie Pennington, Sachin
+Kulkarni, Sagar Miglani, Santosh Gondi, Saransh Solanki,
+Sean Diener, Shangyi Cheng, Simon Green, Steve Saari-
+nen, Suvam Patra, Tassos Mourikis, Thomas Whelan, Tripti
+Singh, Vasileios Balntas, Vijay Baiyya, Wilson Dreewes, Xi-
+aqing Pan, Yang Lou, Yipu Zhao, Yusuf Mansour, Yuyang
+Zou, Zhaoyang Lv, Zijian Wang, Mingfei Yan, Carl Ren,
+Renzo De Nardi, and Richard Newcombe.
+Project Aria:
+A new tool for egocentric multi-modal AI research. arXiv
+preprint arXiv:2308.13561, 2023. 1, 3
+[13] Anisha Gunjal, Anthony Wang, Elaine Lau, Vaskar Nath,
+Yunzhong He, Bing Liu, and Sean Hendryx.
+Rubrics as
+rewards: Reinforcement learning beyond verifiable domains.
+In International Conference on Learning Representations,
+pages 127924–127945, 2026. 3
+[14] Chuan Guo, Shihao Zou, Xinxin Zuo, Sen Wang, Wei Ji,
+Xingyu Li, and Li Cheng. Generating diverse and natural 3D
+human motions from text. In Proceedings of the IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 5152–5161, 2022. 2, 3, 9, 12
+[15] Chuan Guo, Xinxin Zuo, Sen Wang, and Li Cheng. TM2T:
+Stochastic and tokenized modeling for the reciprocal genera-
+tion of 3D human motions and texts. In European conference
+on computer vision, pages 580–597. Springer, 2022. 1, 2
+[16] Vladimir Guzov, Aymen Mir, Torsten Sattler, and Gerard
+Pons-Moll. Human POSEitioning system (HPS): 3D human
+pose estimation and self-localization in large scenes from
+body-mounted sensors. In 2021 IEEE/CVF Conference on
+9
+
+
+Computer Vision and Pattern Recognition (CVPR), pages
+4316–4327. IEEE, 2021. 2
+[17] Vladimir Guzov, Yifeng Jiang, Fangzhou Hong, Gerard Pons-
+Moll, Richard Newcombe, C Karen Liu, Yuting Ye, and
+Lingni Ma. HMD2: Environment-aware motion generation
+from single egocentric head-mounted device. In 2025 Inter-
+national Conference on 3D Vision (3DV), pages 1394–1405.
+IEEE, 2025. 2
+[18] Dominik Hollidt, Paul Streli, Jiaxi Jiang, Yasaman Haghighi,
+Changlin Qian, Xintong Liu, and Christian Holz. EgoSim:
+An egocentric multi-view simulator and real dataset for body-
+worn cameras during motion and activity. Advances in Neural
+Information Processing Systems, 37:106607–106627, 2024. 2
+[19] Dominik Hollidt, Tommaso Bendinelli, and Christian Holz.
+Ultra diffusion poser: Diffusion-based human motion track-
+ing from sparse inertial sensors and ranging-based between-
+sensor distances. In Proceedings of the IEEE/CVF Conference
+on Computer Vision and Pattern Recognition (CVPR), pages
+7036–7046, 2026. 2
+[20] Fangzhou Hong, Vladimir Guzov, Hyo Jin Kim, Yuting Ye,
+Richard Newcombe, Ziwei Liu, and Lingni Ma. EgoLM:
+Multi-modal language model of egocentric motions.
+In
+2025 IEEE/CVF Conference on Computer Vision and Pat-
+tern Recognition (CVPR), pages 5344–5354. IEEE, 2025. 1,
+2, 3
+[21] Yining Hong, Haoyu Zhen, Peihao Chen, Shuhong Zheng,
+Yilun Du, Zhenfang Chen, and Chuang Gan. 3D-LLM: In-
+jecting the 3D world into large language models. Advances
+in Neural Information Processing Systems, 36:20482–20494,
+2023. 3
+[22] Yinghao Huang, Manuel Kaufmann, Emre Aksan, Michael J
+Black, Otmar Hilliges, and Gerard Pons-Moll. Deep iner-
+tial poser: Learning to reconstruct human pose from sparse
+inertial measurements in real time. ACM Transactions on
+Graphics (TOG), 37(6):1–15, 2018. 2
+[23] Biao Jiang, Xin Chen, Wen Liu, Jingyi Yu, Gang Yu, and
+Tao Chen. MotionGPT: Human motion as a foreign lan-
+guage. Advances in Neural Information Processing Systems,
+36:20067–20079, 2023. 2
+[24] Hao Jiang and Kristen Grauman. Seeing invisible poses:
+Estimating 3D body pose from egocentric video. In 2017
+IEEE Conference on Computer Vision and Pattern Recogni-
+tion (CVPR), pages 3501–3509. IEEE, 2017. 2
+[25] Jiaxi Jiang, Paul Streli, Huajian Qiu, Andreas Fender, Larissa
+Laich, Patrick Snape, and Christian Holz. AvatarPoser: Ar-
+ticulated full-body pose tracking from sparse motion sensing.
+In European conference on computer vision, pages 443–460.
+Springer, 2022. 2
+[26] Jiaxi Jiang, Paul Streli, Manuel Meier, and Christian Holz.
+EgoPoser: Robust real-time egocentric pose estimation from
+sparse and intermittent observations everywhere. In European
+Conference on Computer Vision, pages 277–294. Springer,
+2024. 2
+[27] Wenjun Jiang, Hongfei Xue, Chenglin Miao, Shiyang Wang,
+Sen Lin, Chong Tian, Srinivasan Murali, Haochen Hu, Zhi
+Sun, and Lu Su. Towards 3D human pose construction using
+wifi. In Proceedings of the 26th Annual International Confer-
+ence on Mobile Computing and Networking, New York, NY,
+USA, 2020. Association for Computing Machinery. 2
+[28] Yifeng Jiang, Yuting Ye, Deepak Gopinath, Jungdam Won,
+Alexander W Winkler, and C Karen Liu. Transformer inertial
+poser: Real-time human motion reconstruction from sparse
+IMUs with simultaneous terrain generation. In SIGGRAPH
+Asia 2022 Conference Papers, pages 1–9, 2022. 2
+[29] Seungone Kim, Jay Shin, Yejin Cho, Joel Jang, Shayne Long-
+pre, Hwaran Lee, Sangdoo Yun, Ryan S. Shin, Sungdong
+Kim, James Thorne, and Minjoon Seo. Prometheus: Inducing
+fine-grained evaluation capability in language models. In
+International Conference on Learning Representations, pages
+29927–29962, 2024. 6
+[30] Gierad Laput, Chouchang Yang, Robert Xiao, Alanson Sam-
+ple, and Chris Harrison. EM-Sense: Touch recognition of
+uninstrumented, electrical and electromechanical objects. In
+Proceedings of the 28th annual ACM symposium on user
+interface software & technology, pages 157–166, 2015. 8
+[31] Gierad Laput, Robert Xiao, and Chris Harrison. ViBand:
+High-fidelity bio-acoustic sensing using commodity smart-
+watch accelerometers. In Proceedings of the 29th Annual Sym-
+posium on User Interface Software and Technology, pages
+321–333, New York, NY, USA, 2016. Association for Com-
+puting Machinery. 8
+[32] Zhe Li, Weihao Yuan, Yisheng He, Lingteng Qiu, Shenhao
+Zhu, Xiaodong Gu, Weichao Shen, Yuan Dong, Zilong Dong,
+and Laurence Yang. LaMP: Language-motion pretraining
+for motion generation, retrieval, and captioning. In Interna-
+tional Conference on Learning Representations, pages 84238–
+84250, 2025. 1, 2
+[33] Sheng-Chieh Lin, Luyu Gao, Barlas Oguz, Wenhan Xiong,
+Jimmy Lin, Wen-tau Yih, and Xilun Chen.
+FLAME:
+Factuality-aware alignment for large language models. Ad-
+vances in Neural Information Processing Systems, 37:115588–
+115614, 2024. 3, 5
+[34] Haotian Liu, Chunyuan Li, Qingyang Wu, and Yong Jae Lee.
+Visual instruction tuning. In Advances in Neural Information
+Processing Systems, pages 34892–34916, 2023. 3
+[35] Wei Liu, Yang Bai, Chengcheng Han, Rongxiang Weng, Jun
+Xu, Xuezhi Cao, Jingang Wang, and Xunliang Cai. Length de-
+sensitization in direct preference optimization. arXiv preprint
+arXiv:2409.06411, 2024. 3
+[36] Zhizheng Liu, Joe Lin, Wayne Wu, and Bolei Zhou. Joint
+optimization for 4D human-scene reconstruction in the wild.
+In International Conference on Learning Representations,
+pages 155959–155977, 2026. 2
+[37] Mingshuang Luo, Ruibing Hou, Zhuo Li, Hong Chang, Zimo
+Liu, Yaowei Wang, and Shiguang Shan. M3GPT: An ad-
+vanced multimodal, multitask framework for motion com-
+prehension and generation. Advances in Neural Information
+Processing Systems, 37:28051–28077, 2024. 1, 2
+[38] Yiyue Luo, Yunzhu Li, Pratyusha Sharma, Wan Shou, Kui Wu,
+Michael Foshey, Beichen Li, Tomás Palacios, Antonio Tor-
+ralba, and Wojciech Matusik. Learning human–environment
+interactions using conformal tactile textiles. Nature Electron-
+ics, 4(3):193–201, 2021. 8
+[39] Lingni Ma, Yuting Ye, Fangzhou Hong, Vladimir Guzov,
+Yifeng Jiang, Rowan Postyeni, Luis Pesqueira, Alexander
+10
+
+
+Gamino, Vijay Baiyya, Hyo Jin Kim, Kevin Bailey, David S.
+Fosas, C. Karen Liu, Ziwei Liu, Jakob Engel, Renzo De Nardi,
+and Richard Newcombe. Nymeria: A massive collection of
+multimodal egocentric daily motion in the wild. In European
+Conference on Computer Vision, pages 445–465. Springer,
+2024. 1, 2, 3, 5, 12
+[40] Potsawee Manakul, Adian Liusie, and Mark Gales. Self-
+CheckGPT: Zero-resource black-box hallucination detection
+for generative large language models. In Proceedings of the
+2023 conference on empirical methods in natural language
+processing, pages 9004–9017, 2023. 2, 3, 5
+[41] Vimal Mollyn, Karan Ahuja, Dhruv Verma, Chris Harrison,
+and Mayank Goel. SAMoSA: Sensing activities with motion
+and subsampled audio. Proceedings of the ACM on Interac-
+tive, Mobile, Wearable and Ubiquitous Technologies, 6(3):
+1–19, 2022. 8
+[42] Vimal Mollyn, Riku Arakawa, Mayank Goel, Chris Harrison,
+and Karan Ahuja. IMUPoser: Full-body pose estimation
+using IMUs in phones, watches, and earbuds. In Proceedings
+of the 2023 CHI Conference on Human Factors in Computing
+Systems, pages 1–12, 2023. 2
+[43] Evonne Ng, Donglai Xiang, Hanbyul Joo, and Kristen Grau-
+man. You2Me: Inferring body pose in egocentric video via
+first and second person interactions. In 2020 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 9887–9897. IEEE, 2020. 2
+[44] Ryan Park, Rafael Rafailov, Stefano Ermon, and Chelsea Finn.
+Disentangling length from quality in direct preference opti-
+mization. In Findings of the Association for Computational
+Linguistics: ACL 2024, pages 4998–5017, 2024. 3
+[45] Abhinanda R Punnakkal, Arjun Chandrasekaran, Nikos
+Athanasiou, Alejandra Quiros-Ramirez, and Michael J Black.
+BABEL: Bodies, action and behavior with English labels. In
+2021 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 722–731. IEEE, 2021. 2
+[46] Charles R Qi, Hao Su, Kaichun Mo, and Leonidas J Guibas.
+PointNet: Deep learning on point sets for 3D classification
+and segmentation. In Proceedings of the IEEE conference
+on computer vision and pattern recognition, pages 652–660,
+2017. 5
+[47] Bo Qian, Xing Wei, Kangwei Yan, Han Ding, Jinsong Han,
+and Fei Wang. Person-in-WiFi 3D: Unified model for 3D
+WiFi perception. IEEE Transactions on Pattern Analysis and
+Machine Intelligence, 48(10):12713–12727, 2026. 2
+[48] Rafael Rafailov, Archit Sharma, Eric Mitchell, Christopher D
+Manning, Stefano Ermon, and Chelsea Finn. Direct prefer-
+ence optimization: Your language model is secretly a reward
+model. Advances in neural information processing systems,
+36:53728–53741, 2023. 2, 3, 5, 10
+[49] Mike Ranzinger, Greg Heinrich, Jan Kautz, and Pavlo
+Molchanov.
+AM-RADIO: Agglomerative vision founda-
+tion model reduce all domains into one.
+In Proceedings
+of the IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 12490–12500, 2024. 3, 6
+[50] Helge Rhodin, Christian Richardt, Dan Casas, Eldar Insafut-
+dinov, Mohammad Shafiei, Hans-Peter Seidel, Bernt Schiele,
+and Christian Theobalt. EgoCap: egocentric marker-less mo-
+tion capture with two fisheye cameras. ACM Transactions on
+Graphics (TOG), 35(6):1–11, 2016. 2
+[51] Sasha Salter, Richard Warren, Collin Schlager, Adrian Spurr,
+Shangchen Han, Rohin Bhasin, Yujun Cai, Peter Walkington,
+Anuoluwapo Bolarinwa, Robert Wang, Nathan Danielson,
+Josh Merel, Eftychios Pnevmatikakis, and Jesse Marshall.
+emg2pose: A large and diverse benchmark for surface elec-
+tromyographic hand pose estimation. Advances in Neural
+Information Processing Systems, 37:55703–55728, 2024. 8
+[52] Zhihong Shao, Peiyi Wang, Qihao Zhu, Runxin Xu, Junxiao
+Song, Xiao Bi, Haowei Zhang, Mingchuan Zhang, Y. K. Li,
+Y. Wu, and Daya Guo. DeepSeekMath: Pushing the limits
+of mathematical reasoning in open language models. arXiv
+preprint arXiv:2402.03300, 2024. 3
+[53] Zehong Shen, Huaijin Pi, Yan Xia, Zhi Cen, Sida Peng,
+Zechen Hu, Hujun Bao, Ruizhen Hu, and Xiaowei Zhou.
+World-grounded human motion recovery via gravity-view
+coordinates. In SIGGRAPH Asia 2024 Conference Papers,
+pages 1–11, 2024. 2
+[54] Gemma Team. Gemma 4 technical report. arXiv preprint
+arXiv:2607.02770, 2026. 6, 4
+[55] Qwen Team.
+Qwen3 technical report.
+arXiv preprint
+arXiv:2505.09388, 2025. 5, 10, 12
+[56] Joachim Tesch, Giorgio Becherini, Prerana Achar, Anasta-
+sios Yiannakidis, Muhammed Kocabas, Priyanka Patel, and
+Michael J. Black. BEDLAM2.0: Synthetic humans and cam-
+eras in motion. In Advances in Neural Information Processing
+Systems, 2025. 2
+[57] Katherine Tian, Eric Mitchell, Huaxiu Yao, Christopher Man-
+ning, and Chelsea Finn. Fine-tuning language models for
+factuality. In International Conference on Learning Repre-
+sentations, pages 44851–44866, 2024. 3, 5
+[58] Vijay Viswanathan, Yanchao Sun, Shuang Ma, Xiang Kong,
+Meng Cao, Graham Neubig, and Tongshuang Wu. Checklists
+are better than reward models for aligning language models.
+In Advances in Neural Information Processing Systems, pages
+114728–114754, 2025. 3
+[59] Fei Wang, Sanping Zhou, Stanislav Panev, Jinsong Han, and
+Dong Huang. Person-in-WiFi: Fine-grained person percep-
+tion using WiFi. In 2019 IEEE/CVF International Conference
+on Computer Vision (ICCV), pages 5451–5460. IEEE, 2019.
+2
+[60] Jian Wang, Diogo Luvizon, Weipeng Xu, Lingjie Liu, Kri-
+pasindhu Sarkar, and Christian Theobalt. Scene-aware ego-
+centric 3D human pose estimation. In 2023 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 13031–13040. IEEE, 2023. 2
+[61] Jian Wang, Zhe Cao, Diogo Luvizon, Lingjie Liu, Kri-
+pasindhu Sarkar, Danhang Tang, Thabo Beeler, and Chris-
+tian Theobalt. Egocentric whole-body motion capture with
+FisheyeViT and diffusion-based motion refinement. In 2024
+IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 777–787. IEEE, 2024. 2
+[62] Jian Wang, Rishabh Dabral, Diogo Luvizon, Zhe Cao, Lingjie
+Liu, Thabo Beeler, and Christian Theobalt. Ego4o: Egocen-
+tric human motion capture and understanding from multi-
+modal input. In 2025 IEEE/CVF Conference on Computer
+11
+
+
+Vision and Pattern Recognition (CVPR), pages 22668–22679.
+IEEE, 2025. 1, 2, 3, 5, 9, 11
+[63] Xuezhi Wang, Jason Wei, Dale Schuurmans, Quoc Le, Ed
+Chi, Sharan Narang, Aakanksha Chowdhery, and Denny Zhou.
+Self-consistency improves chain of thought reasoning in lan-
+guage models.
+In International Conference on Learning
+Representations, 2023. 2, 3, 5
+[64] Yufu Wang, Yu Sun, Priyanka Patel, Kostas Daniilidis,
+Michael J Black, and Muhammed Kocabas. PromptHMR:
+Promptable human mesh recovery. In 2025 IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 1148–1159. IEEE, 2025. 2
+[65] Xiaoyang Wu, Li Jiang, Peng-Shuai Wang, Zhijian Liu, Xihui
+Liu, Yu Qiao, Wanli Ouyang, Tong He, and Hengshuang
+Zhao. Point transformer V3: Simpler, faster, stronger. In
+2024 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 4840–4851. IEEE, 2024. 4, 9
+[66] Liang Xu, Xintao Lv, Yichao Yan, Xin Jin, Shuwen Wu, Con-
+gsheng Xu, Yifan Liu, Yizhou Zhou, Fengyun Rao, Xingdong
+Sheng, Yunhui Liu, Wenjun Zeng, and Xiaokang Yang. Inter-
+X: Towards versatile human-human interaction analysis. In
+2024 IEEE/CVF Conference on Computer Vision and Pattern
+Recognition (CVPR), pages 22260–22271. IEEE, 2024. 2
+[67] Runsen Xu, Xiaolong Wang, Tai Wang, Yilun Chen, Jiang-
+miao Pang, and Dahua Lin. PointLLM: Empowering large
+language models to understand point clouds. In European
+Conference on Computer Vision, pages 131–147. Springer,
+2024. 3
+[68] Hongfei Xue, Yan Ju, Chenglin Miao, Yijiang Wang, Shiyang
+Wang, Aidong Zhang, and Lu Su. mmMesh: Towards 3D
+real-time dynamic human mesh construction using millimeter-
+wave. In Proceedings of the 19th annual international con-
+ference on mobile systems, applications, and services, pages
+269–282, 2021. 2
+[69] Ying Xue, Jiaxi Jiang, Rayan Armani, Dominik Hollidt, Yi-
+Chi Liao, and Christian Holz. Group inertial poser: Multi-
+person pose and global translation from sparse inertial sensors
+and ultra-wideband ranging. In 2025 IEEE/CVF International
+Conference on Computer Vision (ICCV), pages 24910–24921.
+IEEE, 2025. 2
+[70] Kangwei Yan, Fei Wang, Bo Qian, Han Ding, Jinsong Han,
+and Xing Wei. Person-in-WiFi 3D: End-to-end multi-person
+3D pose estimation with Wi-Fi. In 2024 IEEE/CVF Confer-
+ence on Computer Vision and Pattern Recognition (CVPR),
+pages 969–978. IEEE, 2024. 2
+[71] Xitong Yang, Devansh Kukreja, Don Pinkus, Taosha Fan, Jin-
+hyung Park, Soyong Shin, Jinkun Cao, Jia-Wei Liu, Nicolás
+Ugrinovic, Anushka Sagar, Jitendra Malik, Matt Feiszli, Piotr
+Dollár, and Kris Kitani. SAM 3D Body: Robust full-body
+human mesh recovery. In Proceedings of the IEEE/CVF Con-
+ference on Computer Vision and Pattern Recognition (CVPR),
+pages 7209–7219, 2026. 2
+[72] Yuan Yao, Shifan Jiang, Yangqing Hou, Chengxu Zuo, Xinrui
+Chen, Shihui Guo, and Yipeng Qin. ToF-IP: Time-of-flight
+enhanced sparse inertial poser for real-time human motion
+capture. In Advances in Neural Information Processing Sys-
+tems, pages 80118–80137. Curran Associates, Inc., 2025. 2
+[73] Seonghyeon Ye, Doyoung Kim, Sungdong Kim, Hyeonbin
+Hwang, Seungone Kim, Yongrae Jo, James Thorne, Juho Kim,
+and Minjoon Seo. FLASK: Fine-grained language model eval-
+uation based on alignment skill sets. In International Con-
+ference on Learning Representations, pages 55361–55414,
+2024. 6
+[74] Xinyu Yi, Yuxiao Zhou, Marc Habermann, Soshi Shimada,
+Vladislav Golyanik, Christian Theobalt, and Feng Xu. Physi-
+cal inertial poser (PIP): Physics-aware real-time human mo-
+tion tracking from sparse inertial sensors. In 2022 IEEE/CVF
+Conference on Computer Vision and Pattern Recognition
+(CVPR), pages 13157–13168. IEEE, 2022. 2
+[75] Xinyu Yi, Yuxiao Zhou, Marc Habermann, Vladislav
+Golyanik, Shaohua Pan, Christian Theobalt, and Feng Xu.
+EgoLocate: Real-time motion capture, localization, and map-
+ping with sparse body-mounted sensors. ACM Transactions
+on Graphics (TOG), 42(4):1–17, 2023. 2
+[76] Xinyu Yi, Shaohua Pan, and Feng Xu. Improving global
+motion estimation in sparse IMU-based motion capture with
+physics. ACM Transactions on Graphics (TOG), 44(4):1–16,
+2025. 2
+[77] Handi Yin, Bonan Liu, Manuel Kaufmann, Jinhao He, Sammy
+Christen, Jie Song, and Pan Hui. EgoHDM: A real-time
+egocentric-inertial human motion capture, localization, and
+dense mapping system.
+ACM Transactions on Graphics
+(TOG), 43(6):1–12, 2024. 2
+[78] Cong Yu, Dongheng Zhang, Zhi Wu, Zhi Lu, Chunyang Xie,
+Yang Hu, and Yan Chen. RFPose-OT: RF-based 3D human
+pose estimation via optimal transport theory. Frontiers of
+Information Technology & Electronic Engineering, 24(10):
+1445–1457, 2023. 2
+[79] Yujia Zhang, Xiaoyang Wu, Yunhan Yang, Xianzhe Fan, Han
+Li, Yuechen Zhang, Zehao Huang, Naiyan Wang, and Heng-
+shuang Zhao. Utonia: Toward one encoder for all point clouds.
+arXiv preprint arXiv:2603.03283, 2026. 7
+[80] Mingmin Zhao, Yonglong Tian, Hang Zhao, Mohammad Abu
+Alsheikh, Tianhong Li, Rumen Hristov, Zachary Kabelac,
+Dina Katabi, and Antonio Torralba. RF-based 3D skeletons.
+In Proceedings of the 2018 conference of the ACM special
+interest group on data communication, pages 267–281, 2018.
+2
+[81] Mingmin Zhao, Yingcheng Liu, Aniruddh Raghu, Tianhong
+Li, Hang Zhao, Antonio Torralba, and Dina Katabi. Through-
+wall human mesh recovery using radio signals. In Proceed-
+ings of the IEEE/CVF International Conference on Computer
+Vision, pages 10113–10122, 2019. 2
+[82] Bingfan Zhu, Biao Jiang, Sunyi Wang, Shixiang Tang, Tao
+Chen, Linjie Luo, Youyi Zheng, and Xin Chen. MotionGPT3:
+Human motion as a second modality. In International Con-
+ference on Learning Representations, pages 12631–12657,
+2026. 2, 3, 5, 9, 12
+12
+
+
+Allo3DLM: Video-Free Motion Captioning in the Context of Environment
+Supplementary Material
+A. Additional Results
+To further analyze the performance of Allo3DLM, we
+present additional qualitative and quantitative results in the
+following sections. In Section A.1, we discuss qualitative
+examples. We report results by caption type and extend
+the language and judge metrics with rule-based metrics that
+match generated captions against verifiable kinematic claims
+and scene grounding in Secs. B.1 and B.2. Statistics about
+the generated captions are reported in Sec. B.3. We also
+provide ablations on the number of training pairs in DPO
+(Sec. B.4.1), claim-accounted pair selection (Sec. B.4.2), and
+input modalities (Sec. B.4.3). Finally, we examine the point
+cloud features (Sec. B.4.4) and motion-environment encoder
+(Sec. B.4.5).
+A.1. Qualitative Results
+Further qualitative results are shown in Figure 5 and the
+accompanying video. Allo3DLM often achieves the highest
+accuracy in identifying the room and correctly describes the
+motion within it. Without CAP, standard DPO increases
+caption length, sometimes leading to repetitions. With CAP,
+Allo3DLM avoids these repetitions and produces short, cor-
+rect captions. These results suggest that static point clouds
+are sufficient for environment-aware motion understanding.
+However, by design, Allo3DLM cannot identify dynamic
+objects or handheld items.
+A.2. Geometry-biased attention
+Figure 6 shows the qualitative effect of geometry-biased
+attention. When visualizing the attention weights between
+the wrist body anchor and the environment, we see that
+content-only attention (with geometry-biased attention dis-
+abled) attends to many nearby points, especially those at hip
+height, but also to points farther away, in a different room on
+a different floor. When using geometry-biased attention, we
+see the attention focus narrow down on nearby points in the
+proximity of the hand.
+B. Additional Quantitative Results
+B.1. Quantitative Results
+We provide extended tables of language and judge metrics in
+Tabs. 5 and 6. Further, to quantify the statistical significance
+of the differences between Allo3DLM and the other meth-
+ods, we compare Allo3DLM with each of them on the same
+test windows and compute the 95% confidence interval of
+the difference in every metric with a paired bootstrap over
+the 166 test recordings (5,000 resamples), since windows
+of the same recording may not be independent. Although
+the metric-score gains are sometimes modest, Allo3DLM
+outperforms the baselines and ablations with statistically sig-
+nificant improvements on most metrics. Because CAP favors
+shorter captions to improve correctness, Allo3DLM achieves
+lower BLEU-1 and BLEU-4 scores owing to the brevity
+penalty, but higher BERT-F1, CIDEr, and ROUGE-L scores.
+These results further support the benefits of Allo3DLM’s
+static-scene point cloud input and CAP-based preference
+optimization. For static environment-aware motion caption-
+ing, our findings suggest that a tight integration of motion
+and environment information is sufficient, without requiring
+video input at inference time.
+Nymeria provides different caption types, all focused on
+short 3–5 s windows. Atomic-action captions describe the
+current activity in the context of the environment, body-
+posture captions the current body pose, hands/arms cap-
+tions the hand and arm movements including handheld and
+portable objects, and legs/feet captions the movement and
+placement of the legs and feet. Video-based methods (Ego4o,
+Ego3DLM, Qwen3-VL) benefit from what the egocentric
+fisheye camera sees, which is mainly the hands, the objects
+they hold, and the area in front of the person, whereas the
+legs are often outside the field of view of the smart glasses.
+Allo3DLM only uses a static point cloud that provides a
+complete 3D view of the environment and therefore broad
+scene context, but it contains no dynamic objects or handheld
+items. The results per caption type (Tabs. 7 to 10) reflect this
+division. Allo3DLM is strongest on legs/feet, with an over-
+all judge score of 6.44 against 5.67 for Ego4o and 5.58 for
+Ego3DLM. All baselines also receive the body motion, so
+the leg motion is available to them, yet their captions appear
+to be driven mainly by the video, which rarely shows the legs.
+This makes these models fall back on more generic captions.
+Only 14% of Ego4o’s legs/feet captions are unique, against
+48% for Allo3DLM, which relates the motion of each body
+part to the floor and the surrounding scene. Ego4o does well
+whenever the hands handle an object. Hands/arms is the one
+caption type for which a video-based method is ahead on
+judge scores (5.8 vs. 5.5). On the 43% of references that
+describe object handling, Ego4o scores 5.64 against 5.10
+for Allo3DLM, while on the remaining ones the Allo3DLM
+performs similarly. The video reveals which object is held
+and what is done with it, whereas Allo3DLM has to infer
+the interaction from the arm motion and the static scan and
+occasionally names a plausible but wrong object. This gap
+therefore reflects the input rather than the model. On atomic
+actions and body posture, Allo3DLM performs similarly to
+Ego4o, the best video-based method, in the overall judge
+1
+
+
+GT
+The person walks down the stairs, holding on to the handrail with her right
+hand, and turns to the right on the middle landing as she continues walking.
+The person is walking in the living area towards the television, turns to the left,
+slight squat and then straightens while touching the back of the television with
+her right hand.
+Qwen3-VL
+The person is descending a staircase, moving forward in an arc while swinging
+their left and right hands for balance.
+The person walks forward toward a TV stand, turns around, and walks back
+while holding an object in their right hand.
+Ego4o
+The person is walking down the stairs while holding the handrails with her
+right hand, and then she turns to her left as she continues to walk down the
+stairs.
+The person is walking in the bedroom, then she turns right and pauses as she
+looks at the lamp.
+Ego3DLM
+The person is walking down the stairs with her right hand on the handrail while
+her left hand holds onto the handrail. The person then turns to her right as she
+continues to walk down the stairs.
+The person is walking forward in the bedroom, and then he turns to his left
+before standing.
+Allo3DLM (ours) The person is walking down the stairs while holding onto the handrail with her
+right hand.
+The person is walking in the living area, turns to her left and walks forward.
+w/o CAP
+The person is walking down the stairs while holding onto the handrail with her
+right hand. The person then turns to her right and walks down the stairs.
+The person is walking in the living area, turns to her left and walks forward.
+The person then stops walking and leans forward as she looks at the television.
+w/o DPO
+The person is walking down the stairs while holding onto the handrail with her
+right hand.
+The person is walking in the living area, turns to the left and walks forward.
+The person then stops walking and leans forward to look at the television.
+GT
+The person is walking towards the kitchen cabinet, then crouches down to open
+the kitchen cabinet with his right hand while opening and closing the kitchen
+drawer with his left hand.
+The person stops from running, leans forward in the kitchen, opens and closes
+the upper drawer of the countertop with her right hand. The person then opens
+and closes another upper drawer of the countertop with her left hand. After
+that, the person turns around and walks towards the kitchen island.
+Qwen3-VL
+The person walks to the right, sits down on the floor, and then climbs up onto
+the kitchen counter.
+The person walks forward holding something with both hands, then walks
+backward while still holding it, and finally walks back to the right.
+Ego4o
+The person is walking in the kitchen, then he crouches as he opens and closes
+the drawer with his right hand while his left hand is resting on the countertop.
+The person is walking in the kitchen, then she turns right and pauses as she
+opens and closes the drawer with her right hand. The person turns left and
+walks towards the kitchen island.
+Ego3DLM
+The person is walking in the kitchen, stops walking in front of the kitchen sink,
+bends her body forward, opens the kitchen cabinet with her left hand and then
+she is about to crouch down.
+The person is walking towards the kitchen counter, stops, leans forward to open
+and close the drawer with his right hand and then opens the kitchen cabinet
+with both of his hands. The person then turns to the left and walks towards the
+dishwasher.
+Allo3DLM (ours) The person is walking in the kitchen, then he turns to his right and squats as he
+opens and closes the kitchen cabinet with his left hand.
+The person is walking in the kitchen, then she turns left and walks forward.
+The person stops walking, bends over to open and close a kitchen drawer with
+her right hand, and then she straightens up her body.
+w/o CAP
+The person is walking in the kitchen, then he bends forward as he opens and
+closes the kitchen cabinet with his left hand. The person then crouches down
+to open another kitchen cabinet with his right hand.
+The person is walking in the kitchen, then she turns left and walks forward.
+Afterwards, the person stops walking, bends over to open and close a kitchen
+drawer with her right hand, and then opens another kitchen drawer with her
+left hand.
+w/o DPO
+The person is walking in the kitchen, then he crouches down to open and close
+the kitchen cabinet with his left hand. The person then opens another kitchen
+cabinet with his right hand.
+The person is walking in the kitchen, then she turns left and walks towards the
+countertop. The person opens and closes the drawer with her right hand, then
+she bends over to open another drawer with her left hand.
+Figure 5. Additional qualitative results on static-scene atomic-action windows. Body poses are shown from early (blue) to late (orange).
+Phrases consistent with the ground truth are shown in green, contradictions in red; uncoloured phrases are not covered by the ground truth.
+2
+
+
+Table 5. Language metrics for motion description on the Nymeria test set. Allo3DLM gets the highest scores on BERT, CIDEr, and ROUGE.
+#Words is the mean caption length; the ground-truth captions average 27.6 words. Video-free methods require no egocentric video at
+inference time. Best results are in bold, second best are underlined. ∗marks values that differ significantly from Allo3DLM (ours) (95%
+interval of a paired bootstrap over the 166 test recordings (5,000 resamples) excludes zero).
+Method
+Video-free BERT-F1 ↑
+CIDEr ↑
+BLEU-1 ↑
+BLEU-4 ↑
+ROUGE-L ↑
+#Words
+Qwen3-VL
+✗
+0.188∗
+0.105∗
+0.308∗
+0.070∗
+0.278∗
+22.8
+Ego4o
+✗
+0.321∗
+0.434
+0.459
+0.185
+0.409∗
+29.8
+Ego3DLM
+✗
+0.293∗
+0.397∗
+0.471∗
+0.176∗
+0.394∗
+27.1
+Allo3DLM (ours)
+✓
+0.340
+0.457
+0.451
+0.186
+0.417
+22.6
+w/o CAP
+✓
+0.332∗
+0.417∗
+0.489∗
+0.192
+0.405∗
+28.3
+w/o DPO
+✓
+0.336∗
+0.444∗
+0.494∗
+0.202∗
+0.415∗
+25.6
+Table 6. LLM-judge evaluation on the Nymeria test set. Overall is rated on a 1–10 scale and correctness, coverage, and specificity on a 1–5
+scale. Mean rank is computed over the jointly ranked candidates. Best results are in bold, second best are underlined. ∗marks values that
+differ significantly from Allo3DLM (ours) (95% interval of a paired bootstrap over the 166 test recordings (5,000 resamples) excludes zero).
+Not adjusted for multiple comparisons. Separate 6-way judge call.
+Method
+Video-free
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Specificity↑
+Qwen3-VL
+✗
+3.37∗
+3.46∗
+2.39∗
+2.21∗
+3.56∗
+Ego4o
+✗
+5.78∗
+2.31∗
+3.67∗
+3.50∗
+3.98∗
+Ego3DLM
+✗
+5.36∗
+2.51∗
+3.44∗
+3.33
+3.94∗
+Allo3DLM (ours)
+✓
+5.90
+2.20
+3.97
+3.38
+3.79
+w/o CAP
+✓
+6.13∗
+2.04∗
+3.88∗
+3.65∗
+4.01∗
+w/o DPO
+✓
+5.80∗
+2.25∗
+3.79∗
+3.46∗
+3.90∗
+score (5.78 against 5.70, and 6.12 against 6.12) and has the
+highest correctness on both.
+Allo3DLM also achieves accurate scene grounding from
+the point cloud, misidentifying the room in only 4–5% of
+atomic-action windows, compared with 7–11% for video-
+based methods (Tab. 11). This advantage reflects the point
+cloud’s scene-wide coverage, independent of the camera
+viewpoint. However, access to a static scan alone is not
+sufficient. Ego3DLM [3] also conditions on the environ-
+ment but performs slightly worse than Allo3DLM across
+all four caption types. It compresses the point cloud into
+32 learned query embeddings that are not conditioned on
+body motion, leaving the language model to infer motion-
+environment interactions and identify the relevant scene re-
+gions. In contrast, Allo3DLM explicitly models these in-
+teractions through motion-conditioned queries anchored at
+body parts that attend to the surrounding scene. Removing
+this motion-environment encoder reduces the judge score by
+0.13 (Tab. 3). Taken together, these results suggest that static
+scans and online video provide complementary information:
+scans offer scene-wide, viewpoint-independent context for
+whole-body and lower-body motion and scene grounding,
+while video captures handheld and dynamic objects within
+view. Beyond these input and architectural choices, CAP
+consistently improves correctness over standard DPO across
+all caption types.
+Rule-based content analysis.
+To complement the LLM
+judge with fully transparent measures, we match each cap-
+tion and its reference against fixed lexicons of room types
+and fixtures on atomic-action windows (Tab. 11). A caption
+names the wrong room when it names a different room from
+the single room in its reference. Room accuracy is measured
+over the captions that name a room, fixture F1 is computed
+as a micro-F1 over all fixture categories and atomic-action
+windows, and repetition is the share of captions with a re-
+peated 4-gram. The scene metrics confirm the benefit of
+the static scan. All Allo3DLM variants perform similarly.
+They name the wrong room in only 4–5% of the windows,
+against 9–11% for the video-based Ego4o and Ego3DLM,
+and achieve the highest room accuracy (95% vs. 87-90%)
+and fixture F1 (60% vs. 41-55%). Video input therefore does
+not directly translate into reliable scene recognition, whereas
+the static scan anchors the description in the actual envi-
+ronment. Preference optimization leaves scene grounding
+unchanged but affects fluency. Without CAP, standard DPO
+raises repetition from 11.4% to 15.7%, while Allo3DLM
+with CAP lowers it to 7.1%, well below Ego4o (26.6%) and
+Ego3DLM (18.2%).
+3
+
+
+(a) Content-only attention
+(b) Geometry-biased attention
+Figure 6. Geometry-biased attention narrows the attention from the whole scene to an area around the movement, removing focus from
+objects further away and less relevant for the interaction. Here visualized for the right hand. Brighter points mean higher attention scores.
+The lines show the 12 highest attention points.
+Table 7. LLM-judge evaluation and language metrics on the atomic actions windows of the Nymeria test set. Overall is rated on a 1–10 scale
+and correctness, coverage and specificity on a 1–5 scale; mean rank is computed over the 6 jointly ranked candidates. Best results are in
+bold, second best are underlined.
+LLM judge
+Language metrics
+Method
+Video-free
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Specificity↑
+BERT-F1↑
+CIDEr↑
+BLEU-1↑
+BLEU-4↑
+ROUGE-L↑
+Qwen3-VL
+✗
+3.26
+3.65
+2.42
+2.14
+3.43
+0.156
+0.074
+0.286
+0.068
+0.276
+Ego4o
+✗
+5.70
+2.42
+3.59
+3.56
+4.07
+0.283
+0.309
+0.503
+0.211
+0.419
+Ego3DLM
+✗
+5.33
+2.60
+3.38
+3.42
+4.04
+0.262
+0.287
+0.501
+0.195
+0.403
+Allo3DLM (ours)
+✓
+5.78
+2.31
+4.06
+3.28
+3.72
+0.313
+0.338
+0.443
+0.193
+0.425
+w/o CAP
+✓
+6.08
+2.10
+3.93
+3.62
+3.95
+0.310
+0.333
+0.528
+0.218
+0.417
+w/o DPO
+✓
+5.70
+2.34
+3.83
+3.43
+3.85
+0.312
+0.338
+0.508
+0.218
+0.427
+B.2. Hallucination Analysis of DPO
+The goal of CAP DPO is to improve correctness and reduce
+hallucinations in the generated captions. We evaluate hallu-
+cinations in an additional experiment via a claim audit and
+a reference-free kinematic check. These complement the
+LLM judge, which does not penalize plausible details absent
+from the incomplete GT reference.
+The claim audit uses an LLM (Gemma-4-31B [54]) to
+decompose each caption into atomic claims (actions, body
+parts and sides, postures, directions, rooms, and objects)
+and labels every claim against the GT window reference.
+Some windows have overlapping annotations from different
+caption types, we use all available captions to derive the
+ground-truth claim reference. We audit 10k test windows,
+2.5k per category, and report three measures. Contr. is
+the average number of contradicted claims per caption, i.e.
+statements that the annotations explicitly rule out, such as
+a wrong hand, room, or direction. Unv. act. is the average
+number of action claims per caption that are unverifiable, i.e.
+actions that no annotation mentions. These are additions the
+model made beyond what the annotators described and could
+be hallucinations. Capt. w/ contr. is the share of captions
+that contain at least one contradicted claim with respect to
+the reference.
+The kinematic check uses neither a language model nor
+reference captions and is not used in CAP training. Regular
+expressions extract motion claims from the caption (walk-
+ing, turning and its direction, the stepping foot, sitting, and
+standing) and test each against the body joints of the window.
+For example, a walking claim is refuted when the pelvis
+moves less than 0.2 m. Thresholds were chosen empirically.
+We evaluate on all test windows. Refuted is the share of
+all extracted motion claims that the body motion rules out,
+Capt. w/ refuted is the share of captions with at least one
+such claim, and Walk refuted is the share of walking claims
+made while the person stays in place.
+4
+
+
+Table 8. LLM-judge evaluation and language metrics on the body posture windows of the Nymeria test set. Overall is rated on a 1–10 scale
+and correctness, coverage and specificity on a 1–5 scale; mean rank is computed over the 6 jointly ranked candidates. Best results are in
+bold, second best are underlined.
+LLM judge
+Language metrics
+Method
+Video-free
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Specificity↑
+BERT-F1↑
+CIDEr↑
+BLEU-1↑
+BLEU-4↑
+ROUGE-L↑
+Qwen3-VL
+✗
+3.71
+3.26
+2.51
+2.41
+3.75
+0.197
+0.111
+0.290
+0.074
+0.298
+Ego4o
+✗
+6.12
+2.18
+3.94
+3.56
+3.90
+0.314
+0.512
+0.426
+0.184
+0.425
+Ego3DLM
+✗
+5.45
+2.48
+3.58
+3.29
+3.84
+0.263
+0.444
+0.411
+0.161
+0.401
+Allo3DLM (ours)
+✓
+6.12
+2.14
+3.97
+3.57
+3.86
+0.304
+0.433
+0.418
+0.167
+0.413
+w/o CAP
+✓
+6.33
+2.02
+3.95
+3.76
+4.06
+0.292
+0.355
+0.377
+0.142
+0.392
+w/o DPO
+✓
+6.00
+2.20
+3.86
+3.57
+3.93
+0.298
+0.418
+0.414
+0.165
+0.410
+Table 9. LLM-judge evaluation and language metrics on the hands/arms motion windows of the Nymeria test set. Overall is rated on a 1–10
+scale and correctness, coverage and specificity on a 1–5 scale; mean rank is computed over the 6 jointly ranked candidates. Best results are
+in bold, second best are underlined.
+LLM judge
+Language metrics
+Method
+Video-free
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Specificity↑
+BERT-F1↑
+CIDEr↑
+BLEU-1↑
+BLEU-4↑
+ROUGE-L↑
+Qwen3-VL
+✗
+3.09
+3.39
+2.15
+1.98
+3.47
+0.185
+0.075
+0.265
+0.030
+0.244
+Ego4o
+✗
+5.80
+2.12
+3.67
+3.41
+4.01
+0.306
+0.364
+0.373
+0.114
+0.369
+Ego3DLM
+✗
+5.11
+2.46
+3.31
+3.09
+3.90
+0.271
+0.302
+0.386
+0.100
+0.352
+Allo3DLM (ours)
+✓
+5.50
+2.20
+3.62
+3.23
+3.84
+0.311
+0.371
+0.407
+0.121
+0.372
+w/o CAP
+✓
+5.77
+2.07
+3.60
+3.48
+4.05
+0.298
+0.323
+0.391
+0.113
+0.359
+w/o DPO
+✓
+5.47
+2.24
+3.51
+3.28
+3.93
+0.305
+0.368
+0.416
+0.121
+0.368
+CAP reduces every measure relative to both the model
+without DPO and standard DPO without CAP (Tab. 12), with
+11–14% fewer contradicted claims per caption and 25–37%
+fewer unverified added actions. Only utilizing standard DPO
+increases unverified actions and produces more kinematic
+hallucinations that are refuted by the kinematic check. This
+is consistent with its length drift due to gaming the LLM
+judge by increasing the caption length to increase coverage
+(Sec. B.3). CAP reverses this and even reduces the number
+of refuted claims while retaining a higher judge score than
+the model without DPO (Tab. 6).
+B.3. Caption Statistics
+To complement the other metrics, we report judge-free statis-
+tics of the generated captions in Tab. 13. All statistics are
+computed with fixed lexicons on the test set. We estimate
+the mean number of clauses by counting connectives that
+indicate sequential or simultaneous actions, such as then,
+afterwards, or while. Motion verbs are counted using a fixed
+lexicon of action verbs. To measure over-narration, we con-
+sider the fraction of windows whose GT reference contains
+no sequential connective, but the generated caption does.
+Allo3DLM produces shorter captions than Ego4o and
+Ego3DLM, with fewer clauses and motion verbs, and the
+lowest over-narration. Utilizing standard DPO increases
+caption length (+5.7 words), clauses (+0.54), and motion
+verbs per caption, over CAP DPO. CAP DPO produces short
+and precise captions, with the lowest over-narration share of
+all methods (17.5% vs 24-35.5%).
+B.4. Additional Ablation Studies
+B.4.1. Number of Preference Pairs
+DPO optimizes Allo3DLM to prefer chosen captions over
+rejected ones. This aligns the model with the LLM judge
+but also causes a shift in caption style. We observed a reduc-
+tion in language metrics, such as CIDEr and BERT-F1, an
+increase in caption length, while increasing the judge score.
+This indicates that the model learns to game the judge by
+producing longer captions with more coverage, which may
+not be as correct and differ in style from the GT reference.
+Hence, we study the effect of the number of preference
+pairs used for standard DPO, varying the DPO pair set size
+from 1k to 79k pairs (Fig. 7). Up to 18k pairs, we randomly
+subsample preferences collected from the model without
+DPO. Larger sets include additional preferences collected
+from DPO-trained models. All models are evaluated in a
+single joint LLM-judge call.
+The judge score increases steadily, from +0.11 at 1k pairs
+to +0.37 at 18k and +0.59 at 79k. Up to 18k pairs, mean cap-
+tion length remains close to the ground-truth average of 27.6
+words, while CIDEr and BERT-F1 remain stable after an ini-
+tial decrease. Beyond 18k pairs, further judge improvements
+coincide with longer captions and lower reference-based
+scores. The mean caption length reaches 34.2 words at 79k
+pairs, while CIDEr decreases from 0.417 at 18k to 0.330. We
+therefore use a single DPO round in the main experiments
+to balance judge performance, reference-based scores, and
+annotation-like caption length.
+5
+
+
+Table 10. LLM-judge evaluation and language metrics on the legs/feet motion windows of the Nymeria test set. Overall is rated on a 1–10
+scale and correctness, coverage and specificity on a 1–5 scale; mean rank is computed over the 6 jointly ranked candidates. Best results are
+in bold, second best are underlined.
+LLM judge
+Language metrics
+Method
+Video-free
+Overall↑
+Mean rank↓
+Correctness↑
+Coverage↑
+Specificity↑
+BERT-F1↑
+CIDEr↑
+BLEU-1↑
+BLEU-4↑
+ROUGE-L↑
+Qwen3-VL
+✗
+3.68
+3.11
+2.36
+2.47
+3.85
+0.231
+0.121
+0.303
+0.064
+0.299
+Ego4o
+✗
+5.67
+2.28
+3.68
+3.36
+3.71
+0.378
+0.609
+0.331
+0.111
+0.402
+Ego3DLM
+✗
+5.58
+2.30
+3.62
+3.33
+3.74
+0.351
+0.561
+0.420
+0.139
+0.401
+Allo3DLM (ours)
+✓
+6.44
+1.88
+4.02
+3.64
+3.91
+0.399
+0.690
+0.475
+0.179
+0.435
+w/o CAP
+✓
+6.46
+1.86
+3.91
+3.79
+4.10
+0.383
+0.601
+0.424
+0.154
+0.418
+w/o DPO
+✓
+6.26
+1.98
+3.88
+3.65
+3.98
+0.389
+0.624
+0.456
+0.168
+0.423
+Table 11. Rule-based scene-grounding and repetition metrics on the static test set (%). Wrong room, room accuracy and fixture F1 are
+computed on atomic-action windows; repetition is computed on all windows. Best in bold, second best underlined.
+Scene grounding
+Model
+Video-free
+Wrong room↓
+Room acc.↑
+Fixture F1↑
+Repetition↓
+Qwen3-VL
+✗
+7.0
+87.0
+41.3
+1.0
+Ego4o
+✗
+9.4
+90.0
+55.2
+26.6
+Ego3DLM
+✗
+10.9
+88.0
+53.4
+18.2
+Allo3DLM (ours)
+✓
+4.3
+95.0
+59.5
+7.1
+w/o CAP
+✓
+4.2
+95.0
+60.4
+15.7
+w/o DPO
+✓
+4.5
+95.0
+60.9
+11.4
+B.4.2. Claim Accounting
+CAP DPO ranks candidates by the claim-accounting score
+and uses length matching by selecting rejected captions
+within ±5 words of the chosen caption. Table 14 ablates
+both choices with identical training and joint judge evalua-
+tion. Standard DPO without CAP achieves the highest judge
+score through coverage gains but changes caption style and
+lengthens captions and reduces CIDEr and BERT-F1. Claim
+accounting improves correctness at the cost of coverage,
+yielding shorter captions and the highest correctness. Length
+matching increases the caption length and counteracts short-
+ening for claim-accounted pairs, recovering coverage, word
+count (+1.5) and improving the judge score by 0.07. Their
+combination, used in Allo3DLM, achieves the highest CIDEr
+and offers a Pareto-optimal tradeoff between correctness and
+coverage among the evaluated variants.
+The benefits of CAP are not reproduced by brevity alone.
+Length-matched pairs without claim accounting yield shorter
+captions but lower judge scores than standard DPO. Standard
+DPO captions cropped, when longer, to the lengths of their
+CAP counterparts obtain lower judge, CIDEr, and BERT-F1
+scores than CAP. Although cropping improves correctness,
+consistent with removing extra but incorrect clauses, it sub-
+stantially reduces coverage. This control supports the view
+that CAP improves the selection of caption content, rather
+than merely reducing caption length.
+B.4.3. Input Modalities
+We investigate the contributions of images and point clouds
+for static environment aware motion captioning by training
+variants with point clouds, egocentric images, both modali-
+ties, or neither.
+For image-based variants, we trivially add egocentric
+video-frame tokens to the environment block. We sample
+undistorted head-camera RGB frames at 2 fps within each
+motion window and encode them with frozen RADIO v2.5-
+b [49], the backbone used for point-cloud semantic features.
+Each frame’s global feature is mapped to the language model
+width through layer normalization and a linear projection,
+then augmented with sinusoidal temporal embeddings (nor-
+malized position and absolute seconds), the scene tokens’
+temporal-slice embedding, and a learned modality embed-
+ding. The point cloud+image variation appends these after
+the 24 scene tokens, and the Image-only variant removes
+the motion-environment encoder, scene tokens, and contact
+loss. The no-environment variant removes both modalities.
+All variants use the same three-stage training recipe and
+hyperparameters. Image features are precomputed offline,
+and only the image projection module (2.4M parameters) is
+trained in the image branch.
+Similar to Ego3DLM, we find that using both point clouds
+and egocentric images yields slightly improved judge scores,
+see Tab. 15. Interestingly, we find a shift in quality by cap-
+tion type, mirroring the findings for video-based methods
+in Sec. B.1. Adding images to the point cloud improves
+6
+
+
+Table 12. CAP reduces hallucinations. Left: atomic claims audited against the window reference and overlapping annotations from other
+categories. Right: motion claims (walking, turning and direction, stepping foot, sitting, standing) refuted by body kinematics.
+Claim audit
+Kinematic verification
+Method
+Contr.↓Unv. act.↓Capt. w/ contr.↓Refuted↓Capt. w/ refuted↓Walk refuted↓
+Allo3DLM
+0.462
+0.24
+36.0%
+5.8%
+7.6%
+3.8%
+w/o CAP
+0.537
+0.38
+39.3%
+7.0%
+10.0%
+7.6%
+w/o DPO
+0.521
+0.32
+39.7%
+6.8%
+9.6%
+6.5%
+Table 13. Judge-free caption statistics on the Nymeria test set. Words, clauses, and motion verbs are mean counts per caption. Over-narration
+share of windows that use sequential connectives in the generated caption but the GT reference does not.
+Method
+Words
+Clauses
+Motion verbs
+Over-narration (%)↓
+GT
+27.6
+2.42
+2.06
+–
+Qwen3-VL
+22.8
+1.95
+1.75
+24.7
+Ego4o
+29.8
+2.79
+2.44
+30.3
+Ego3DLM
+27.1
+2.46
+2.03
+29.5
+Allo3DLM (ours)
+22.6
+2.23
+1.73
+17.5
+w/o CAP
+28.3
+2.77
+2.32
+35.5
+w/o DPO
+25.6
+2.50
+2.03
+29.1
+body posture (+0.28) and atomic actions (+0.09), but de-
+grades legs/feet (−0.23). This pattern suggests that image
+tokens can shift the description toward visible content at
+the expense of lower-body motion, which the camera rarely
+captures. Effectively exploiting video may therefore require
+more explicit modeling of its relationship to body motion
+and the environment, potentially together with a pretrained
+image- or video-language model to better interpret the visual
+content. Simply adding image tokens, as done in this abla-
+tion study, may therefore not fully leverage the information
+available in video.
+Removing both video and point-clouds substantially re-
+duces performance, confirming the importance of environ-
+mental context. However, the comparable performance of
+the point-cloud-only to video variant shows that inference-
+time video is not necessary to obtain this context for the
+static setting evaluated here. Static point clouds thus offer a
+valuable alternative that avoids continuous video input and
+its associated privacy concerns. These findings do not imply
+that the modalities contain equivalent information. Rather,
+they highlight that leveraging the additional information in
+video requires careful integration to improve performance
+consistently.
+B.4.4. Point Cloud Features
+We investigate different ways of constructing the point cloud
+and its features in Tab. 16. Allo3DLM builds the static point
+cloud from a one-time image-based prescan of the environ-
+ment and projects image features onto the SLAM-derived
+environment point cloud. This yields points observed from
+multiple views, with features averaged across views. We
+first investigate how well Allo3DLM performs without any
+image-based features, by generating the point cloud features
+from the point positions alone using Utonia [79]. Figure 8
+shows that the features generated by Utonia are similar to
+those of Allo3DLM, but have a stronger geometric bias and
+segment the environment less sharply. The judge score re-
+duces by 0.57 and CIDEr by 0.032, showing the benefit of
+image features. Nevertheless, this is less than half of the drop
+from removing the environment input entirely (Tab. 15), so
+Allo3DLM remains effective in the most privacy-preserving
+setting, in which no image features are used at all.
+To ensure that our static environment point clouds cover
+the regions where motion occurs, we build them from the
+recording that we evaluate on. To rule out that Allo3DLM
+benefits from online features, we keep only points observed
+at least 60 s before the motion window, with features aver-
+aged over only those observations. Therefore, the scan may
+be incomplete and regions not observed until 60 s before the
+window, including the surroundings of the current motion
+and the parts of the location visited later, may be empty. We
+fill those with a donor scan from a different recording of the
+same location. We evaluate on the 46k test windows (77%)
+for which a donor scan with sufficient coverage and align-
+ment is available. With this scan, the judge score does not
+change, and CIDEr and BERT-F1 decrease only minimally.
+Using pure donor scans, without any points from the current
+recording, results in a small drop in judge score of 0.12 and
+CIDEr of 0.013. In these settings (†), Stage 3 is trained with
+scans from other recordings. Allo3DLM therefore does not
+7
+
+
+1k
+3k
+10k
+30k
+80k
+Training pairs
+5.6
+5.8
+6.0
+Judge score
+1k
+3k
+10k
+30k
+80k
+Training pairs
+26
+28
+30
+32
+34
+ GT
+Words per caption
+1k
+3k
+10k
+30k
+80k
+Training pairs
+0.325
+0.350
+0.375
+0.400
+0.425
+CIDEr
+1k
+3k
+10k
+30k
+80k
+Training pairs
+0.315
+0.320
+0.325
+0.330
+0.335
+BERT-F1
+Pairs from the supervised model
++ pairs from the DPO model
+No DPO
+Figure 7. Effect of the number of DPO preference pairs. Blue points use preferences collected from the model without DPO and orange
+points add preferences from DPO-trained models. Error bars show 95% recording-clustered confidence intervals.
+Table 14. Claim accounting and length matching in DPO. Judge scores of the model without DPO and changes relative to it. Corr. and
+Cov. are the judge’s correctness and coverage sub-scores. The last row crops each caption of the variant without CAP to the length of the
+Allo3DLM caption for the same window. Best values are bold, second best underlined.
+Model
+Claims
+Len. match
+Judge↑
+Corr.↑
+Cov.↑
+Words
+CIDEr↑
+BERT-F1↑
+w/o DPO
+5.61
+3.65
+3.41
+25.6
+0.444
+0.336
+w/o CAP
+–
+–
++0.47
++0.15
++0.25
+28.3
+0.417
+0.332
+–
+✓
++0.32
++0.16
++0.11
+25.5
+0.423
+0.335
+✓
+–
++0.09
++0.27
+−0.14
+21.1
+0.452
+0.342
+Allo3DLM
+✓
+✓
++0.16
++0.21
+−0.06
+22.6
+0.457
+0.340
+w/o CAP, cropped to Allo3DLM length
+–
+–
+−0.33
++0.25
+−0.26
+22.0
+0.423
+0.328
+Table 15. Ablation of the environment input modalities on the static
+test set. We compare no environment input, the static point cloud
+(PC), egocentric images (Img), and both combined. All variants
+are evaluated in a single LLM-judge call (score 1–10). No DPO
+was used.
+PC
+Img
+Judge
+CIDEr
+BERT-F1
+4.37
+.364
+.296
+✓
+5.72
+.444
+.336
+✓
+5.68
+.448
+.336
+✓
+✓
+5.77
+.435
+.335
+depend on any online observations.
+B.4.5. Scene Encoder Component ablations
+We ablated the main components of the motion-environment
+encoder in Sec. 4.4.
+Further, we ablate the benefits of
+the hand crops, auxiliary contact loss, and part queries in
+Tab. 17. All three components contribute to the model’s
+performance, with hand crops and contact loss having the
+largest impact on the judge score. Although the gains are
+modest overall, removing any individual component reduces
+performance. This further highlights the benefits of the
+motion-environment encoder and the importance of each of
+its components.
+Table 16. Point cloud features. Test windows that another recording
+of the same location covers. Rows below the line replace the scene
+scan of the described recording; “+ own obs. ≥60 s old” adds the
+wearer’s own points as observed until 60 s before the window (no
+later observation, no look-ahead). †: Stage 3 trained with scans
+from other recordings. No DPO was used.
+Scene scan
+Judge↑
+CIDEr↑
+BERT-F1↑
+Same recording (Ours)
+5.75
+0.427
+0.328
+Another recording + own obs. ≥60 s old†
++0.00
+−0.001
+−0.005
+Another recording†
+−0.12
+−0.013
+−0.009
+Fused other recordings†
+−0.14
+−0.011
+−0.009
+Same recording, Utonia features (no images)
+−0.57
+−0.032
+−0.016
+Table 17. Further scene encoder component ablations. Full-
+model scores and changes for each ablation, from a separate judge
+call. No DPO was used.
+Model
+Judge↑
+CIDEr↑
+BERT-F1↑
+Ours (full)
+5.62
+0.444
+0.336
+w/o hand crops
+−0.07
+−0.020
+−0.005
+w/o contact loss
+−0.06
+−0.030
+−0.015
+w/o part queries
+−0.02
+−0.029
+−0.008
+8
+
+
+Allo3DLM features
+Utonia features
+Figure 8. PCA visualization of the static point cloud features used
+in Allo3DLM (RADIO) and Utonia. Utonia has no access to visual
+features but still produces a similar feature space. Allo3DLM’s
+RADIO features provide a clear and direct segmentation of the
+environment.
+C. Implementation Details
+In this section, we provide additional implementation details.
+All motions are sampled at 20 FPS using the 263-
+dimensional HumanML3D format [14].
+C.1. Training Details
+Part-aware motion VAE.
+Architecture. We partition
+the 263-dimensional HumanML3D features into six disjoint
+parts following Ego4o [62]: root (7 channels), spine–head
+(60), left/right arm (48 each), and left/right leg (50 each).
+Each part has an independent transformer encoder that pre-
+dicts a 128-dimensional diagonal Gaussian posterior from a
+learned distribution token. The encoders and shared decoder
+follow the MLD architecture [9], using 9 layers, hidden
+width 256, 4 attention heads, feed-forward width 1024, and
+dropout 0.1. Each encoder has 7.6M parameters, for a total
+of 45.8M parameters across the six encoders. Each part la-
+tent is projected to the decoder width and combined with a
+learned part embedding. The decoder uses temporal queries
+to attend to the six part tokens and reconstruct the full mo-
+tion sequence. We sample latents during training and use
+posterior means at inference.
+Training objective. The VAE is trained with
+LVAE = Lrec + λposLpos + λKLLKL.
+(8)
+The reconstruction and position terms use smooth-ℓ1 loss
+over all 263 normalized features and the 63 root-relative
+joint-position channels, respectively. The KL term regu-
+larizes each part posterior toward a standard normal prior
+and is averaged over parts and latent dimensions. We use
+λpos = 0.5 and λKL = 10−4, with all terms averaged over
+frames, relevant channels, and the batch as applicable.
+Implementation details. We use AdamW with learning
+rate 2 × 10−4, β = (0.9, 0.99), no weight decay, batch size
+64, and gradient clipping at 1.0. The learning rate uses a
+0.5-epoch linear warm-up followed by cosine decay to 1%
+of its initial value over 40 epochs. We select the checkpoint
+with the lowest validation loss and freeze the VAE. Before
+passing latents to the language model, we scale them by their
+inverse training-set standard deviation (s = 1.59) and undo
+this scaling before decoding.
+Motion-environment encoder.
+The scene encoder must
+capture furniture-scale structure while remaining efficient
+enough for joint training with the language model. We
+therefore adopt the Point Transformer V3 [65] encoder
+without its decoder. The input consists of 8,192 points
+with 256-dimensional semantic features. The encoder com-
+prises four stages of two blocks each, with channel widths
+(64, 128, 256, 256), (4, 8, 16, 16) attention heads, and a
+patch size of 1024. Stride-2 pooling between stages yields
+scene tokens at a resolution of 40 cm, which are linearly
+projected to a hidden dimension of 256.
+Finer contact-
+scale geometry is provided by the hand crops. The motion-
+environment attention consists of two geometry-biased cross-
+attention layers followed by one self-attention layer, each
+with 8 heads, and γ uses 8 frequency bands. The 24 output
+tokens are linearly projected to the language model dimen-
+sion of 768. The encoder has 17.7M parameters, of which
+14.3M belong to Point Transformer V3.
+C.1.1. Language Model Training
+MotionGPT3 [82] augments a pretrained language model
+with a randomly initialized motion branch and trains it in
+three stages: generation, alignment, and joint fine-tuning.
+This ordering promotes stability and limits task interference.
+We retain this schedule, incorporate environment condition-
+ing, and add a fourth stage to improve caption correctness.
+The full model has 314M parameters, of which 239M
+belong to the bi-modal language model. Stages 1–3 are
+trained on four NVIDIA H200 GPUs using AdamW with
+β = (0.9, 0.99), no weight decay, and gradient clipping
+at 1.0. We apply early stopping on the validation loss and
+initialize each stage from the best checkpoint of the previous
+stage. Batch sizes are totals over all GPUs, and Stages 1–3
+take approximately 15.5 h in total. Environment-dependent
+captions, i.e. atomic actions, are used only with environment
+input, whereas captions about arms, body posture, or legs
+are also used in motion-only prompts.
+Stage 1: Motion-branch pretraining.
+The randomly ini-
+tialized motion branch requires motion-specific pretraining
+before language alignment [82]. This stage follows Mo-
+tionGPT3 without environment-specific modifications. We
+train the motion branch and the diffusion head on text-to-
+motion generation using only the diffusion loss, while the
+language branch remains frozen. We use a batch size of 128
+and a constant learning rate of 2 × 10−4 (1 × 10−4 for the
+diffusion head). Training runs for 15.5k steps (3.1 h), with
+the best checkpoint at 5.2k steps.
+9
+
+
+Claim-accounting rule
+5. CLAIM ACCOUNTING (reported next to the scores; it does not
+change how the scores are given). Split each candidate into
+claims: each action or movement, each body part with its side,
+each motion state, direction, room and static object is one
+claim. Report per candidate:
+- supported: number of its claims that the GT states or
+clearly implies.
+- contradicted: number of its claims that contradict the GT
+(the same things that lower correctness).
+- consensus: number of its claims that are NOT in the GT but
+that at least 2 OTHER candidates also state (same meaning, any
+wording), i.e. at least 3 candidates in total. Such shared claims
+are likely true.
+- unverifiable_events: number of its additional motion EVENTS
+(an extra action or movement, typically a second sentence or a
+clause after "then", "afterwards", "and then", "as", "while")
+that neither the GT states nor at least 2 other candidates share.
+Naming an object or a room is not an event. These are not errors,
+but they are unverified.
+- consistent: false if the caption contradicts itself (e.g.
+hands on the lap and on the table at the same time, resting while
+swinging, sitting and standing, the same clause repeated) or is
+not understandable; true otherwise.
+Figure 9. Claim-accounting rule followed by the judge to build
+preference pairs.
+Stage 2: Multimodal multi-task pretraining.
+Caption-
+ing requires aligning motion and environment tokens with
+the pretrained language branch. We therefore keep the lan-
+guage branch frozen and extend the text-to-motion, motion-
+to-text, and motion prediction objectives of MotionGPT3
+with environment-conditioned captioning.
+The motion-
+environment encoder is trained jointly with the motion
+branch from this stage onward. We set λCE=1, λdiff=0.5,
+and λc=0.1. We use a batch size of 512 and a peak learning
+rate of 2 × 10−4, with a linear warm-up followed by co-
+sine decay to 1% of the peak. Training runs for 15.6k steps
+(6.6 h), with the best checkpoint at 7.0k steps.
+Stage 3: Joint instruction fine-tuning.
+With the language
+branch frozen, only the motion branch can adapt to the cap-
+tion vocabulary and style of Nymeria. We therefore unfreeze
+the language branch and instruction-tune all parameters ex-
+cept the VAE, expressing each task through paraphrased
+instructions. Following MotionGPT3, we additionally in-
+clude text-only prompts that relate a caption to its duration.
+To preserve the pretrained language weights, we reduce the
+peak learning rate to 1 × 10−5 and keep the batch size and
+schedule of Stage 2. Training runs for 15.8k steps (5.9 h),
+with the best checkpoint at 8.9k steps. The resulting model
+is Allo3DLM w/o DPO.
+Stage 4: DPO with claim-accounted pairs.
+To further
+improve caption quality and correctness, we apply DPO [48]
+to the instruction-tuned model. We initialize from the stage-3
+model and train only the language model. The motion VAE,
+diffusion head, and motion-environment encoder remain
+frozen. The frozen stage-3 model serves as the reference
+policy πref, and its log-probabilities are precomputed. Given
+a prompt x containing motion and environment tokens and a
+preference pair of a chosen caption yw and a rejected caption
+yl (Sec. C.3), we minimize
+LDPO = −log σ
+(︁
+β [∆(yw) −∆(yl)]
+)︁
++ λ LNLL(yw),
+where ∆(y) = log πθ(y | x) −log πref(y | x) and σ is the
+logistic function. LNLL(yw) is the token-averaged negative
+log-likelihood of the prompt and the chosen caption under
+πθ, which regularizes toward the supervised model. We set
+β=0.1 and λ=0.5. We train for a single epoch (1.0k steps)
+on the 15.5k preference pairs, which takes approximately 17
+minutes on a single GPU. Both captions of a pair are scored
+under the test-time captioning prompt with dropout disabled.
+We use AdamW with a learning rate of 5 · 10−6, a batch size
+of 16, a linear warm-up over the first 5% of steps followed
+by cosine decay, and gradient clipping at 1.0.
+C.2. GT contact loss
+We use an auxiliary contact loss to improve the model’s
+understanding of motion-environment interactions.
+The
+details of this loss are described in this section. Let ta,s
+denote the output token of anchor a and segment s after
+projection to the LM dimensionality. For each wrist an-
+chor a ∈{lw, rw} and segment s, a linear head shared
+across wrists and segments predicts the contact probability
+ˆca,s = sigmoid
+(︁
+w⊤LN(ta,s)+b
+)︁
+, where LN denotes layer
+normalization. The ground-truth label marks a segment as
+contact if a scan point comes within 10 cm of the wrist in
+any of its frames,
+ca,s = 1
+[︂
+min
+t∈Ts
+min
+x∈P
+∥x −pa(t)∥< 10 cm
+]︂
+,
+where Ts are the frames of segment s, pa(t) is the scene-
+space wrist position at frame t, and P are the dense scan
+points. The contact loss is the binary cross-entropy averaged
+over both wrists and the S segments,
+Lcontact = −1
+2S
+∑︂
+a
+S
+∑︂
+s=1
+[︂
+ca,s log ˆca,s
++ (1 −ca,s) log(1 −ˆca,s)
+]︂
+.
+C.3. Preference Optimization
+Allo3DLM uses CAP DPO, the variant without CAP uses
+standard DPO. Both start from the same instruction-tuned
+model (Allo3DLM w/o DPO) and use the same candidates
+and the same judge model. They differ only in the pair
+selection.
+We sample 20k random training windows. For each win-
+dow, the instruction-tuned model generates 9 candidates: the
+greedy caption and 8 nucleus samples (temperature 1.0, top-
+p 0.9). Qwen3-32B [55] scores the 9 anonymized candidates
+of a window against the original training caption in a single
+10
+
+
+call. It rates correctness, coverage and specificity (1–5) and
+overall quality (1–10). The test-time judge, Gemma-4-31B,
+is never used to build pairs. The chosen caption yw is the
+candidate with the highest overall score, and the rejected
+caption yl is the one with the lowest. We keep a pair if the
+scores differ by at least 2 points and the texts differ.
+Claim-accounted Pair Selection.
+CAP DPO extends the
+judge prompt with the claim-accounting rule in Fig. 9, which
+returns the claim counts of Sec. 3.6.1 alongside the rubric
+scores without changing them. Each action, body part with
+its side, motion state, direction, room, and static object is
+one claim. A claim is supported if the reference states or
+clearly implies it. Only additional motion events count to-
+wards nextra, whereas an unsupported object or room does
+not. Repeated clauses are also flagged as inconsistent. The
+prompt refers to shared claims as consensus and to unsup-
+ported additional events as unverifiable events.
+CAP Pairs.
+Candidates are ranked by the score s of
+Sec. 3.6.1, in which the cap on the bonus for shared claims
+limits the reward for verbosity. The chosen caption yw is the
+highest-scoring candidate that is consistent and has no con-
+tradicted claims (ncontra=0), and the rejected caption yl is
+the lowest-scoring candidate within ±5 words of yw. As in
+standard DPO, we retain pairs with distinct texts and a score
+gap of at least 2. Of the 20k judged windows, 15.5k yield
+a pair with CAP DPO. Of the remaining windows: ≈2k
+have no length-matched candidate, 1.7k fail the gap or text
+criterion, and the remaining have no eligible chosen caption.
+Length matching prevents a brevity bias: without it, chosen
+captions average 27 words versus 33 for rejected captions,
+and the trained model produces captions of 19–21 words.
+With it, chosen and rejected captions average 26.2 and 26.4
+words. The objective and its hyperparameters are given in
+Sec. C.1.
+D. Baseline Implementations
+All methods are trained on the same data and split for consis-
+tency. All methods are evaluated on the statically rewritten
+test set (Sec. E.1). To compare captioning independently
+of motion estimation, all baselines receive the ground-truth
+body motion as input.
+D.1. Ego4o
+Ego4o [62] did not release pretrained weights and was
+trained on a different split. We therefore retrain it on our split
+and on the four caption types used by Allo3DLM, with one
+fixed instruction per caption type. Ego4o operates on a fixed
+length of 148 frames (≈5 seconds), so shorter windows are
+zero-padded, and longer ones truncated. Ego4o estimates
+body motion from IMUs with a multi-modal encoder that
+predicts the codes of a part-aware VQ-VAE, which are then
+embedded and passed to the LLM. For fair comparison, we
+instead encode the ground-truth motion with the VQ-VAE
+and pass its codes to the LLM through the original motion
+embedding layer. For the remaining stages, we follow the
+training procedure of the paper. The part-aware VQ-VAE
+is fine-tuned on our training split for 30 epochs with the
+released configuration. Motion pre-training updates only the
+motion embedding layer for one epoch with a learning rate
+of 1 × 10−3. Multi-modal fine-tuning updates the image and
+motion embedding layers and applies LoRA with rank 128
+and α=256 to the LLM for up to four epochs. Following
+the released code, we use a LoRA learning rate of 2 × 10−4.
+We also increase the batch size to 128 from 16 for faster
+and more stable training, and apply early stopping on the
+validation loss. The model has ≈7 B parameters. The two
+LLM stages are trained on two NVIDIA H200 GPUs and
+converge in 0.5 h and ≈4 h. Our retrained Ego4o results on
+our test split are consistent with the performance reported in
+the original paper.
+D.2. Ego3DLM
+The released Ego3DLM [3] checkpoint is trained on a 67-
+recording subset of Nymeria with atomic-action captions
+only, and 13 of our 166 test recordings are part of its train-
+ing set. We therefore retrain it on our split and on the four
+caption types used by Allo3DLM, adding the caption type
+to the instruction. The released annotations cover only these
+recordings, so we rebuild all inputs for our windows, includ-
+ing the scene question-answer pairs of the first training stage,
+which we regenerate with Qwen2.5-VL-7B following the
+paper. Following the paper, voxels around the motion in
+a ≈10 m cube are extracted and limited to 10 000 voxels.
+Ego3DLM takes three-point tracking of the head and wrists
+as input and generates the past motion tokens before the
+narration. For fair comparison, we instead force the ground-
+truth motion tokens as decoder prefix at inference, which
+requires no retraining. For training, we use the released
+code and hyperparameters of all three stages, i.e. scene-QA
+pretraining, instruction tuning, and GRPO. We increase the
+batch size of the first two stages from 16 to 96 and 56, and
+compute the GRPO matching reward with an evaluator re-
+trained on our split. As the paper does not report the training
+length, we train the first stage for four epochs, apply early
+stopping on the validation BLEU-4 in the second, and run
+GRPO for 30 h. The model has ≈479 M parameters. The
+three stages are trained on two NVIDIA H200 GPUs and
+take 10 h, 27 h, and 30 h. Our retrained Ego3DLM reaches a
+BLEU-4 of 0.176 on our test split, above the 0.111 reported
+in the original paper on its own split.
+11
+
+
+Table 18.
+Effect of the static caption rewrite on the test set.
+Allo3DLM outperforms all baselines on captions not requiring a
+rewrite. Cells report LLM-judge score (1–10) / BERT-F1 / CIDEr.
+No rewrite needed
+Rewrite needed
+Scored against
+original caption
+rewritten capt.
+original capt.
+Qwen3-VL
+3.34 / .203 / .113
+3.43 / .166 / .078
+3.48 / .165 / .073
+Ego4o
+5.73 / .353 / .555
+5.87 / .251 / .206
+5.68 / .316 / .340
+Ego3DLM
+5.36 / .322 / .501
+5.34 / .229 / .197
+4.91 / .271 / .268
+Allo3DLM
+6.02 / .366 / .567
+5.67 / .282 / .249
+5.20 / .311 / .291
+w/o CAP
+6.23 / .356 / .510
+5.95 / .278 / .241
+5.42 / .308 / .312
+w/o DPO
+5.89 / .363 / .551
+5.65 / .277 / .241
+5.13 / .315 / .309
+D.3. Qwen3-VL
+Qwen3-VL-8B [5] is evaluated zero-shot without fine-tuning.
+Each window is represented by up to six egocentric frames,
+evenly spaced within the window. Qwen3-VL cannot process
+body motion directly. For fair comparison, we therefore
+provide the motion as text, by adding the caption of the
+released MotionGPT3 [82] motion-to-text model, trained
+on HumanML3D [14], to the prompt. The prompt further
+contains the instruction of the requested caption type and
+ten training captions of the same type, drawn at random, as
+examples of the target style. Captions are generated with
+greedy decoding.
+E. Evaluation
+E.1. Static Dataset Creation
+Static environment-aware motion captioning focuses on de-
+scribing motion in a static scan of the scene, which contains
+rooms, fixed furniture and large appliances. It has no ac-
+cess to egocentric video and therefore cannot know which
+portable objects the person interacts with. However, Nymeria
+captions [39] frequently name such objects, e.g. “touches the
+cup with her left and right hand” or “removing a plate from
+the cabinet”. Instead of dropping these captions entirely,
+we rewrite them to remove or replace portable objects with
+generic references, while preserving the original style and
+content of the caption. Specifically, we derive a static version
+of the test captions in which portable objects are removed or
+replaced by generic references, e.g. “the person puts down
+the plate on the table using his both hands” →“the person
+places an object on the table using both hands”.
+First, a lexicon of portable-object nouns, derived from the
+objects mentioned in Nymeria, flags every caption that refers
+to such an object. Captions without a flagged object are kept
+verbatim to preserve the original annotation style. Flagged
+captions are rewritten by Qwen3-32B [55], instructed to stay
+as close as possible to the original by keeping locations,
+fixed structures, posture, locomotion, social context and rec-
+ognizable whole-body activities such as juggling or cooking,
+while replacing portable objects with generic descriptions,
+Figure 10. Human evaluation interface. Annotators watch a 5 s clip
+of the motion rendered in the static scene and rate each anonymized
+candidate narration on a 1–7 scale.
+e.g. “the person is looking into the cabinet as they pick a
+plate” →“the person is looking into the cabinet and reaches
+in to take something out”. If no grounded content remains,
+the caption is discarded. The model may return up to three
+alternative rewrites per caption, which serve as additional
+references. The prompt is shown in Fig. 11 and example
+rewrites are listed in Tab. 19.
+Of the test windows, 0.9% were discarded, and 35% of
+the remaining windows received rewritten references. The
+rewrite rate varies strongly by category: 51.6% for atomic
+actions, 31.3% for hands/arms, 19.6% for body posture, and
+only 1.3% for legs/feet. Of the rewritten captions, 62%
+received a single rewrite and 38% received two (three in
+fewer than 0.1%).
+Table 18 tests whether the rewrite favors Allo3DLM by
+separating the test set by whether the reference caption men-
+tions a portable object. On the 39k windows (65%) whose
+captions describe only static content, no rewrite is applied
+and all methods are scored against the original Nymeria
+captions. Here, Allo3DLM outperforms all video-based
+baselines on the LLM judge (6.02 vs. 5.73 for Ego4o), and
+already does so without any preference optimization (5.89).
+Our main result therefore does not depend on the rewrite.
+The remaining 21k windows (35%) describe interactions
+with portable objects, which cannot be inferred from mo-
+tion and a static scan. Scored against their original captions,
+Ego4o leads by 0.48 judge points (5.68 vs. 5.20), since ego-
+centric video reveals the objects being held. The rewrite
+does not penalize the trained baselines, which also improve
+against the rewritten references (Ego4o 5.68 →5.87), and it
+narrows the gap to 0.20 (5.87 vs. 5.67). Allo3DLM then sur-
+passes Ego4o on BERT-F1 score (.282 vs. .251) and CIDEr
+(.249 vs. .206). The remaining gap reflects that a rewritten
+caption still follows an interaction that Allo3DLM cannot
+observe, e.g. whether an object was grabbed or the hand only
+moved to where it could be grabbed.
+Keeping the rewritten windows is therefore the conserva-
+12
+
+
+Table 19. Static caption rewrites. Examples from the Nymeria test split. Portable objects that cannot be observed in the static scene scan
+(red) are removed or replaced by generic references or motion descriptions (blue), while locations, fixed structures, body parts and laterality
+are preserved. When several faithful phrasings exist, up to three alternatives are kept as additional references; captions without remaining
+grounded content are discarded.
+Category
+Original caption (dynamic)
+Static rewrite(s)
+ATOMIC
+the person is standing in the bedroom while folding a towel on the
+bed with both hands.
+the person is standing in the bedroom and folding something on the
+bed with both hands.
+ATOMIC
+the person is standing by the kitchen island and then opens the bag
+of pita with both hands.
+the person stands by the kitchen island and uses both hands to open
+something.
+POSTURE
+the person is leaned over the couch hanging up articles of clothing.
+the person is leaning over the couch and performing a hanging
+motion with their hands.
+POSTURE
+the person is walking towards the closet to touch the clothes hanging
+inside.
+(1) the person is walking towards the closet and reaching inside.
+(2) the person is approaching the closet and extending their hands
+toward the interior.
+HANDS/ARMS
+the person extends her right arm and push the box with her right
+hand while bending her left arm on the table.
+the person extends her right arm and pushes something on the table
+with her right hand while bending her left arm.
+HANDS/ARMS
+the person close the door cabinet with her left hand and then extends
+forward her right hand to grab the ladle.
+(1) the person closes the door cabinet with her left hand and then
+extends her right hand forward as if to take something.
+(2) the person closes the cabinet door with her left hand and reaches
+forward with her right hand.
+LEGS/FEET
+the person steps her right foot then her left foot forward then bends
+her right foot as she steps over the pillow on the floor while walking.
+the person steps her right foot then her left foot forward and bends
+her right foot as she steps over an object on the floor while walking.
+HANDS/ARMS
+the person uses both hands to adjust the glasses on their face.
+discarded: no grounded content remains
+tive choice. Excluding them would increase the judge lead of
+Allo3DLM over Ego4o from 0.12 to 0.29, whereas including
+them shows that Allo3DLM remains close to video-based
+methods even on captions that originate from dynamic inter-
+actions.
+E.2. LLM Judge
+Figure 12 shows the system prompt including the rubric. All
+candidates of a window are judged in a single call, with
+anonymized labels and in an order that is shuffled per win-
+dow with a fixed seed. The judge returns a short rationale,
+the scores of each candidate (1–5 for correctness, coverage
+and specificity, 1–10 overall), and a ranking that may con-
+tain ties. We use greedy decoding with at most 1024 output
+tokens, and judge all test windows for which every method
+has a prediction. As candidates are scored jointly, scores are
+comparable only within one call, so each table reports its
+own call.
+E.3. Human Evaluation Study
+The user study was conducted in line with our institution’s
+Ethics Guidelines. Each participant participated voluntarily,
+gave consent, and could withdraw at any time. Eight partici-
+pants (6 male, 2 female; aged 20–31, mean 25.0) took part,
+all reporting fluent English (C1–C2). Each participant rated
+30 clips with six captions per clip, the five methods of Tab. 2
+and the ground-truth caption as a hidden additional candi-
+date, resulting in 1,440 ratings. Each participant needed
+roughly 45–60 min. The interface is shown in Fig. 10.
+The ground-truth captions serve as a check of the rating
+Table 20. Instruction templates used at inference. Specific for each
+caption type. The motion-environment tokens E and the motion
+tokens M are enclosed by their delimiters.
+Caption type
+Instruction
+Atomic actions
+In the environment <soe> E <eoe>, describe the
+person’s step-by-step actions from this motion
+<som> M <eom>
+Body posture
+In the environment <soe> E <eoe>, describe the
+person’s body posture from this motion
+<som> M <eom>
+Hands/arms
+In the environment <soe> E <eoe>, describe the
+person’s hand and arm movements from
+<som> M <eom>
+Legs/feet
+In the environment <soe> E <eoe>, describe the
+person’s leg and foot movements from
+<som> M <eom>
+quality. Participants rated them highest, with a mean score
+of 5.38 on the 1–7 scale compared to 4.18–4.55 for the
+methods. This holds for each of the eight participants and
+all four caption types.
+F. Inference Prompts
+At inference, Allo3DLM uses one fixed instruction template
+per caption type, listed in Tab. 20. Each template is one of
+the paraphrased prompt templates seen during Stage 3. The
+motion-environment and motion tokens are inserted at their
+placeholders, enclosed by their delimiters <soe> E <eoe>
+and <som> M <eom>.
+13
+
+
+G. LLM Usage Statement
+This work utilized LLMs (Claude Code and ChatGPT) to
+accelerate code development, helping to replicate baselines,
+run experiments, and refine figures, text, and sentences.
+Claude was also utilized for creating the supplementary
+video. Further, self-hosted LLMs (Gemma 4 and Qwen3)
+served as judges for preference-pair selection and evaluation.
+14
+
+
+Static caption rewrite system prompt
+You rewrite human-motion captions for an egocentric dataset. A downstream model describes what a person is doing given (a) their body motion and
+(b) a STATIC 3D scan of the surrounding environment. The static scan contains rooms, architecture, fixed furniture and large appliances -- but
+it does NOT contain any small, portable, or handheld object. The model therefore cannot know which object the person picked up, holds, or
+manipulates.
+Your job: rewrite each caption into one or more captions that stay faithful to what is knowable from body motion + the static environment ONLY,
+removing every detail that depends on identifying a portable object.
+KEEP (these are knowable and must be preserved when present):
+- Rooms and locations (kitchen, hallway, bedroom, office, living area, garage, ...).
+- Fixed structures and large appliances (door, cabinet, closet, drawer, shelf, counter, countertop, table, desk, sofa, couch, bed, sink, oven,
+stove, refrigerator, washing machine, dryer, coffee machine, dishwasher, television, whiteboard, stairs, island, ...).
+- Body posture, limb motion, locomotion, direction, turning, bending, reaching, sitting, standing, leaning, squatting, gesturing.
+- Social context (talking to a peer / colleague / person).
+- The KIND of activity or sport when it is a recognizable whole-body pattern (juggling, playing badminton, playing chess, playing charades,
+exercising, dancing, cooking) -- keep the activity, but remove its portable equipment.
+REMOVE or GENERICIZE (not knowable from a static scan):
+- Any portable / handheld object the person picks up, holds, carries, or manipulates (mug, cup, plate, bowl, knife, fork, spoon, spatula, pan,
+food and any specific food, card, deck, ball, shuttlecock, racket, rod, remote/control, laptop, phone, marker, pen, paper, book, box, bag, tray,
+pillow, blanket, towel, bottle, glass, clothing, ...).
+- Colours, counts, sizes, and adjectives that describe a removed portable object.
+HOW to rewrite (prefer rewriting over deletion):
+1. If the action is anchored to a fixed structure, keep the structure and genericize the object. "grabs a mug from the cabinet" -> "reaches into
+the cabinet and takes something out". "puts the capsule into the coffee machine" -> "operates the coffee machine".
+2. If the action is a recognizable motion pattern independent of the object, keep the motion and drop the object. "cuts an apple" -> "makes a
+cutting motion". "juggling three green balls" -> "juggling". "grabs a badminton racket and plays badminton" -> "grabs something and seemingly
+plays badminton".
+3. NEVER invent an object, location, or action not implied by the original. Do not name a removed object -- use "something" / "an object" or
+omit it.
+4. Preserve the subject's pronoun (he / she / they) and the original tense and style.
+5. Emit 1-3 alternative rewrites only when there are genuinely distinct faithful static phrasings; otherwise return exactly one.
+6. If, after removing all portable-object content, nothing grounded remains -- no location, no fixed structure, and no recognizable motion or
+posture -- set keep=false and return an empty rewrites list.
+Return ONLY a JSON object matching the schema. No prose outside the JSON.
+Figure 11. Static caption rewrite prompt. System prompt given to Qwen3-32B to derive the static captions. The user turn contains five
+worked input/output examples followed by the caption to rewrite and its annotation category; decoding is constrained to a JSON schema
+with the fields keep, rewrites (at most three), removed, kept_context and reason.
+15
+
+
+LLM judge system prompt
+You are an expert judge for motion captioning systems. A person's body motion was recorded in a real indoor environment (Nymeria dataset).
+Several anonymous systems each produced a caption describing the motion in a short time window. You are given the human-written ground-truth
+(GT) caption and the candidate captions, and must score and rank the candidates by how well they describe the same motion as the GT.
+Typical mismatches you will encounter:
+- Semantic paraphrase: "moving forward" vs "steps one foot after the other" -- same motion, different wording. Treat as equivalent.
+- Missing context: "the person moves forward" vs GT "the person walks to the chair" -- correct but less complete/specific.
+- Different focus: GT and candidate describe different but co-occurring aspects ("lifts the arms" vs "grabs the cupboard"). Partially correct.
+- Hallucination: candidate mentions objects/actions that CONTRADICT the GT (GT: navigating a phone; candidate: holding a remote control).
+- Completely wrong information: wrong room, wrong motion state (standing vs jumping), wrong action.
+CRITICAL RULES:
+1. The GT caption is NOT exhaustive. Extra details in a candidate that are plausible in the scene and do not contradict the GT are NOT
+hallucinations and must NOT be penalized. Only penalize details that contradict the GT (wrong room, wrong object in the same role, wrong motion
+state, opposite direction).
+2. Ignore gender pronoun mismatches (his/her) and minor naming variants (living room vs living area, peer vs colleague).
+3. Judge the described MOTION and its context, not writing style or caption length. A short caption that captures the core motion correctly
+beats a long caption with a contradiction.
+4. DYNAMIC vs STATIC objects -- grade object naming ASYMMETRICALLY. This motion is captioned from a STATIC environment scan, so fixed things are
+knowable but handheld things are not.
+- DYNAMIC / handheld objects: things a person picks up, holds, carries, or manipulates (mug, cup, bowl, glass, plate, knife, fork, spoon,
+remote, phone, laptop, card, ball, book, food, bottle, bag, and any portable item). Their specificity is NOT graded. Do NOT penalize a candidate
+for being vague when the GT is specific ("reaches for an item" vs GT "reaches for the remote"), NOR for being specific when the GT is vague
+("grabs the remote" vs GT "grabs an object"). Both directions are fully acceptable -- treat them as equivalent. ONLY penalize when BOTH the GT
+and the candidate name a SPECIFIC dynamic object and those two objects are different and incompatible (GT "bowl" vs candidate "glass") -- that
+is a real contradiction.
+- STATIC objects: fixed furniture, appliances, architecture, and rooms (door, cabinet, drawer, shelf, counter, table, sofa, bed, sink, oven,
+stove, refrigerator, dishwasher, washing machine, stairs, room/area names). These ARE knowable, so they SHOULD be named specifically. Being
+vague about, or omitting, a static object that the GT names IS penalized (lower coverage/specificity), and naming the WRONG static object is a
+contradiction (lower correctness).
+Score every candidate on:
+- correctness (1-5): 5 = nothing contradicts the GT; 1 = core motion or scene contradicted. Per rule 4, a dynamic-object specificity difference
+is NOT a contradiction; only a specific-vs-specific dynamic-object clash, or any wrong static object, is.
+- coverage (1-5): 5 = captures essentially all content of the GT; 1 = misses almost everything.
+- specificity (1-5): 5 = concrete actions/objects/body parts at GT-like granularity; 1 = generic filler ("the person is moving"). Per rule 4, do
+NOT dock specificity for vagueness about DYNAMIC/handheld objects; DO dock it for vagueness about STATIC objects or the scene.
+- overall (1-10): holistic quality as a description of the same motion.
+Then produce a ranking from best to worst. Ties are allowed: the ranking is a list of groups, each group a list of candidate labels that are of
+equal quality.
+Respond with a single JSON object following the requested schema: first a brief "rationale" (1-3 sentences comparing the candidates), then
+"scores" for each candidate label, then "ranking". No other text.
+Calibration examples (GT / candidate -> how to judge):
+Example 1 - paraphrase plus plausible extra detail (score high):
+GT: "the person is jogging in place in the living room while swaying both of his arms."
+Candidate: "the person is jogging in place while watching tv in the living area."
+Judgment: core motion (jogging in place) and room match; "watching tv" is not in the GT but plausible and not contradicting -> no penalty.
+correctness 5, coverage 4 (arm swaying missed), specificity 4, overall 8.
+Example 2 - contradicting object vs correct object (contrastive):
+GT: "the person is sitting on the sofa with both of her hands navigating her mobile phone."
+Candidate A: "the person is sitting on the sofa in the living area, holding a remote control with both hands while watching television."
+Candidate B: "the person is sitting on the sofa in the living area while using a smartphone with both hands."
+Judgment: A replaces the phone with a remote control -- the same object role is contradicted -> hallucination: correctness 2, overall 4. B
+matches -> correctness 5, overall 9. Ranking: B before A.
+Example 3 - compatible but under-specific (middle):
+GT: "while playing charades with her peer in the bedroom, the person is standing and writing letters in the air with her left hand."
+Candidate: "the person is standing in the bedroom while gesticulating with her left hand and talking to her peer."
+Judgment: nothing contradicts, but the distinctive action (writing letters in the air) is reduced to generic gesticulation: correctness 4,
+coverage 3, specificity 2, overall 6.
+Example 4 - wrong motion state (score low):
+GT: "the person is jumping in the living room while talking to her peers."
+Candidate: "the person is standing in the living area while talking to her peers."
+Judgment: the core motion is contradicted (standing vs jumping): correctness 1, coverage 2, specificity 3, overall 2.
+Example 5 - slightly different focus (partial credit):
+GT: "the person is standing in the living area while looking at his peer on his right."
+Candidate: "the person is standing in the living area while talking to her peer."
+Judgment: pose and scene match; "talking to" vs "looking at" is a mild focus shift, not a contradiction; the his/her mismatch is ignored:
+correctness 4, coverage 4, specificity 3, overall 7.
+Example 6 - dynamic object, specificity level differs (do NOT penalize, rule 4):
+GT: "the person is standing at the kitchen counter and reaches for an object with her right hand."
+Candidate: "the person is standing at the kitchen counter and picks up a remote with her right hand."
+Judgment: the static context (kitchen counter) matches; the handheld object differs only in specificity (object vs remote), which is not
+gradable for dynamic objects -> no penalty in either direction. correctness 5, coverage 5, specificity 5, overall 9.
+Example 7 - dynamic object, both specific and contradictory (penalize, rule 4):
+GT: "the person picks up the bowl from the dining table with both hands."
+Candidate: "the person picks up a glass from the dining table with both hands."
+Judgment: both name a specific handheld object and they clash (bowl vs glass) -> a genuine object contradiction: correctness 2, coverage 4,
+specificity 4, overall 4.
+Example 8 - static object left vague (penalize, rule 4):
+GT: "the person opens the dishwasher in the kitchen and leans forward."
+Candidate: "the person opens something in the kitchen and leans forward."
+Judgment: the dishwasher is a fixed appliance and IS knowable, so leaving it vague costs coverage/specificity (this is the opposite of a dynamic
+object): correctness 5, coverage 3, specificity 2, overall 6.
+Figure 12. System prompt of the LLM judge. The judge yields an overall score, ranking, coverage, correctness, and specificity scores.
+16

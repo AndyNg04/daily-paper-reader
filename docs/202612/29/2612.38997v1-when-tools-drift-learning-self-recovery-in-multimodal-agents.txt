@@ -1,0 +1,1827 @@
+When Tools Drift: Learning Self-Recovery in Multimodal Agents
+Jinyoung Park1 Dohwan Ko2 Jaewon Cho1 Injae Kim1 Seoung Choi1
+Joo-Kyung Kim3† Hyunwoo J. Kim1†
+1KAIST
+2Korea University
+3Amazon
+{jinyoung.park, cho35750, injae.kim, choisw0823, hyunwoojkim}@kaist.ac.kr
+ikodoh@korea.ac.kr
+jookyk@amazon.com
+Abstract
+Recent advances in multimodal agents have demonstrated
+strong performance on complex visual reasoning tasks
+through external tools.
+However, these tools continu-
+ously evolve after deployment, while how agents cope
+with changes in tool behavior remains underexplored. We
+study silent tool drift, where interface-preserving behavior
+changes produce misleading observations without explicit
+tool warning. To systematically study this problem, we in-
+troduce an automated framework that generates and ver-
+ifies silent drifts from composable primitives grounded in
+real-world tool conventions. We find that existing agents
+rarely take corrective actions under drift, even with explicit
+repair guidance. We propose MMHealAgent, trained with
+drift-gated Context-Contrastive Self-Distillation (CCSD).
+We construct privileged context from the base agent’s suc-
+cessful recovery trajectories, enabling a frozen self-teacher
+to provide recovery-oriented guidance to the student. CCSD
+preserves the original policy’s trajectory until recovery is
+needed, then amplifies the teacher’s demonstration-induced
+preference for corrective actions to promote self-recovery.
+Across four datasets, MMHealAgent significantly improves
+the base model under drift while preserving clean-tool per-
+formance, without additional inference-time guidance.
+1. Introduction
+Recent multimodal agents have shown strong performance
+on complex visual reasoning tasks by interacting with ex-
+ternal tools, such as image zooming, code execution, and
+search [1, 2]. Despite these advances, their tool-use policies
+are typically developed assuming that tools behave consis-
+tently between training and deployment. In practice, tools
+continually evolve through software updates, yet how mul-
+timodal agents cope with changes in tool behavior remains
+underexplored.
+We formulate silent tool drift as changes in tool behavior
+that leave tool descriptions and input formats unchanged,
+yet return plausible but misleading results without warn-
+ings. Figure 1 illustrates the consequences of such changes.
+As shown in Fig. 1(a), silent drift significantly degrades the
+reasoning performance of multimodal agents. In Fig. 1(b),
+a change in coordinate interpretation makes a zoom tool re-
+turn the wrong image region, while a channel swap alters
+the colors in an otherwise valid crop. These failures cannot
+be detected from execution status alone: agents must iden-
+tify potential inconsistencies in returned observations and
+adapt their subsequent actions to recover task execution.
+To study this problem, we introduce an automated and
+verified silent tool drift generator. We first curate behavior-
+change primitives grounded in documented real-world tool
+conventions and implementation differences across zoom,
+code execution, and search.
+Using these primitives, our
+framework automatically generates and verifies silent drift
+configurations by applying them individually or in combi-
+nation. Our framework verifies that each generated drift
+preserves valid tool execution, meaningfully changes its
+output, and leaves observable evidence of the change. This
+enables controlled evaluation of silent tool drift and identi-
+fies affected observations for recovery-oriented training.
+We propose MMHealAgent, trained with drift-gated
+Context-Contrastive Self-Distillation (CCSD), to learn re-
+covery without additional inference-time guidance. We first
+use training-only hints to elicit successful recovery trajec-
+tories from the base agent and construct recovery-oriented
+privileged context for a frozen self-teacher. Rather than di-
+rectly distilling the context-conditioned teacher throughout
+the trajectory, CCSD selectively applies recovery-oriented
+supervision based on the observed tool behavior. Specifi-
+cally, an observation-aligned drift gate anchors the student
+to the original policy until the first drift-affected observa-
+1
+arXiv:2612.38997v1  [cs.AI]  23 Dec 2026
+
+
+(a) Accuracy under silent drift
+(b) Same call, no warning, a different result
+Base
+MMHealAgent
+0
+20
+40
+60
+Zoom tool
+Image search
+Q: What colour is the fruit on the 
+ground to the left of the tree next 
+to the pond steps?
+image_zoom_in_tool(bbox_2d=[100, 670, 320, 780])
+Before the update
+"orange"
+✓
+Coordinate scale
+9 calls, no answer ✗
+Channel swap
+"blue"
+✗
+Q: What has this bridge crossed 
+over?
+image_search_tool()
+Before the update
+The famous Pond d’Av…
+File:The medieval fa…
+File:Pont Saint-Béne…
+"the Rhône River"
+✓
+Another query’s results
+File:France Paris Pont d…
+File:France Paris Pont N…
+Sully Bridge (II) (Paris…
+trusts them and searches
+text_search("Pont de 
+Sully Seine")
+Clean
+Drift
+Clean
+Drift
+Qwen3-VL-4B
+Qwen3-VL-8B
+25.9
+47.1
+28.7
+51.1
+52.352.8
+54.554.9
+sky: the wrong region
+a cache collision returns the results of a similar query
+"Seine River" ✗
+Figure 1. Silent tool drift degrades multimodal agent performance. (a) Accuracy drops by 26.4 and 25.8 percentage points for Qwen3-
+VL-4B and Qwen3-VL-8B, respectively. (b) Interface-preserving changes in coordinate interpretation, image channels, and a cache colli-
+sion produce misleading observations despite tool execution without warnings, leading to incorrect answers or unresolved tasks.
+tion and throughout clean episodes, preserving normal tool
+use. Once an affected observation occurs, a demonstration-
+induced context contrast amplifies the teacher’s predic-
+tion shifts induced by recovery demonstrations, strengthen-
+ing supervision for corrective behavior. Importantly, both
+mechanisms operate only during training, enabling the stu-
+dent to recover from silent tool drift without additional
+guidance at inference time.
+Across four benchmarks, MMHealAgent improves the
+average drifted accuracy of Qwen3-VL-4B from 25.9% to
+47.1%, while preserving its clean-tool accuracy. It also in-
+creases corrective actions under drift without a noticeable
+increase under clean tools, supporting the effectiveness of
+selective recovery supervision. Our contributions are sum-
+marized as follows:
+• We formulate silent tool drift for multimodal agents and
+introduce an automated, verified framework for generat-
+ing interface-preserving behavior changes from compos-
+able primitives.
+• We
+propose
+MMHealAgent,
+which
+learns
+from
+self-seeded repair demonstrations through observation-
+aligned
+gating
+and
+demonstration-induced
+context
+contrast, without a stronger teacher or test-time guidance.
+• We demonstrate improved robustness and corrective be-
+havior under silent drift while preserving performance
+with intact tools, and evaluate recovery on unseen drift
+configurations.
+2. Related Works
+Multimodal agentic reasoning. Early training-free agents
+compose vision modules into programs [3, 4], coordinate
+vision experts [5, 6], draw sketches [7], or explore zoomed
+views [8]. Subsequent works fine-tune VLMs to invoke vi-
+sion specialists [9, 10] or zoom into relevant regions [11–
+13].
+Reinforcement learning (RL) trains VLMs to use
+tools [14] for zooming [2, 15–18] or image-processing
+code [19, 20]. Other methods use image and text search
+[1, 21, 22], sometimes combined with cropping or code ex-
+ecution [23–25]. However, accuracy gains need not reflect
+effective tool use: tool use can collapse during RL [26],
+and returned observations may barely influence final an-
+swers [27, 28]. Although some works improve robustness to
+noisy visual cues [29] or rotated and corrupted inputs [20],
+they assume consistent tool behavior between training and
+deployment. We instead study silent tool drift after deploy-
+ment, showing that outcome-reward RL bypasses drifted
+tools rather than restoring their effective use.
+Post-training in multimodal LLMs.
+Post-training im-
+proves multimodal LLM reasoning through supervised fine-
+tuning (SFT) [30, 31] and RL with verifiable rewards [32,
+33]. SFT transfers reasoning patterns from structured or
+teacher-generated trajectories [34–39]. RL optimizes visual
+reasoning [40–44], while iterative methods alternate SFT
+and RL to improve reasoning trajectories [45]. Unlike out-
+come rewards, knowledge distillation provides dense token-
+level supervision by matching teacher next-token distribu-
+tions [46–49]. VOLD [50] combines RL with on-policy
+distillation over vision-language student trajectories. On-
+policy self-distillation [51, 52] instead uses a self-teacher
+with privileged context to supervise student-generated tra-
+jectories without a stronger external teacher. Multimodal
+extensions provide privileged visual context through local-
+ized crops [53], intermediate generated images [54], or tex-
+tual descriptions of visual cues [55], improving visual un-
+derstanding and reasoning.
+2
+
+
+(a) Primitive library
+(b) Composition and silent wrapper
+(c) Per-item verification
+Box reading (zoom)
+requested box
+pixel coordinates
+Qwen2.5-VL
+y first, [y, x, y, x]
+Gemini API
++
+[x, y, w, h]
+COCO, …
+Image transform (zoom, code)
+rotated 90°
+EXIF twice
+red–blue swap
+OpenCV
+rotated 180°
+EXIF ignored
+low-res preview
+low detail
+Search results (text, image, crop search)
+other query’s results
+cache collision
+BM25 ranking
+Elasticsearch
+Sandbox convention (code)
+red–blue swap
+cv2.imread
+rotation reversed
+Pillow vs. CSS
+[x, y, w, h]
+∘
+rotated 90°
+drifted zoom
+zoom(bbox_2d=[330,240,700,640])
+Clean tool
+Drifted tool
+zoom
+the requested region
+"Here is the 
+zoomed 
+image:" [image]
+zoom
+"Here is the 
+zoomed 
+image:" [image]
+silent
+wrapper
+another region,
+turned on its side
+same text
+Silent: same name, arguments and format, no warning
+Silent
+no warning,
+same format
+"Here is the zoomed 
+image:" [image]
+Effective
+output differs from the clean one
+≠
+Detectable
+a rule on the output fires,
+e.g., box IoU to the request < 0.5
+y from the bottom
+PDF
+[x, y, w, h] ∘90°
+IoU 0.34 < 0.5 ✓
+[x, y, w, h] alone
+IoU 0.79 ≥ 0.5 ✗
+Figure 2. Automated generation and verification of silent tool drift. (a) A library of behavior-change primitives inspired by real-world
+tool conventions and implementation differences, zoom, image transformations, search results, and execution conventions. (b) Individual
+primitives are applied or composed to generate diverse drift configurations. A silent wrapper preserves the tool interface and response
+format while changing the returned observations. (c) Each generated drift is verified for silence, effectiveness, and detectability.
+3. Silent Tool Drift: Problem Formulation
+Our goal is to enable multimodal agents to recover from
+silent changes in tool behavior without additional inference-
+time guidance, while preserving their performance with
+normal tools. To this end, we introduce and formalize silent
+tool drift, a setting in which tool execution behavior changes
+without altering its advertised interface or producing ex-
+plicit errors. We further develop an automated framework
+to generate and verify such changes, and investigate why
+existing agents struggle to recover from them.
+3.1. Preliminaries
+Tool-augmented reasoning. Multimodal agents interleave
+reasoning with external tool calls, such as image zoom-
+ing, and search [1, 2].
+Given an input x and a tool
+set T
+= {Tm}M
+m=1, a policy πθ generates an interac-
+tion trajectory y = (z1, a1, o1, . . . , zK, aK, oK, zK+1),
+where zk denotes a reasoning segment, ak a tool call, and
+ok = T (k)(ak) the observation returned by the invoked tool
+T (k) ∈T . We write ht for the interaction history before the
+t-th policy-generated token, including the input, previous
+generated tokens, and available tool observations.
+On-policy self-distillation.
+On-policy self-distillation
+trains a policy on trajectories sampled through its own in-
+teractions with the environment [46].
+Unlike outcome-
+reward reinforcement learning, which uses trajectory-level
+rewards, on-policy self-distillation (OPSD) provides token-
+level guidance at the histories visited by the student [51].
+In privileged OPSD, a frozen teacher πθ0 is conditioned on
+additional context C, such as a gold-truth answer, which is
+unavailable to the student. The student is trained to match
+the teacher’s next-token distributions by minimizing
+LOPSD(θ) = Ex,y
+[︄
+1
+L
+L
+∑︂
+t=1
+DKL (qt∥pθ,t)
+]︄
+,
+(1)
+where y ∼πθ(· | x; T ), qt = πθ0(· | Cx, ht) and
+pθ,t = πθ(· | ht). Generally, the privileged context Cx is
+specifically input-dependent, meaning that it provides infor-
+mation about the same problem x that the student is solving,
+such as its reference answer or solution.
+3.2. Silent Tool Drift and Self-Recovery
+We represent a tool as Tm = (sm, fm), where sm speci-
+fies its description and input schema and fm its execution
+function. We define silent tool drift as a change to fm that
+preserves sm and returns well-formed but potentially mis-
+leading observations without explicit warnings:
+δ(T ) = {(sm, δm(fm))}M
+m=1,
+(2)
+where δm is the identity for clean tools.
+For example,
+Qwen2-VL uses normalized [0, 1000] bounding-box coor-
+dinates, whereas Qwen2.5-VL uses absolute coordinates
+relative to the resized image [56]. A zoom tool adopting
+the latter convention without updating its description may
+return a valid crop from an unintended region. Each drift
+configuration remains fixed within an episode and is not dis-
+closed to the agent.
+Self-recovery. We define self-recovery as identifying po-
+tential inconsistencies in tool observations and adapting
+3
+
+
+subsequent actions to recover task execution without exter-
+nal guidance. We train the agent with both clean and drifted
+tools, then evaluate it on drift configurations excluded from
+training while also assessing performance with clean tools.
+At inference, the agent receives no drift labels, descriptions,
+or repair hints.
+3.3. Automated and Verified Silent Tool Drift Gen-
+eration
+To systematically study silent tool drift in multimodal
+agents, we introduce an automated framework for gener-
+ating and verifying interface-preserving behavior changes.
+Rather than manually constructing individual failure cases,
+our framework generates diverse drift configurations from
+composable, tool-specific behavior-change primitives.
+Primitive-based automatic drift generation.
+We build
+a library of 35 primitive tool changes across the zoom-in,
+code-execution, and search tools.
+Fig. 2(a) shows those
+modelled on documented real-world conventions and inci-
+dents, such as boxes in pixel coordinates (Qwen2.5-VL),
+y-first boxes (Gemini API), or OpenCV’s B,G,R channel
+order.
+They change how arguments are interpreted, the
+returned images, the search results, or the conventions of
+the code sandbox. The generator applies primitives indi-
+vidually or in pairs. For example, composing coordinate
+reinterpretation with a rotation changes the returned region
+(Fig. 2(b)). A wrapper preserves the tool name, description,
+argument schema, and response format while applying each
+configuration consistently throughout an episode.
+Automatic drift verification.
+We check generated can-
+didates using three criteria (Fig. 2(c)).
+Silence checks
+for warning-free execution and the expected response for-
+mat. Effectiveness checks whether the returned content dif-
+fers from the original output. Detectability further checks
+whether this difference is sufficiently large to satisfy a tool-
+specific verification rule. For example, the illustrated zoom
+drift has an IoU of 0.34 between the requested and returned
+regions, below the 0.5 threshold. Detectability is thus an
+offline criterion on change magnitude, not a guarantee that
+the agent recognizes the drift. We assess task recoverability
+separately for selected cases. The details about generation
+prompts are provided in the supplement.
+4. Self-Recovering Multimodal Agent
+We propose MMHealAgent, an agent that autonomously
+recovers from silent tool drift without requiring external
+guidance at inference time.
+We train it through self-
+distillation to adapt its tool use when tool behavior changes,
+while preserving its original behavior when tools operate
+as expected.
+To this end, we first collect successful re-
+covery demonstrations by providing a recovery hint. We
+then guide a teacher by providing recovery demonstra-
+tions as a privileged context. Rather than directly distilling
+the context-conditioned teacher’s predictions throughout
+the trajectory, we introduce drift-gated Context-Contrastive
+Self-Distillation (CCSD) (Fig. 3). Specifically, a drift gate
+determines when recovery supervision should begin, while
+a context contrast amplifies the changes in the teacher’s pre-
+dictions induced by the recovery demonstrations. Together,
+these components enable the student to learn recovery be-
+havior while preserving ordinary tool use.
+4.1. Self-Seeded Repair Demonstrations
+To obtain recovery-oriented teacher supervision, we use
+successful recovery trajectories as in-context demonstra-
+tions.
+Unlike input-specific privileged context Cx, our
+demonstration context Cdemo illustrates recovery on other
+training questions and their corresponding recovery trajec-
+tories. However, such trajectories are scarce in unguided
+rollouts because the base agent rarely initiates corrective ac-
+tions under silent tool drift. We therefore construct correct
+demonstrations by providing the base agent with a repair
+hint immediately after the drift-affected observation. The
+hint describes the changed tool behavior and suggests a cor-
+rective strategy. For example, under coordinate-scale drift,
+it explains that the zoom tool now interprets coordinates as
+absolute pixels. The agent then continues the episode with
+this guidance.
+We retain trajectories that both answer correctly and ex-
+hibit successful corrective behavior. For each question, we
+keep the shortest qualifying trajectory, then select Ndemo
+examples from the filtered pool. Let di = (xdemo
+i
+, ydemo
+i
+)
+denote the question and recovery trajectory of the i-th se-
+lected episode. We construct the demonstration context as
+Cdemo = Concat(d1, . . . , dNdemo) .
+(3)
+A self-teacher, which is conditioned on Cdemo and the cur-
+rent student history ht, provides recovery-oriented supervi-
+sion without requiring a stronger model. Note that the re-
+pair hints or the privileged context C are unavailable to the
+student policy since the student policy does the reasoning
+without any recovery-related information at inference time.
+4.2. Context-Contrastive Self-Distillation
+We train the student on both clean and drifted tool inter-
+actions. Before any drift-affected observation, the student
+is supervised by the frozen base policy without recovery
+demonstrations. After an affected observation, it receives
+recovery-oriented supervision from the same policy condi-
+tioned on the in-context demonstrations Cdemo constructed
+in Sec. 4.1. CCSD controls when this recovery guidance is
+applied and strengthens its effect through drift gating and
+context contrast, respectively.
+On-policy self-teacher. Let πθ0 be the frozen base policy
+and πθ the student, initialized with θ = θ0. We sample stu-
+dent trajectories from clean and drifted tool environments,
+4
+
+
+B
+4.1. Self-Seeded Repair Demonstrations
++
+Q: What color is
+the flowers?
++
+Demonstration
+context                
+✓correct
+✓repaired
+✓shortest
+Base agent 
+Own trajectories
+…
+✓
+✓
+✗
+…
+✓
+✗
+✓
+Before
+Input
+prompts
+Distillation objective
+zoom 
+Wrong 
+region
+Wrong 
+region
+Q: What color are
+the flowers?
+4.2 Context-Contrastive Self-Distillation
+…
+…
+Amplify
+Attenuate
+…
+…
+Distillation objective
+…
+…
+…
+…
+…
+…
+Student
+Teacher 
+?
+Repair prompt
+zoom now 
+reads boxes 
+as pixels; 
+crop with ...
+Tool call
+zoom 
+Unnoticed
+Same call
+After
+Q: What color are
+the flowers?
+Noticed
+repaired
+Correct 
+region
+!
+zoom 
+Wrong 
+region
+Tool call
+zoom'
+Drifted tool
+Context contrast
+Worked
+examples
+from earlier
+problems…
+✓Question: …
+✓Question: …
+…
+…
+…
+Figure 3. Overview of MMHealAgent. We first obtain successful repair demonstrations from the base agent using training-only hints
+and construct privileged context for a frozen self-teacher. On student-generated trajectories, CCSD distills the prediction of the teacher
+without recovery demonstrations panc
+t
+as the supervision target before the drift-affected observation. Afterward, context contrast amplifies
+the demonstration-induced changes in prep
+t
+relative to panc
+t
+, strengthening recovery-oriented supervision.
+using the same task prompt in both conditions. For a tra-
+jectory with L policy-generated tokens, let ht denote the
+history before token t, including the task input, generated
+tokens, and tool observations.
+Following
+existing
+on-policy
+distillation
+ap-
+proaches [51], we evaluate the teacher at each student-
+visited history, both with and without the demonstration
+context Cdemo:
+panc
+t
+= πθ0(· | ht),
+prep
+t
+= πθ0(· | Cdemo, ht).
+(4)
+The two predictions share the same student-generated his-
+tory and differ only in access to Cdemo. A straightforward
+baseline distills prep
+t
+throughout the trajectory. However,
+it poses two challenges: recovery guidance may alter be-
+havior even before any drift-affected observation, and the
+conditioned teacher may still fail to initiate recovery. We
+address these challenges through observation-aligned drift
+gating and context contrastive self-distillation.
+Observation-aligned drift gating. Recovery supervision
+begins only after the agent encounters an observation af-
+fected by tool drift. During training, we compare the orig-
+inal and drifted responses to each tool call. Let t⋆denote
+the first policy-token position following the changed tool
+observation. For a clean tool environment or whenever no
+observation is changed, we set t⋆= ∞. We define the dis-
+tillation target as
+qt =
+{︄
+panc
+t
+,
+t < t⋆,
+˜︁pt,
+t ≥t⋆,
+(5)
+where ˜︁pt strengthens the demonstration-induced changes in
+prep
+t
+relative to panc
+t
+, as defined below. Thus, clean episodes
+and prefixes before the first affected observation receive
+base-policy supervision, while subsequent tokens receive
+demonstration-based recovery guidance.
+The gate is determined by the training environment, not
+predicted by the student. We do not train a separate drift
+detector or provide drift labels to the student. Instead, the
+gated targets supervise how the student should respond to
+unaffected and drift-affected observations, encouraging it to
+learn when corrective behavior is appropriate from its inter-
+action history.
+Context contrastive self-distillation. Even with recovery
+demonstrations, the context-conditioned teacher may still
+favor continuing without correction. Simply matching prep
+t
+therefore inherits this limitation. Instead, we strengthen the
+changes in the teacher’s predictions induced by the demon-
+strations, using panc
+t
+as a reference motivated by [57].
+Let St denote the top-k tokens under prep
+t
+. For each v ∈
+St, we define
+log ˜︁pt(v) = log prep
+t
+(v) + α log prep
+t
+(v)
+panc
+t
+(v) −log Zt,
+(6)
+where α ≥0 controls the contrast strength and Zt =
+∑︁
+u∈St prep
+t
+(u) exp(αrt(u))
+∑︁
+u∈St prep
+t
+(u)
+is the normalization term that pre-
+serves the total probability mass of St, where rt(u) =
+log prep
+t
+(v)
+panc
+t
+(v).
+For tokens outside St, we retain ˜︁pt(v) =
+5
+
+
+Table 1. Performance under clean and drifted tool behavior. Test-time guidance provides drift-related information without model
+training, whereas training-based adaptation updates model parameters to handle tool behavior changes. H denotes the harmonic mean of
+Clean and Drift, reported for each benchmark and for the average. Average Clean and Drift are macro-averaged across six evaluation
+settings.
+Model Adaptation
+Method
+V ⋆
+HR-Bench 4K
+VisualProbe-E
+VisualProbe-M
+VisualProbe-H
+MMSearch
+Average
+Clean Drift
+H
+Clean Drift
+H
+Clean Drift
+H
+Clean Drift
+H
+Clean Drift
+H
+Clean Drift
+H
+Clean Drift
+H
+Qwen3-VL-4B
+None
+Base
+89.5
+41.9
+57.1
+79.0
+48.2
+59.9
+48.9
+26.0
+33.9
+40.2
+16.0
+22.9
+34.0
+10.0
+15.5
+22.2
+13.1
+16.5
+52.3
+25.9
+34.6
+Test-time
+guidance
+Drift note
+90.6
+34.6
+50.1
+77.5
+48.2
+59.4
+51.9
+22.1
+31.0
+35.2
+16.0
+22.0
+32.0
+9.0
+14.0
+20.5
+14.9
+17.3
+51.3
+24.1
+32.8
+Changelog
+89.5
+38.7
+54.0
+79.0
+50.8
+61.8
+48.9
+27.5
+35.2
+40.2
+17.2
+24.1
+34.0
+12.0
+17.7
+22.2
+12.5
+16.0
+52.3
+26.5
+35.1
+Training-based
+adaptation
+GRPO
+88.5
+47.6
+61.9
+81.2
+58.5
+68.0
+53.4
+32.8
+40.6
+39.1
+20.3
+26.7
+43.0
+16.0
+23.3
+19.9
+13.1
+15.8
+54.2
+31.4
+39.7
+GRPO (privileged info)
+86.9
+50.3
+63.7
+79.5
+59.2
+67.9
+48.9
+31.3
+38.2
+39.5
+20.3
+26.8
+36.0
+14.0
+20.2
+24.6
+16.7
+19.9
+52.6
+32.0
+39.8
+Self-demo OPSD
+83.8
+71.2
+77.0
+74.2
+67.5
+70.7
+47.3
+36.6
+41.3
+36.7
+30.1
+33.1
+32.0
+29.0
+30.4
+20.5
+14.9
+17.3
+49.1
+41.6
+45.0
+MMHealAgent (ours)
+88.0
+78.5
+83.0
+78.0
+69.8
+73.7
+49.6
+46.6
+48.1
+40.6
+32.0
+35.8
+38.0
+36.0
+37.0
+22.8
+19.6
+21.1
+52.8
+47.1
+49.8
+Qwen3-VL-8B
+None
+Base
+89.5
+43.5
+58.5
+82.8
+53.0
+64.6
+51.9
+21.4
+30.3
+38.3
+19.5
+25.8
+41.0
+16.0
+23.0
+23.4
+18.5
+20.7
+54.5
+28.7
+37.6
+Test-time
+guidance
+Drift note
+87.4
+41.9
+56.6
+82.3
+52.5
+64.1
+48.1
+25.2
+33.1
+40.6
+18.4
+25.3
+39.0
+14.0
+20.6
+20.5
+15.5
+17.7
+53.0
+27.9
+36.6
+Changelog
+89.5
+40.8
+56.0
+82.8
+53.0
+64.6
+51.9
+26.0
+34.6
+38.3
+16.0
+22.6
+41.0
+15.0
+22.0
+23.4
+18.5
+20.7
+54.5
+28.2
+37.2
+Training-based
+adaptation
+GRPO
+89.5
+53.4
+66.9
+83.5
+64.8
+73.0
+57.3
+32.8
+41.7
+43.4
+21.5
+28.8
+45.0
+22.0
+29.6
+22.2
+14.3
+17.4
+56.8
+34.8
+43.2
+GRPO (privileged info)
+90.1
+52.4
+66.3
+83.3
+61.3
+70.6
+63.4
+27.5
+38.4
+38.3
+21.9
+27.9
+42.0
+24.0
+30.5
+21.1
+17.3
+19.0
+56.4
+34.1
+42.5
+Self-demo OPSD
+90.1
+64.4
+75.1
+78.3
+62.3
+69.4
+52.7
+34.4
+41.6
+36.7
+25.8
+30.3
+28.0
+23.0
+25.3
+21.6
+19.0
+20.2
+51.2
+38.2
+43.7
+MMHealAgent (ours)
+90.6
+83.8
+87.1
+80.5
+77.5
+79.0
+52.7
+47.3
+49.9
+41.0
+37.5
+39.2
+41.0
+38.0
+39.4
+23.4
+22.6
+23.0
+54.9
+51.1
+52.9
+prep
+t
+(v).
+This contrast assigns greater relative weight to
+tokens whose probabilities increase under the recovery
+demonstrations, rather than merely sharpening the condi-
+tioned teacher’s distribution. With drift gating, it strength-
+ens demonstration-induced changes only after an affected
+tool observation. Our approach uses the contrast between
+teacher predictions with and without recovery demonstra-
+tions to construct observation-aligned supervision.
+Distillation objective. Let pθ,t = πθ(· | ht). We train the
+student to match the gated target qt using the forward KL
+divergence:
+LCCSD(θ) = E (x,δ)∼Ptrain
+y∼πθ(·|x;δ(T ))
+[︄
+1
+L
+L
+∑︂
+t=1
+DKL,k(qt∥pθ,t)
+]︄
+,
+(7)
+where Ptrain samples training inputs and clean or drifted
+tool environments. For efficiency, DKL,k computes diver-
+gence over the top-k target tokens, aggregating the remain-
+ing probability mass into one bucket. The teacher remains
+frozen, with gradients updating only the student policy. At
+inference, we use only the trained student policy πθ. The
+agent must therefore initiate recovery from its interaction
+history, without drift labels or additional guidance.
+5. Experiments
+5.1. Experimental Settings
+Benchmarks. We use fine-grained perception and multi-
+modal search benchmarks. V∗[11] and HR-Bench 4K [58]
+ask multiple-choice questions about small details in high-
+resolution images.
+VisualProbe [15] is a visual-search
+benchmark of high-resolution images with small targets
+among many distractors, in three difficulty levels The
+Table 2. Ablation studies of MMHealAgent. H: harmonic mean
+accuracy on clean and drift settings. Ctx.: the self-teacher’s con-
+text; RD = the five self-seeded recovery demonstrations. Gate:
+drift gate; Contr.: context contrast.
+V∗
+HR-4K
+Variant
+Ctx. Gate Contr. Clean Drift HM Clean Drift HM
+Base model
+–
+89.5
+41.9 57.1 79.0
+48.2 59.9
+Self-recover w/o demos Note
+86.4
+41.9 56.4 80.2
+48.2 60.2
+Self-recover
+RD
+83.8
+71.2 77.0 74.2
+67.5 70.7
++ gate
+RD
+✓
+86.4
+58.6 69.8 76.8
+63.2 69.3
++ contrast
+RD
+✓
+83.2
+74.3 78.5 75.0
+68.5 71.6
+MMHealAgent (Ours) RD
+✓
+✓
+88.0
+78.5 83.0 78.0
+69.8 73.7
+image-only end-to-end split of MMSearch [59] asks for
+knowledge about depicted content that must be retrieved.
+All the experiments are conducted on unseen drift settings.
+Benchmark details are in the supplement.
+Metrics. We report accuracy (%). Multiple-choice answers
+are scored by exact match, OCRBench-T by the rule of
+OCRBench, and the search benchmarks by an LLM judge.
+For every agent, we report the clean accuracy, the accuracy
+under drift and the harmonic mean of them.
+Baselines. We use Qwen3-based models as base models.
+GRPO continues outcome-reward RL. GRPO + privileged
+drift info additionally samples one episode of every group
+with the repair demonstrations in its prompt.
+Self-demo
+OPSD is OPSD with our repair demonstrations as the con-
+text at every token. More details are in the supplement.
+Implementation
+details.
+MMHealAgent
+is
+built
+on
+Qwen3-VL-4B-Instruct
+[60]
+and
+Qwen3-VL-8B-
+Instruct [60]. The training set contains 2k questions from
+the training sets of SenseSearch [25]. 1k of them run under
+a training drift and 1k run clean. We train for two epochs
+with 32 episodes per step. We use AdamW [61] with a
+constant learning rate of 10−6, k = 32, and α = 1. At test
+6
+
+
+Table 3. Peformance of teacher according to the priviledged
+context. (drift accuracy, %).
+Valid set
+Test
+Teacher context
+V∗
+HR-4K OCR-T VP-E VP-M VP-H Avg
+None
+19.4
+41.9
+48.2
+51.4
+26.0
+16.0
+10.0
+32.3
+Drift note
+16.3
+34.6
+48.2
+52.2
+22.1
+16.0
+9.0
+30.4
+Changelog
+14.3
+38.7
+50.8
+46.6
+27.5
+17.2
+12.0
+32.1
+Repair note
+20.4
+32.5
+46.0
+48.2
+21.4
+14.1
+12.0
+29.0
+Failure-point line
+16.3
+35.2
+40.5
+43.2
+21.8
+13.5
+8.4
+27.1
+Ours
+45.9
+70.2
+66.2
+48.8
+38.9
+32.0
+26.0
+47.0
+Table 4. Selective recovery under drifts. Results for Qwen3-
+VL-4B (%). FPR measures the fraction of clean episodes with
+corrective action. Among episodes with a drift-influenced output,
+FNR measures the fraction without corrective action, while RSR
+measures the fraction with both corrective action and a correct an-
+swer. †Changelog guidance is provided only under drift so that its
+clean results are those of the base model.
+V∗
+HR-Bench 4K
+Average
+Models
+FPR↓FNR↓RSR↑FPR↓FNR↓RSR↑FPR↓FNR↓RSR↑
+Qwen3-VL-4B
+Base
+0.0
+100.0
+0.0
+0.6
+100.0
+0.0
+0.3
+100.0
+0.0
+Test-time guidance (no training)
++ Drift note
+0.0
+100.0
+0.0
+0.3
+99.7
+0.3
+0.1
+99.9
+0.1
++ Changelog
+0.0†
+100.0
+0.0
+0.6†
+99.7
+0.3
+0.3†
+99.9
+0.1
+Training-based adaptation
++ GRPO
+0.0
+100.0
+0.0
+0.0
+99.7
+0.3
+0.0
+99.9
+0.1
++ GRPO (privileged info)
+0.0
+100.0
+0.0
+0.9
+99.4
+0.6
+0.5
+99.7
+0.3
++ Self-demo OPSD
+1.0
+63.7
+32.6
+0.0
+62.6
+32.4
+0.5
+63.1
+32.5
+MMHealAgent-4B (ours)
+0.0
+33.9
+56.6
+0.6
+39.0
+43.4
+0.3
+36.4
+50.0
+time every agent decodes greedily and may take N = 10
+turns. More implementation details are in the supplement.
+5.2. Experimental Results
+Robustness under silent tool drift. Table 1 reports per-
+formance with intact and drifted tools across four datasets.
+Silent drift substantially degrades the base agents: the aver-
+age accuracy of Qwen3-VL-4B drops from 52.3% to 25.9%,
+and that of Qwen3-VL-8B from 54.5% to 28.7%. In con-
+trast, MMHealAgent achieves 47.1% and 51.1% drift ac-
+curacy at the two model scales, improving upon the corre-
+sponding base models by 21.2 and 22.4 percentage points,
+respectively. Importantly, these gains do not come at the
+expense of clean-tool performance: average clean accuracy
+changes from 52.3% to 52.8% for 4B and from 54.5% to
+54.9% for 8B. Consequently, the clean-drift harmonic mean
+improves from 34.6 to 49.8 for 4B and from 37.6 to 52.9
+for 8B. The improvements are particularly pronounced on
+V∗(41.9% to 78.5% for 4B) and VisualProbe-H (10.0% to
+36.0% for 4B), indicating that the learned policy remains
+effective even when tool observations become misleading.
+Comparison with test-time guidance and training-based
+adaptation. We compare MMHealAgent with methods that
+provide drift information at inference time and those that
+adapt the policy through training (Tab. 1). For Qwen3-VL-
+4B, supplying a drift note or a prior changelog without train-
+0
+25
+50
+75
+100
+Accuracy (%)
+Clean
+88.0
+78.0
+42.7
+22.8
+85.3
+77.8
+40.6
+18.1
+V*
+HR-Bench 4K
+VisualProbe
+MMSearch
+0
+25
+50
+75
+100
+Accuracy (%)
+Drift
+78.5
+69.8
+38.2
+19.6
+67.5
+72.0
+37.0
+19.6
+4B Teacher
+8B Teacher
+Figure 4. Effect of larger teacher on the 4B student. Each
+teacher reads its own repair demonstrations. VisualProbe is av-
+eraged over E/M/H.
+ing yields 24.1% and 26.5% average drift accuracy, respec-
+tively, compared with 25.9% for the base model. Training
+with GRPO increases drift accuracy to 31.4%, and GRPO
+with privileged drift information reaches 32.0%. Self-demo
+OPSD performs better under drift (41.6%) but reduces clean
+accuracy from 52.3% to 49.1%, illustrating the trade-off
+of directly distilling a demonstration-conditioned teacher.
+MMHealAgent instead improves drift accuracy by a fur-
+ther 5.5 points over self-demo OPSD while recovering 3.7
+points of clean accuracy. These results motivate our cen-
+tral design: recovery-oriented teacher guidance should be
+aligned with drift-affected observations rather than applied
+indiscriminately throughout the trajectory.
+5.3. Analysis
+Contributions of observation-aligned gating and context
+contrast.
+We ablate the two components of CCSD on
+V∗and HR-Bench 4K in Tab. 2. Using self-seeded repair
+demonstrations without either component improves drift ac-
+curacy but reduces clean performance. Adding the drift gate
+alone improves clean accuracy from 83.8% to 86.4% on V∗
+and from 74.2% to 76.8% on HR-Bench 4K. However, drift
+accuracy decreases from 71.2% to 58.6% and from 67.5%
+to 63.2%, respectively. By contrast, context contrast alone
+raises drift accuracy to 74.3% and 68.5%, while providing
+limited clean-performance preservation.
+All components
+contribute to the strongest balance. The full model reaches
+88.0%/78.5% clean/drift accuracy on V∗and 78.0%/69.8%
+on HR-Bench 4K, achieving the best harmonic means of
+83.0% and 73.7%. This complementary pattern supports
+the roles of the two components: the gate anchors the pol-
+icy when recovery supervision is unnecessary, whereas con-
+text contrast strengthens the demonstration-induced signal
+where it is applied.
+Effectiveness of recovery-oriented teacher context. Ta-
+ble 3 evaluates the frozen teacher under different forms of
+privileged context, before distillation into the student. The
+detailed context descriptions are in the supplement. Generic
+7
+
+
+zoom
+silently reads
+the box as [y, x, y, x]
+real-world case
+Gemini API:
+box_2d =
+[ymin, xmin,
+ymax, xmax]
+requested
+returned
+Q: What is the number above 
+the yellow shop?
+Ground truth: 1946
+Base
+zoom output
+GRPO
+zoom output
+MMHealAgent
+zoom output
+“The zoomed-in image shows part of the 
+yellow shop’s sign, but the number is not 
+visible in this view. I need to zoom in 
+further …”
+8 more zooms 
+with ever 
+narrower boxes, 
+every output a 
+strip of the red 
+shop front
+No answer
+(turn limit) ✗
+“The zoomed-in image shows the yellow shop with text 
+above it, but the number is not clearly visible. … the image 
+is still too blurry to clearly identify the number above the 
+yellow shop. The red background and lack of contrast 
+make it difficult to discern any digits.”
+after 5 zooms, 
+all strips of the 
+red shop front
+The number above the 
+yellow shop cannot be 
+determined from the 
+available information. ✗
+“The current zoomed-in image 
+does not show the yellow shop or 
+the number above it. It appears 
+to be a close-up of a red wall and 
+a table with cutlery. …”
+recovers the
+requested region
+“… clearly shows the 
+text ‘SZTAJN’ above 
+the yellow shop, and 
+below it, the number 
+‘1946’. …”
+1946 ✓
+Figure 5. Qualitative Results of MMHealAgent in comparison of the base model and GRPO.
+notes, changelogs, repair notes, and single failure-point
+lines yield average drift accuracies between 27.1% and
+32.1%, compared with 32.3% without context. In contrast,
+conditioning the teacher on our self-seeded repair demon-
+strations increases average drift accuracy to 47.0%, an im-
+provement of 14.7 points over the unconditioned teacher
+and 14.9 points over the strongest alternative context. The
+advantage is also apparent on the validation set (45.9%
+versus 19.4% without context) and on V∗(70.2% versus
+41.9%). These results suggest that successful recovery tra-
+jectories provide more useful privileged supervision than
+directly presenting drift descriptions or isolated hints, moti-
+vating our demonstration bootstrapping procedure.
+Selective recovery under silent tool drift. We evaluate
+corrective behavior on V∗and HR-Bench 4K under drift
+settings (Tab. 4). We count a corrective action when, af-
+ter the first zoom output, the agent takes at least one dif-
+ferent action before answering and makes no same mis-
+takes. The false positive rate (FPR) measures the percent-
+age of clean episodes with such an action. Among episodes
+whose zoom output is altered by drift, the false negative
+rate (FNR) measures the percentage without a corrective
+action, while the recovery success rate (RSR) measures the
+percentage with both a corrective action and a correct final
+answer. The base model, test-time guidance, and GRPO
+variants exhibit average FNRs of at least 99.7%, indicat-
+ing that these methods rarely satisfy this correction crite-
+rion.
+In contrast, MMHealAgent reduces average FNR
+from 63.1% with self-demo OPSD to 36.4% and increases
+RSR from 32.5% to 50.0%, while maintaining an FPR of
+0.3%, matching the base model. These results are consis-
+tent with CCSD’s goal of encouraging corrective behavior
+after affected observations without increasing unnecessary
+corrections under clean tools.
+Effect of the larger teacher. Fig. 4 compares the Qwen3-
+VL-4B student trained with a 4B self-teacher (4B Teacher)
+or a Qwen3-VL-8B teacher (8B Teacher), with each teacher
+conditioned on its own repair demonstrations. The student
+trained with the 4B Teacher achieves higher clean accuracy
+across all four benchmarks. Under drift, the 4B setting also
+performs better on V∗and VisualProbe, with the largest ad-
+vantage on V∗(78.5% vs. 67.5%). The 8B setting achieves
+higher drift accuracy on HR-Bench 4K (72.0% vs. 69.8%),
+while both settings achieve 19.6% on MMSearch. These
+results suggest that a larger teacher does not consistently
+improve student performance in this setup, supporting our
+use of the 4B self-teacher.
+Qualitative results.
+Fig. 5 compares the base agent,
+GRPO, and MMHealAgent under silent tool drift.
+The
+task is to read the number above a yellow shop, but
+the zoom tool silently interprets the bounding box as
+[ymin, xmin, ymax, xmax], following the Gemini API con-
+vention, returning a strip of the red shopfront instead. The
+base and GRPO agents mistake the returned region for the
+yellow shop and fail despite repeated zoom attempts. In
+contrast, MMHealAgent recognizes that the crop does not
+show the yellow shop or the number above it, adjusts its ap-
+proach, and obtains the correct region to read “1946”. This
+illustrates how MMHealAgent responds to misleading tool
+observations and recovers to complete the task.
+6. Conclusion
+We propose MMHealAgent, a multimodal agent trained
+with
+drift-gated
+Context-Contrastive
+Self-Distillation
+(CCSD) to recover from silent tool drift without inference-
+time guidance.
+We introduce an automated framework
+that generates and verifies silent drifts using composable
+behavior-change primitives grounded in real-world tool
+conventions and implementation differences. Self-seeded
+repair demonstrations provide in-context recovery exam-
+8
+
+
+ples for a frozen self-teacher without a stronger external
+model. CCSD anchors the student to the original policy be-
+fore drift-affected observations and during clean episodes,
+while context contrast amplifies demonstration-induced
+shifts toward corrective actions afterward.
+Experiments
+show improved accuracy and corrective behavior under
+silent drift, while preserving performance with intact tools.
+LLM Usage Statement
+The authors designed the method and experiments, in-
+terpreted the results, and take responsibility for the final
+manuscript. Claude Code (Anthropic) and Codex (OpenAI)
+assisted with writing and debugging scripts for experiments,
+evaluation, analysis, and figure and table preparation. The
+authors used these tools and ChatGPT (OpenAI) to polish
+the prose and help draft selected passages from their own
+outlines.
+References
+[1] Jinming Wu, Zihao Deng, Wei Li, Yiding Liu, Bo You,
+Bo Li, Zejun Ma, and Ziwei Liu. Mmsearch-r1: Incentiviz-
+ing lmms to search. In ACL, 2026. 1, 2, 3
+[2] Ziwei Zheng, Michael Yang, Jack Hong, Chenxiao Zhao,
+Guohai Xu, Le Yang, Chao Shen, and Xing Yu.
+Deep-
+eyes: Incentivizing” thinking with images” via reinforce-
+ment learning. In ICLR, 2026. 1, 2, 3
+[3] Tanmay Gupta and Aniruddha Kembhavi. Visual program-
+ming: Compositional visual reasoning without training. In
+CVPR, 2023. 2
+[4] D´ıdac Sur´ıs, Sachit Menon, and Carl Vondrick. Vipergpt: Vi-
+sual inference via python execution for reasoning. In ICCV,
+2023. 2
+[5] Chenfei Wu, Shengming Yin, Weizhen Qi, Xiaodong Wang,
+Zecheng Tang, and Nan Duan.
+Visual chatgpt:
+Talk-
+ing, drawing and editing with visual foundation models.
+arXiv:2303.04671, 2023. 2
+[6] Zhengyuan Yang, Linjie Li, Jianfeng Wang, Kevin Lin,
+Ehsan Azarnasab, Faisal Ahmed, Zicheng Liu, Ce Liu,
+Michael Zeng, and Lijuan Wang. Mm-react: Prompting chat-
+gpt for multimodal reasoning and action. arXiv:2303.11381,
+2023. 2
+[7] Yushi Hu, Weijia Shi, Xingyu Fu, Dan Roth, Mari Osten-
+dorf, Luke Zettlemoyer, Noah A Smith, and Ranjay Krishna.
+Visual sketchpad: Sketching as a visual chain of thought for
+multimodal language models. In NeurIPS, 2024. 2
+[8] Haozhan Shen, Kangjia Zhao, Tiancheng Zhao, Ruochen
+Xu, Zilun Zhang, Mingwei Zhu, and Jianwei Yin. Zoomeye:
+Enhancing multimodal llms with human-like zooming capa-
+bilities through tree-based image exploration. In EMNLP,
+2025. 2
+[9] Shilong Liu, Hao Cheng, Haotian Liu, Hao Zhang, Feng Li,
+Tianhe Ren, Xueyan Zou, Jianwei Yang, Hang Su, Jun Zhu,
+et al. Llava-plus: Learning to use tools for creating multi-
+modal agents. In ECCV, 2024. 2
+[10] Zixian Ma, Jianguo Zhang, Zhiwei Liu, Jieyu Zhang, Jun-
+tao Tan, Manli Shu, Juan Carlos Niebles, Shelby Heinecke,
+Huan Wang, Caiming Xiong, et al. Latte: Learning to think
+with vision specialists. In EMNLP, 2025. 2
+[11] Penghao Wu and Saining Xie. V*: Guided visual search as
+a core mechanism in multimodal llms. In CVPR, 2024. 2, 6
+[12] Hao Shao, Shengju Qian, Han Xiao, Guanglu Song, Zhuofan
+Zong, Letian Wang, Yu Liu, and Hongsheng Li. Visual cot:
+Advancing multi-modal language models with a comprehen-
+sive dataset and benchmark for chain-of-thought reasoning.
+In NeurIPS, 2024.
+[13] Ji Qi, Ming Ding, Weihan Wang, Yushi Bai, Qingsong Lv,
+Wenyi Hong, Bin Xu, Lei Hou, Juanzi Li, Yuxiao Dong,
+et al.
+Cogcom: A visual language model with chain-of-
+manipulations reasoning. In ICLR, 2025. 2
+[14] Zhaochen Su, Linjie Li, Mingyang Song, Yunzhuo Hao,
+Zhengyuan Yang, Jun Zhang, Guanjie Chen, Jiawei Gu,
+Juntao Li, Xiaoye Qu, et al.
+Openthinkimg: Learning to
+think with images via visual tool reinforcement learning.
+arXiv:2505.08617, 2025. 2
+[15] Xin Lai, Junyi Li, Wei Li, Tao Liu, Tianjian Li, and Heng-
+shuang Zhao. Mini-o3: Scaling up reasoning patterns and
+interaction turns for visual search. In ICLR, 2026. 2, 6
+[16] Alex Su, Haozhe Wang, Weiming Ren, Fangzhen Lin, and
+Wenhu Chen.
+Pixel reasoner: Incentivizing pixel space
+reasoning via curiosity-driven reinforcement learning.
+In
+NeurIPS, 2025.
+[17] Xintong Zhang, Zhi Gao, Bofei Zhang, Pengxiang Li, Xi-
+aowen Zhang, Yang Liu, Tao Yuan, Yuwei Wu, Yunde Jia,
+Song-Chun Zhu, et al. Adaptive chain-of-focus reasoning
+via dynamic visual search and zooming for efficient vlms.
+arXiv:2505.15436, 2025.
+[18] Muzhi Zhu, Hao Zhong, Canyu Zhao, Zongze Du, Mingyu
+Liu, Zheng Huang, Anzhou Li, Hao Chen, Cheng Zou, Jing-
+dong Chen, et al. Active-o3: Empowering mllms with active
+perception via pure reinforcement learning. In ICML, 2026.
+2
+[19] Mingyuan Wu, Jingcheng Yang, Jize Jiang, Meitang Li,
+Kaizhuo Yan, Hanchao Yu, Minjia Zhang, Chengxiang Zhai,
+and Klara Nahrstedt. Vtool-r1: Vlms learn to think with im-
+ages via reinforcement learning on multimodal tool use. In
+ICLR, 2026. 2
+[20] Zirun Guo, Minjie Hong, Feng Zhang, Kai Jia, and Tao Jin.
+Thinking with programming vision: Towards a unified view
+for thinking with images. In CVPR, 2026. 2
+[21] Xinyu Geng, Peng Xia, Zhen Zhang, Xinyu Wang, Qiuchen
+Wang, Ruixue Ding, Chenxi Wang, Jialong Wu, Kuan Li,
+Yida Zhao, et al. Webwatcher: Breaking new frontiers of
+vision-language deep research agent. In ICLR, 2026. 2
+[22] Kartik Narayan, Yang Xu, Tian Cao, Kavya Nerella,
+Vishal M Patel, Navid Shiee, Peter Grasch, Chao Jia, Yinfei
+Yang, and Zhe Gan. Deepmmsearch-r1: Empowering mul-
+timodal llms in multimodal web search. arXiv:2510.12801,
+2025. 2
+[23] Ziyu Liu, Yuhang Zang, Yushan Zou, Zijian Liang, Xi-
+aoyi Dong, Yuhang Cao, Haodong Duan, Dahua Lin, and
+Jiaqi Wang.
+Visual agentic reinforcement fine-tuning.
+arXiv:2505.14246, 2025. 2
+9
+
+
+[24] Jack Hong, Chenxiao Zhao, ChengLin Zhu, Weiheng Lu,
+Guohai Xu, and Xing Yu. Deepeyesv2: Toward agentic mul-
+timodal model. In ICLR, 2026.
+[25] Yong Xien Chng, Tao Hu, Wenwen Tong, Xueheng Li, Jian-
+dong Chen, Haojia Yu, Jiefan Lu, Hewei Guo, Hanming
+Deng, Chengjun Xie, Gao Huang, and Lewei Lu.
+Sens-
+esearch:
+Empowering multimodal agentic reasoning and
+search via reinforcement learning. In CVPR, 2026. 2, 6
+[26] Dong-Hee Kim, Reuben Tan, and Donghyun Kim. Diver-
+sity over frequency: Rethinking tool use in visual chain-of-
+thought agents. In ICML, 2026. 2
+[27] Zhiheng Wang, Bo Peng, Lai Wei, and Chaochao Lu. The
+illusion of visual tool-use: A causal audit of thinking with
+images. In EMNLP Findings, 2026. 2
+[28] Jiahao Shao, Yuanbo Yang, Yiyi Liao, Yujun Shen, Ceyuan
+Yang, and Yinghao Xu.
+Thinking with tools, not with
+pixels: Tool calls as text scaffolds for visual reasoning.
+arXiv:2608.09682, 2026. 2
+[29] Haobin Li, Yutong Yang, Yijie Lin, Xiang Dai, Moux-
+ing Yang, and Xi Peng.
+Reliable thinking with images.
+arXiv:2602.12916, 2026. 2
+[30] Jiahui Gao, Renjie Pi, Jipeng Zhang, Jiacheng Ye, Wanjun
+Zhong, Yufei Wang, Lanqing Hong, Jianhua Han, Hang Xu,
+Zhenguo Li, et al. G-llava: Solving geometric problem with
+multi-modal large language model. In ICLR, 2025. 2
+[31] Jiawei Guo, Tianyu Zheng, Yizhi Li, Yuelin Bai, Bo Li, Yubo
+Wang, King Zhu, Graham Neubig, Wenhu Chen, and Xiang
+Yue. Mammoth-vl: Eliciting multimodal reasoning with in-
+struction tuning at scale. In ACL, 2025. 2
+[32] Fanqing Meng, Lingxiao Du, Zongkai Liu, Zhixiang Zhou,
+Quanfeng Lu, Tiancheng Han, Daocheng Fu, Kaipeng
+Zhang, Ping Luo, Yu Qiao, et al. Mm-eureka: Toward stable
+multimodal reasoning via rule-based reinforcement learning
+with policy drift control. TMLR, 2026. 2
+[33] Yingzhe Peng, Gongrui Zhang, Miaosen Zhang, Zhiyuan
+You, Jie Liu, Qipeng Zhu, Kai Yang, Xingzhong Xu, Xin
+Geng, and Xu Yang. Lmm-r1: Empowering 3b lmms with
+strong reasoning abilities with two-stage rule-based rl. Fron-
+tiers of Computer Science, 2026. 2
+[34] Guowei Xu, Peng Jin, Ziang Wu, Hao Li, Yibing Song,
+Lichao Sun, and Li Yuan. Llava-cot: Let vision language
+models reason step-by-step. In ICCV, 2025. 2
+[35] Yi Yang, Xiaoxuan He, Hongkun Pan, Xiyan Jiang, Yan
+Deng, Xingtao Yang, Haoyu Lu, Dacheng Yin, Fengyun
+Rao, Minfeng Zhu, et al.
+R1-onevision: Advancing gen-
+eralized multimodal reasoning through cross-modal formal-
+ization. In ICCV, 2025.
+[36] Omkar Thawakar, Dinura Dissanayake, Ketan Pravin More,
+Ritesh Thawkar, Ahmed Heakl, Noor Ahsan, Yuhao Li, Il-
+muz Zaman Mohammed Zumri, Jean Lahoud, Rao Muham-
+mad Anwer, et al. Llamav-o1: Rethinking step-by-step vi-
+sual reasoning in llms. In ACL Findings, 2025.
+[37] Yifan Du, Zikang Liu, Yifan Li, Wayne Xin Zhao, Yuqi Huo,
+Bingning Wang, Weipeng Chen, Zheng Liu, Zhongyuan
+Wang, and Ji-Rong Wen. Virgo: A preliminary exploration
+on reproducing o1-like mllm. arXiv:2501.01904, 2025.
+[38] Huanjin Yao, Jiaxing Huang, Wenhao Wu, Jingyi Zhang,
+Yibo Wang, Shunyu Liu, Yingjie Wang, Yuxin Song,
+Haocheng Feng, Li Shen, et al. Mulberry: Empowering mllm
+with o1-like reasoning and reflection via collective monte
+carlo tree search. In NeurIPS, 2025.
+[39] Yuhao Dong, Zuyan Liu, Hai-Long Sun, Jingkang Yang,
+Winston Hu, Yongming Rao, and Ziwei Liu. Insight-v: Ex-
+ploring long-chain visual reasoning with multimodal large
+language models. In CVPR, 2025. 2
+[40] Haozhe Wang,
+Chao Qu,
+Zuming Huang,
+Wei Chu,
+Fangzhen Lin, and Wenhu Chen. Vl-rethinker: Incentivizing
+self-reflection of vision-language models with reinforcement
+learning. In NeurIPS, 2025. 2
+[41] Yi Peng, Peiyu Wang, Xiaokun Wang, Yichen Wei, Jiangbo
+Pei, Weijie Qiu, Ai Jian, Yunzhuo Hao, Jiachun Pan, Tianyi-
+dan Xie, et al. Skywork r1v: Pioneering multimodal reason-
+ing with chain-of-thought. arXiv:2504.05599, 2025.
+[42] Wenxuan Huang, Bohan Jia, Shaosheng Cao, Zheyu Ye, Zhe
+Xu, Yao Hu, Shaohui Lin, et al. Vision-r1: Incentivizing
+reasoning capability in multimodal large language models.
+In ICLR, 2026.
+[43] Xiyao Wang, Zhengyuan Yang, Chao Feng, Hongjin Lu, Lin-
+jie Li, Chung-Ching Lin, Kevin Lin, Furong Huang, and
+Lijuan Wang.
+Sota with less: Mcts-guided sample selec-
+tion for data-efficient visual reasoning self-improvement. In
+NeurIPS, 2025.
+[44] Kaituo Feng, Kaixiong Gong, Bohao Li, Zonghao Guo,
+Yibing Wang, Tianshuo Peng, Junfei Wu, Xiaoying Zhang,
+Benyou Wang, and Xiangyu Yue.
+Video-r1: Reinforcing
+video reasoning in mllms. In NeurIPS, 2025. 2
+[45] Yihe Deng, Hritik Bansal, Fan Yin, Nanyun Peng, Wei
+Wang, and Kai-Wei Chang. Openvlthinker: Complex vision-
+language reasoning via iterative sft-rl cycles. In NeurIPS,
+2025. 2
+[46] Rishabh Agarwal, Nino Vieillard, Yongchao Zhou, Piotr
+Stanczyk, Sabela Ramos Garea, Matthieu Geist, and Olivier
+Bachem. On-policy distillation of language models: Learn-
+ing from self-generated mistakes. In ICLR, 2024. 2, 3
+[47] Yuxian Gu, Li Dong, Furu Wei, and Minlie Huang. Minillm:
+Knowledge distillation of large language models. In ICLR,
+2024.
+[48] Jongwoo Ko, Sungnyun Kim, Tianyi Chen, and Se-Young
+Yun. Distillm: Towards streamlined distillation for large lan-
+guage models. In ICML, 2024.
+[49] Jongwoo Ko, Tianyi Chen, Sungnyun Kim, Tianyu Ding,
+Luming Liang, Ilya Zharkov, and Se-Young Yun. Distillm-
+2: A contrastive approach boosts the distillation of llms. In
+ICML, 2025. 2
+[50] Walid Bousselham, Hilde Kuehne, and Cordelia Schmid.
+Vold: Reasoning transfer from llms to vision-language mod-
+els via on-policy distillation. In CVPR, 2026. 2
+[51] Siyan Zhao, Zhihui Xie, Mengchen Liu, Jing Huang, Guan
+Pang, Feiyu Chen, and Aditya Grover.
+Self-distilled rea-
+soner: On-policy self-distillation for large language models.
+In ICML, 2026. 2, 3, 5
+[52] Idan Shenfeld, Mehul Damani, Jonas H¨ubotter, and Pulkit
+Agrawal.
+Self-distillation enables continual learning.
+In
+ICML, 2026. 2
+10
+
+
+[53] Qianhao Yuan, Jie Lou, Xing Yu, Hongyu Lin, Le Sun, Xi-
+anpei Han, and Yaojie Lu. Vision-opd: Learning to see fine
+details for multimodal llms via on-policy self-distillation. In
+NeurIPS, 2026. 2
+[54] Pengyu Li, Zhitao Gao, Lingling Zhang, Muye Huang, Yuan-
+ming Li, Zesheng Yang, Fangzhi Xu, and Jun Liu. Visual-
+opsd: Cross-modal on-policy self-distillation for efficient
+unified multimodal reasoning. arXiv:2606.18974, 2026. 2
+[55] Kanghui Tian, Siyuan Liu, Ziang Yan, Sheng Xia, Shuai
+Dong, and Yi Wang. Vicur: Visual cues as recoverable privi-
+lege for multimodal on-policy distillation. In EMNLP, 2026.
+2
+[56] Shuai Bai, Keqin Chen, Xuejing Liu, Jialin Wang, Wenbin
+Ge, Sibo Song, Kai Dang, Peng Wang, Shijie Wang, Jun
+Tang, Humen Zhong, Yuanzhi Zhu, Mingkun Yang, Zhao-
+hai Li, Jianqiang Wan, Pengfei Wang, Wei Ding, Zheren Fu,
+Yiheng Xu, Jiabo Ye, Xi Zhang, Tianbao Xie, Zesen Cheng,
+Hang Zhang, Zhibo Yang, Haiyang Xu, and Junyang Lin.
+Qwen2.5-vl technical report. arXiv:2502.13923, 2025. 3
+[57] Xiang Lisa Li, Ari Holtzman, Daniel Fried, Percy Liang, Ja-
+son Eisner, Tatsunori B Hashimoto, Luke Zettlemoyer, and
+Mike Lewis. Contrastive decoding: Open-ended text gener-
+ation as optimization. In ACL, 2023. 5
+[58] Wenbin Wang, Liang Ding, Minyan Zeng, Xiabin Zhou,
+Li Shen, Yong Luo, Wei Yu, and Dacheng Tao.
+Divide,
+conquer and combine: A training-free framework for high-
+resolution image perception in multimodal large language
+models. In AAAI, 2025. 6
+[59] Dongzhi Jiang, Renrui Zhang, Ziyu Guo, Yanmin Wu, ji-
+ayi lei, Pengshuo Qiu, Pan Lu, Zehui Chen, Guanglu Song,
+Peng Gao, Yu Liu, Chunyuan Li, and Hongsheng Li. Mm-
+search: Unveiling the potential of large models as multi-
+modal search engines. In ICLR, 2025. 6
+[60] Shuai Bai, Yuxuan Cai, Ruizhe Chen, Keqin Chen, Xionghui
+Chen, Zesen Cheng, Lianghao Deng, Wei Ding, Chang
+Gao, Chunjiang Ge, et al.
+Qwen3-vl technical report.
+arXiv:2511.21631, 2025. 6
+[61] Ilya Loshchilov and Frank Hutter. Decoupled weight decay
+regularization. In ICLR, 2019. 6
+11

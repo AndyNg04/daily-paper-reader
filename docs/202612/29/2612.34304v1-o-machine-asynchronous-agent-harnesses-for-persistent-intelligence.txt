@@ -1,0 +1,3225 @@
+Preprint
+O-Machine: Asynchronous Agent Harnesses
+for Persistent Intelligence
+Xiaohang Nie1,2,∗
+Zhengxi Yu1,3,∗
+Youling Xiang4
+Zihan Guo1,5
+Hanwen Zhu4
+Yuanjian Zhou1,†
+Weinan Zhang4,†
+1Shanghai Innovation Institute
+2Harbin Institute of Technology
+3Tongji University
+4Shanghai Jiao Tong University
+5Sun Yat-sen University
+niexiaohangeric@163.com
+·
+jake.zhou@sii.edu.cn
+·
+wnzhang@sjtu.edu.cn
+∗Equal contribution
+†Corresponding authors
+§ github.com/EricSanchezok/o-machine
+Abstract
+As agents take on longer tasks, limited human attention favors a single persistent inter-
+face for conversation, external triggers, and background work. A new message may ask
+an unrelated question or revise a task already underway. A sequential ReAct loop delays
+the question, while eager execution can make the revision arrive too late. We introduce
+O-Machine, an asynchronous harness that lets a single agent run multiple tasks concur-
+rently. It runs speculative trajectories on shared snapshots, coalesces revisions while effects
+remain revocable, and checks semantic commutativity before commit. Across AppWorld
+with InterventionBench, Gaia2, and 2,000 simulated worlds spanning 8K to 1M initial to-
+kens, O-Machine cuts quick-request latency by a factor of 11 to 18 and session API cost by
+38% to 55% relative to queueing. It reduces cost by 16% to 49% relative to buffered strict
+optimistic concurrency control. In simulation, the mean commit violation rate is 0.14%,
+with zero uncommitted action leaks.
+1
+Introduction
+Early language model interfaces operated at conversational timescales, returning a single response
+within seconds while the user waited. Assessing agents requires distinguishing what they can accom-
+plish from how independently they can act [18]. Software agents now tackle repository issues [29, 26]
+and tasks that take human experts hours [12]. Vending-Bench tests sustained operation over months
+of simulated time [2]. Human attention is scarce [23], and interruptions can increase stress and time
+pressure [15]. Waiting for an agent can trap users in micro-waits too long to watch yet too short
+to leave [21]. Spawning isolated threads to bypass a busy agent merely offloads task scheduling and
+state synchronization onto the user. Recent work studies how agents maintain state across steps [3]
+and across tasks in a persistent session [8]. We focus on a unified, always-on agent that fields ad
+hoc questions and mid-course instructions while scheduled jobs, external notifications, and delegated
+workflows proceed in the background.
+Serving these asynchronous streams through one interface exposes a structural bottleneck in modern
+agent harnesses.
+Within an individual task, the ReAct loop [30] provides an effective cycle of
+reasoning, tool invocation, and observation, yet most harnesses run only one sequential trajectory
+over shared history and release external effects eagerly at every step. Classical concurrency control
+from databases and operating systems cannot be transplanted directly into this setting. Whereas
+database transactions read discrete records, every autoregressive model step conditions on the entire
+conversation history, causing syntactic read-set validation [11] to flag false conflicts whenever an
+unrelated task appends to that history.
+External actions such as outbound messages or remote
+service writes also lack universal rollback inverses once emitted, ruling out optimistic schemes that
+1
+arXiv:2612.34304v1  [cs.AI]  21 Dec 2026
+
+
+O-Machine
+Shanghai Innovation Institute
+apply mutations in place and undo them upon abort. In mixed-initiative interaction [10], users can
+add, revise, or retract instructions mid-task [37]. Execution must adapt before irreversible effects
+escape.
+Our key insight is that ReAct loops can run concurrently once model execution is separated from
+external effect release and conflict checks test semantic commutativity instead of literal history
+matching. Building on commutativity principles from databases and multicore systems [27, 5], we
+introduce O-Machine, an asynchronous agent harness named after Turing’s oracle machine [25].
+The harness runs concurrent speculative trajectories over an append-only history tape for a single
+persistent agent. Each speculative trajectory executes inside an isolated trajectory sandbox that
+branches from a committed history snapshot and appends steps locally, preserving key-value prefix-
+cache reuse [34] across concurrent runs. The sandbox stages deferrable effects while a trajectory
+remains speculative. A revision that coalesces during this window can withdraw pending actions and
+reuse the work that remains relevant. An action that requires live execution closes this window. The
+trajectory takes an exclusive lease, validates its work, and holds the lease through commit. A two-
+tier validator checks explicit resource conflicts and refers unresolved dependencies to a lightweight
+model judge. When intervening commits leave a trajectory’s effects unchanged, successful validation
+lets it keep its cached work. This concurrency protocol serves as the core execution engine of our
+open-source O-Machine runtime, where external device surfaces, delegated background workers, and
+pluggable tool extensions share one authoritative history.
+This paper makes three contributions.
+• We formulate the concurrent agent execution problem over asynchronous arrival streams, jointly
+modeling latency amplification, the semantic serializability of committed effects, uncommitted
+effect leakage, and compute cost under prefix caching.
+• For O-Machine, we prove termination and zero leakage of uncommitted effects under explicit
+progress assumptions, bound the expected number of inconsistent commits, and quantify the
+latency and retry costs of overlapping independent tasks.
+• We evaluate O-Machine on SteerBench-Work, AppWorld, Gaia2, and 2,000 simulated worlds.
+On AppWorld with InterventionBench, O-Machine cuts rebases from 1.42 to 0.14 per episode
+compared with buffered strict OCC. Both achieve a median quick-query latency of about 25s.
+With concurrent writers in AppWorld, O-Machine passes 86 of 87 matched worlds.
+2
+Background and Motivation
+2.1
+Agent Harnesses
+At each ReAct step, the agent harness assembles the model’s context, dispatches tool calls, and
+records model outputs and tool observations in the conversation history [30, 29, 26]. Some calls also
+change the world outside the harness.
+Formally, we model agent execution over physical time t ∈R≥0 using an event space E and an
+external effect space A. The space E contains atomic history records, including incoming inputs
+X ⊆E, model outputs, and tool observations, whereas A contains irreversible actions visible outside
+the harness, such as user replies, file writes, and remote service updates. Incoming arrivals, spanning
+live user messages, external triggers, and background task updates, form an asynchronous stream
+{(xi, ti)}N
+i=1 with N ≥1, xi ∈X, and 0 ≤t1 ≤· · · ≤tN. Each model invocation is an operator O
+mapping a context sequence H ∈E∗to a model output y ∈E and a sequence of proposed actions
+a ∈A∗with latency τ > 0 and compute cost c. Under prefix-caching inference engines [34], splitting
+H = Hpre ∥Hsuf into its cached prefix and uncached suffix gives
+O(H)
+τ, c
+−−−→(y, a),
+c(H, y) = γ ℓ(Hpre) + ℓ(Hsuf) + ω ℓ(y),
+(1)
+where ℓ(·) measures token length, γ ∈(0, 1] is the prefix-cache discount factor, and ω > 0 weights
+output tokens relative to uncached inputs. The next step reads y and the resulting tool observations
+2
+
+
+O-Machine
+Shanghai Innovation Institute
+and receipts o ∈E∗as part of its input. We write O∗(H) for a run to termination and σ(O∗(H)) ∈A∗
+for its external actions in execution order. Each occurrence has a unique ID, so two sends of the same
+text count twice. We write ids(S) for the set of occurrence IDs in a sequence S, and () for the empty
+sequence. Each step in (1) conditions on the entire prefix H. Prefix caching discounts repeated
+context reads by γ, whereas discarding late-stage generation forfeits output tokens weighted by ω.
+H₀: flight 09:30 (v₀)
+x₁: emails
+x₂: flight
+x₃: drafts
+sent #k: irreversible
+stalled / rolled back
+t₁ (x₁: reply emails)
+t₂ (x₂: flight time)
+t₃ (x₃: stop; drafts)
+t
+(a)  Intra-session queueing
+Session
+x₁
+x₂ (09:30)
+x₃ too late
+sent #1
+sent #2
+sent #3!
+sent #4!
+H₀ →
+sent after t₃!
+x₂ stalled behind x₁
+Queue
+FIFO
+x₃ buffered (waits for x₁, x₂)
+(b)  Preemption and step-boundary steering
+×  Lost/mixed work · Sent replies unretractable
+Preempt
+x₁
+x₁
+lost
+x₂ (09:30)
+x₃: stop sending; save #3, #4 as drafts
+sent #1
+sent #2
+abort
+sent #1, #2 already externalized (cannot retract)
+Steer
+x₁ long step
+x₃ steered at step boundary (drafts remaining)
+x₁ + x₂ mixed
+sent #1
+step end
+blocks x₂ until end
+prior sent #1 cannot be retracted
+x₂ in x₁ context
+stall
+(c)  Isolated and forked sessions
+×  Isolated lacks H₀ · Fork cannot stop x₁
+Original
+x₁
+unstopped (all sent!)
+sent #1
+sent #2
+sent #3!
+sent #4!
+H₀ →
+fork at t₂ (copies H₀)
+diverged
+Forked
+x₂ (09:30)
+x₃ local only
+cannot stop original x₁
+copies H₀
+Isolated
+∅ no H₀ →
+x₂? missing flight departure
+no H₀
+(d)  Strict optimistic concurrency control
+x₁
+x₁ reads full prefix H (v₀)
+reads H
+buffered progress rolled back
+v₀ ≠ v₁ (false conflict)
+x₂, x₃
+x₂ on v₀
+commit v₀→v₁
+v₀ → v₁
+×  Whole-prefix read set · Harmless x₂ aborts x₁
+x₁ recomputed from scratch
+restarted on updated prefix v₁
+x₃ arrives on v₁ (v₀ progress already wasted)
+×  Stall on x₂ · #3, #4 sent before handling x₃
+Figure 1.
+Execution timelines of existing concurrency strategies on {(x1, t1), (x2, t2), (x3, t3)}, showing
+head-of-line blocking, eager external effects, cross-session divergence, and false-conflict rollbacks.
+2.2
+Motivating Example
+Consider a persistent agent whose initial history H0 ∈E∗records the departure time of the user’s
+flight tomorrow. At t1, the user submits an input x1 asking the agent to go through a batch of unread
+emails and send a reply to each one. Under eager execution, this task sends replies incrementally,
+making each sent message irreversible. Before x1 finishes, the user sends an orthogonal input x2 at
+t2 asking when tomorrow’s flight departs. The answer takes one brief step using H0 and leaves the
+email replies unchanged. At t3, while x1 is still running, the user sends x3 asking the agent to save
+all replies as drafts for review. By then an eager agent has already sent several replies. Figure 1
+traces how the following strategies handle these arrivals.
+Intra-session queueing. Serializing inputs preserves a single context, but couples responsiveness
+to the longest active task. Queueing stalls x2 behind x1 via head-of-line blocking, while x1 sends
+every remaining reply before x3 runs.
+3
+
+
+O-Machine
+Shanghai Innovation Institute
+Preemption and step-boundary steering. Interrupting x1 reduces waiting at the cost of dis-
+carded work under preemption, or long-step stalls and context mixing under step-boundary steering.
+Because external effects are emitted eagerly, neither mechanism can retract replies already sent be-
+fore t3.
+Isolated and forked sessions. Parallel sessions avoid single-loop blocking, but break shared state
+and cross-input control. An isolated session lacks the prior context H0 needed for x2, whereas a
+diverged fork cannot observe or stop x1 upon x3.
+Strict optimistic concurrency control. Optimistic concurrency control, or OCC [11], supports
+concurrent execution over a shared prefix, but breaks under whole-prefix reads.
+Because every
+step of O reads the full prefix H, committing harmless x2 invalidates x1’s read set and triggers a
+false-conflict rollback.
+The flight query should finish independently. The revision must reach the email task before any
+reply is sent.
+2.3
+Problem Formulation
+Starting from an initial history H0 ∈E∗, an agent harness R processes the arrival stream {(xi, ti)}N
+i=1
+into M commits {(Xm, ∆m, σm)}M
+m=1 taking effect at times tcommit
+1
+≤· · · ≤tcommit
+M
+. Commit m
+processes a non-empty input batch Xm ∈X +, appends events ∆m ∈E∗to form Hm = Hm−1 ∥∆m,
+and records the batch’s external effects σm ∈A∗, including any released earlier. Multi-input batches
+allow concurrent inputs such as x1 and x3 to coalesce. Each input xi belongs to exactly one batch
+Xm, ordered by arrival index within Xm, which assigns xi a unique effective completion time teff
+i
+=
+tcommit
+m
+≥ti. Let WR collect the IDs of all actions released during the run. We call an action leaked
+if it belongs to no commit at termination. An action can belong to a commit even when a later
+instruction supersedes its original intent.
+The sequential reference for batch Xm starts from the committed prefix Hm−1 and its external
+snapshot, before any early release by that batch.
+Semantic equivalence ≈allows differences in
+phrasing and IDs while preserving action multiplicity and any consequential ordering. Following
+the serializability principle [19], the external effects of commit m are semantically serializable if
+σm ≈σ(O∗(Hm−1 ∥Xm)). Comparisons use the same sequential reference for each history and
+batch throughout a run. Let τi and Cideal(xi) denote the standalone latency and compute cost of xi
+in a contention-free sequential run, and let Ctotal(R) denote the total compute cost incurred by R,
+including discarded work, retries, and control overhead. We evaluate a harness R with four metrics
+in (2) and (3), measuring mean latency amplification ρ(R), semantic serializability violation rate
+εincons(R), uncommitted effect leakage Aleak(R), and compute cost amplification η(R).
+ρ(R) = 1
+N
+N
+∑︂
+i=1
+teff
+i
+−ti
+τi
+,
+εincons(R) = 1
+M
+M
+∑︂
+m=1
+I
+[︁
+σm̸ ≈σ
+(︁
+O∗(Hm−1 ∥Xm)
+)︁]︁
+,
+(2)
+Aleak(R) = WR \
+M
+⋃︂
+m=1
+ids(σm),
+η(R) =
+Ctotal(R)
+∑︁N
+i=1 Cideal(xi)
+.
+(3)
+Given a consistency tolerance ¯ε ≥0 and a compute budget ¯η ≥1, the concurrent agent execution
+problem seeks a harness R solving
+min
+R
+ρ(R)
+s.t.
+εincons(R) ≤¯ε,
+Aleak(R) = ∅,
+η(R) ≤¯η,
+∀i, teff
+i
+< ∞.
+(4)
+Meeting (4) requires the harness to decide when to release effects and when a change to the shared
+prefix warrants recomputation.
+4
+
+
+O-Machine
+Shanghai Innovation Institute
+3
+Method
+Figure 2 shows how O-Machine schedules concurrent work on a shared history. Each trajectory can
+reuse a cached prefix, accept revisions while speculative, and commit after checking the effect of
+intervening updates.
+H
+B
+L
+O-Machine
+Serial trunk
+Branch / Commute
+Merge / Staged
+Lease
+/ Conflict
+v
+u
+(a) Execution topology: parallel speculative lanes, mid-flight merge, and serialized boundaries
+Arrival Stream
+SERIAL TRUNK
+H
+Δ
+Δ
+=0)
+=1)
+)
+…
+γ prefix cached
+0
+1
+v
+t
+,
+)} async
+H
+Committed
+i
+i
+v
+Commit:
+immutable snapshot
+RELEASE BOUNDARY
+Δ
+L
+append
+,
+←⊥
+v
+D
+OnArrive
+H
+B
+arr
+concurrent lanes on
+·
+isolated
+TryCommit
+PARALLEL SANDBOX
+v
+u
+u
+T
+Check unlocked
+}:
+no blocking · fast finish
+W
+u
+O
+δ
+v
+L
+Lane
+· read /
+‖
+)
+Fast:
+or
+u
+2
+v
+u
+u
+2
+D
+Else
+:
+fork
+val
+Fork new parallel
+sandbox lane
+B
+Flush
+Tier 1 · Keys
+B
+prune old
+u
+u
+0 LLM cost
+atomically
+u
+u
+x
+Lane
+(speculative)
+Coalesced
+(+
+)
+1
+1
+i
+on commit
+A
+B
+B
+staged in
+prefix kept · new
+def
+u
+u
+Coalesce
+Tier 2 · Judge
+B
+NL deps /
+u
+Merge into lane
+0 leaked
+u
+θ
+)
+fail-closed
+i
+B
+prune
+, keep cache
+A
+if
+(live)
+u
+imm
+A
+= ∅
+leak
+retry
+B
+Conflict: drop
+· rebase
+u
+r
+r
+≥
+u
+max
+L
+Shared Two-Tier
+L
+SERIAL LANE · Lease
+exclusive lock · pauses other lanes until commit
+D
+D
+Both
+&
+run
+arr
+val
+L
+under
+D
+v
+L
+Tier 1 Key → Tier 2 LLM
+over compact footprints
+Check
+(if
+; rebase if conflict) → exclusive run under
+val
+u
+(b) Execution trace on Figure 1's motivating stream
+✓ Zero stall · Zero rollback · Zero leaked emails
+t
+t
+t
+: reply emails)
+: flight time)
+: stop; drafts)
+t
+1
+1
+2
+2
+3
+3
+D
+)
+u
+D
+x
+(sandbox)
+=Coalesce: prune #1,#2; revoc. +
+val
+1
+1
+arr
+3
+1
+x
+B
+B
+staged #1 (in
+)
+staged #2 (in
+)
+0 sent (isolated)
+1
+u
+u
+1
+1
+= Commute
+prefix cached → save replies #1–#4 as drafts
+v
+v
+=0 →
+=2
+u
+(parallel)
+2
+D
+x
+Δ
+u
+(09:30)  ·  no stall
+fast-path commits
+without aborting
+arr
+1
+1
+2
+v
+v
+=0 →
+=1
+H
+W
+Committed
+,
+H
+W
+H
+H
+v
+=0): flight 09:30   ·
+= ∅
+): answered 09:30   ·   0 emails sent
+=2): drafts
+0
+1
+1
+2
+authoritative
+x
+{(
+\{L
+x
+(
+v
+(
+mid-flight merge (x
+x
+(
+v
+<
+v
+(
+H
+(
+v
+(
+v
+( =1, +Δ
+x
+(
+v
+=
+v
+(
+Release boundary (0 leak)
+u
+=
+=u
+v
+(
+Δ
+(
+or live run
+L
+under
+u
+,
+Branch
+= Branch
+Released
+IDs
+release
+Figure 2. (a) Parallel sandboxes, revision coalescing, and validation at commit or at an exclusive lease
+barrier. (b) On the stream in Figure 1, the flight query incurs no queueing behind the email task. A revision
+reaches the speculative branch before any email is sent.
+3.1
+Trajectory Sandbox
+At version v, the harness tracks the committed history Hv, active trajectories T , released ac-
+tion IDs W, and an exclusive lease L ∈T ∪{⊥}, where ⊥means free. Each trajectory u stores
+(Xu, vu, δu, Bu, ru), its arrival-ordered batch, snapshot version vu ≤v, local event sequence, ordered
+effect buffer, and rebase count. A step evaluates O(Hvu ∥δu). Within an attempt the snapshot is
+fixed and each step appends its output y and observations o to δu, preserving the cached prefix [34].
+Reads and staging. The model assumes that speculative reads observe the external state at vu
+plus the branch’s own writes. Read-only calls have a = (). For a live read, the adapter must verify
+the observed version against the snapshot before using the result. On a mismatch it must retrieve
+the snapshot value. Reads without either guarantee fall outside this speculative model. The harness
+partitions effects into Adef ⊔Aimm = A. It stages deferrable writes in a private copy-on-write view
+and returns local receipts for pending outbound actions.
+Release and revocation. A revision can withdraw staged actions while its target is speculative.
+Acquiring L closes this window. At the first immediate action, the holder checks any intervening
+commits and either rebases under L or releases the pending buffer together with the live action. The
+holder retains L until commit. Bu records all surviving actions in order, including those already
+5
+
+
+O-Machine
+Shanghai Innovation Institute
+released. release(W, S) executes S in order, skipping IDs already in W, and returns W ∪ids(S). At
+termination, W = WR.
+3.2
+Commutativity Checking
+Inspired by commutativity-based concurrency control [27, 5], we allow a finished trajectory to com-
+mit onto an updated history whenever intervening commits leave its external effects semantically
+unchanged. For a trajectory u anchored at snapshot version vu ≤v, let ∆vu:v = ∆vu+1 ∥. . . ∥∆v
+denote the committed suffix accumulated since vu, empty when vu = v.
+Definition 1 (Prefix-Level Semantic Commutativity). A committed suffix ∆vu:v ∈E∗semanti-
+cally commutes with a trajectory u, written ∆vu:v ⊥u, if
+σ
+(︁
+O∗(Hvu ∥∆vu:v ∥Xu)
+)︁
+≈σ
+(︁
+O∗(Hvu ∥Xu)
+)︁
+.
+(5)
+This test concerns the entire suffix. If Bu is equivalent to the sequential output on Hvu, transitivity
+of ≈makes it valid on Hv whenever ∆vu:v ⊥u. This premise matters for a revised batch, whose
+local execution can reuse work done before the revision arrived.
+On arrival, Darr(x, u) decides whether to run x separately (Branch) or combine it with u
+(Coalesce). At a barrier or commit, Dval(∆vu:v, u) estimates (5), returning Commute or Con-
+flict. Both use a compact footprint Fu = (Xu, Rres
+u , W res
+u , headers(Bu)) with resource read and
+write keys and action headers. The merged suffix footprint F∆includes its write keys W res
+∆. At
+an early barrier, Fu already includes the current step’s keys and proposed actions. The validator
+predicts whether the suffix changes any effect of the batch, including those of steps yet to run. We
+denote check latency and cost by τchk and cchk.
+Tier 1 structural filter. Validation returns Conflict on explicit overlap W res
+∆∩(Rres
+u ∪W res
+u )̸ = ∅
+and Commute for a read-only suffix certified to leave the task and its inputs unchanged. On arrival,
+a known read–write or write–write overlap selects Coalesce. These checks incur no model cost.
+Unresolved pairs, including free-text arrivals without keys, pass to Tier 2.
+Tier 2 semantic judge. A lightweight model scores dependencies from (x, Fu) or (F∆, Fu), such
+as a request to cancel buffered sends or a change in user preferences. An arrival score above θarr
+triggers Coalesce. A validation score above θval triggers Conflict. At or below the respective
+thresholds, the decisions are Branch and Commute.
+3.3
+Execution Protocol
+In Algorithm 1, state transitions are atomic and model calls run concurrently. A step proposes
+actions before the harness releases them. Preemption invalidates outstanding results from the inter-
+rupted attempt. Validation and its decision share a serialization point, so the checked suffix cannot
+change before the decision takes effect.
+OnArrive checks unlocked trajectories in parallel. For a single target, revise prunes superseded
+actions and their dependent writes from Bu and restores the private view from the snapshot and
+surviving writes. It appends a note invalidating dependent receipts and observations, followed by
+the new input. At commit, strip removes these invalidated records and the transient note. A branch
+that passes the early check holds L through commit, so the checked suffix stays fixed. After rmax
+failed commit checks, a branch also takes L to finish its retry without interruption.
+6
+
+
+O-Machine
+Shanghai Innovation Institute
+Algorithm 1 Concurrent Agent Execution Protocol
+1: Init (Hv, v, T , W, L) ←(H0, 0, ∅, ∅, ⊥)
+2: procedure OnArrive(xi, ti)
+3:
+Uconf ←{u ∈T \ {L} | Darr(xi, u) = Coalesce}
+4:
+if Uconf = ∅then
+5:
+T ←T ∪{
+(︁
+(xi), v, (xi), (), 0
+)︁
+}
+▷Dispatch speculative trajectory
+6:
+else if Uconf = {u} then
+7:
+Preempt u and invalidate its outstanding step
+8:
+Xu ←Xu ∥xi,
+(δu, Bu) ←revise(δu, Bu, xi)
+9:
+else
+10:
+Merge targets and xi in arrival order into Xu. T ←(T \ Uconf) ∪{(Xu, v, Xu, (), 0)}
+11:
+end if
+12: end procedure
+13: procedure OnStep(u)
+14:
+Wait until L ∈{⊥, u}. If δu = Xu, set vu ←v
+▷Sync before first step
+15:
+(y, a) ←O(Hvu ∥δu)
+16:
+Record the step’s resource keys and set Bu ←Bu ∥a
+▷Include proposals in Fu
+17:
+if a contains an action in Aimm then
+▷Early barrier
+18:
+if L̸ = u then
+19:
+Wait until L = ⊥and set L ←u
+20:
+if vu < v and Dval(∆vu:v, u) = Conflict then
+21:
+(vu, δu, Bu, ru) ←(v, Xu, (), ru + 1).
+return
+22:
+end if
+23:
+end if
+24:
+W ←release(W, Bu)
+▷Release under the lease
+25:
+end if
+26:
+δu ←δu ∥y ∥o
+▷Append output and tool observations
+27:
+if u terminated then
+28:
+TryCommit(u)
+29:
+end if
+30: end procedure
+31: procedure TryCommit(u)
+32:
+Wait until L ∈{⊥, u}
+33:
+if L = u or vu = v or Dval(∆vu:v, u) = Commute then
+34:
+v ←v + 1,
+(Xv, ∆v, σv) ←(Xu, strip(δu), Bu)
+35:
+Hv ←Hv−1 ∥∆v,
+W ←release(W, σv)
+36:
+T ←T \ {u}. If L = u, set L ←⊥
+37:
+else
+38:
+(vu, δu, Bu, ru) ←(v, Xu, (), ru + 1).
+If ru ≥rmax set L ←u
+▷Prevent starvation
+39:
+end if
+40: end procedure
+Example. In Figure 2b, u1 stages the email replies while u2 answers the flight query and commits
+∆1. At t3, u1 is still speculative. The arrival classifier coalesces x3 into Xu1 = (x1, x3), withdrawing
+pending sends while retaining the draft text.
+Since ∆1 leaves the drafts unchanged, successful
+validation lets u1 save them without recomputing the replies.
+If the email service requires an immediate send, the first such action takes the lease before release.
+A subsequent request to switch to drafts then forms part of a later batch. The sends still belong to
+the email task’s commit, even if the revision arrived before that commit completed.
+7
+
+
+O-Machine
+Shanghai Innovation Institute
+4
+Theoretical Analysis
+All results use the execution model in Section 3. Proofs appear in Appendix A.
+4.1
+Safety and Liveness
+Proposition 1. For a finite stream and an integer retry cap rmax ≥1, assume fair scheduling and
+finite call and transition times. Assume each reachable batch or continuation terminates if run
+uninterrupted on a fixed snapshot, including after a merge or rebase. Then Algorithm 1 ensures
+Aleak(R) = ∅and teff
+i
+< ∞for all i.
+Every released action belongs to a batch that eventually commits, regardless of classifier accuracy.
+A later cancellation cannot retract a lease holder’s actions.
+4.2
+Consistency Bounds
+Proposition 2 (Inconsistent commits). Under Proposition 1’s assumptions, suppose that when-
+ever ∆vu:v ⊥u, the completed buffer satisfies Bu ≈σ(O∗(Hvu ∥Xu)), including for revised
+batches. At each validation, including early barriers, given the prior execution history F and a
+noncommuting suffix, assume
+Pr[Dval(∆vu:v, u) = Commute | F, ∆vu:v̸ ⊥u] ≤pfn.
+Let Qval count validation calls. The expected number of inconsistent commits satisfies
+E[Mεincons(R)] ≤pfnE[Qval] ≤rmaxpfnN.
+Without coalescing, M = N and E[εincons(R)] ≤rmaxpfn. If pfn = 0, the violation rate vanishes
+almost surely even with coalescing.
+A missed conflict risks inconsistency. A false conflict costs both time and compute. With coalescing,
+M can vary across runs, so the count bound alone gives no corresponding rate bound of rmaxpfn.
+4.3
+Efficiency Separation
+Proposition 3. A long task x1 starts at t1 = 0 on H0. Each attempt takes time τ1 and costs C1.
+Brief inputs xk+1 arrive at tk+1 = kh for 1 ≤k ≤K, each taking τs and costing Cs, with K ≥1,
+τs + τchk < h and Kh + τs + τchk < τ1. No action is immediate. Assume the complete suffix of
+brief commits satisfies ∆0:K ⊥u1 for the original long trajectory u1. Strict OCC and Algorithm 1
+classify brief arrivals as Branch. Each arrival check and semantic validation takes τchk and costs
+cchk. Tasks run as soon as eligible, with zero scheduling and version-check overhead. Algorithm 1
+rejects this suffix with probability at most pfp.
+1. Intra-session queueing suffers ρ(Rqueue) ≥
+K
+K+1
+τ1−K+1
+2
+h
+τs
+, reaching Ω(τ1/τs) at h =
+τ1
+K+1.
+2. Buffered strict OCC aborts x1 once, giving teff
+1 = 2τ1 and η(Rocc) = 1 + C1+Kcchk
+C1+KCs
+.
+3. Algorithm 1 achieves
+E
+[︁
+ρ(Ralg)
+]︁
+≤1 + τchk
+τs
++
+pfp
+K + 1,
+E
+[︁
+η(Ralg)
+]︁
+≤1 + pfpC1 + (K + 1) cchk
+C1 + KCs
+.
+(6)
+Pairwise commutativity alone would allow a genuine conflict caused by several updates jointly. Under
+the full suffix assumption, (6) removes the queueing term proportional to τ1/τs and bounds expected
+long-task recomputation by pfpC1.
+8
+
+
+O-Machine
+Shanghai Innovation Institute
+5
+Evaluation
+We evaluate O-Machine through discrete-event simulation and agent benchmarks over matched asyn-
+chronous arrival streams. Simulation sweeps history lengths, traffic rates, and contention boundaries.
+Benchmarks test natural-language conflict judging, stateful tool execution, and prefix caching.
+5.1
+Experimental Setup
+Discrete-event simulator. Each trial replays the same arrival stream across strategies under
+common random numbers. Arrivals follow a bursty Weibull process drawing correlated tool counts
+ni, step reasoning times, tool delays, and writes split between Adef and Aimm. External resources lie
+on S15 and evolve via a variant of the Pitman–Yor process [20] with exponentially decaying recency
+weights, while active tasks trigger revisions that invalidate a fraction β ∈(0, 1] of prior work. A
+prefix-cache tree tracks the cached prefix for the token cost in (1). Step latency combines prefill,
+decoding, and tool execution times. A noisy Tier 2 judge scores synthetic dependency labels at a
+target boundary accuracy.
+Agent benchmarks. SteerBench-Work [22] calibrates Tier 2 conflict judging at action boundaries.
+AppWorld [24] with InterventionBench [14] tests stateful SQLite workflows under Add, Cancel, Drop,
+and Swap revisions. Gaia2 [7] tests asynchronous multi-step tasks across its adaptability, execution,
+search, and time splits. All strategies share the Stirrup harness [1] with identical step logic, prompts,
+tool schemas, and arrival schedules. On AppWorld, a staged tool proxy routes read-only tools to
+snapshots, Adef writes to copy-on-write SQLite and an outbox, and Aimm actions through exclusive
+leases. In the main AppWorld and Gaia2 experiments, a primary task overlaps with orthogonal read-
+only queries and a mid-flight intervention. A post-commit probe measures cross-turn prefix-cache
+rebuild. We also construct six multi-writer workloads in 90 AppWorld environments (Appendix E).
+Experimental configurations. Simulation runs 500 canonical mixed-stream trials and a 2,000-
+world Latin-hypercube ensemble [16] across 17 parameters spanning 8K to 1M initial tokens, 1s to
+600s step reasoning, 0.2s to 3000s tool delays, and 1s to 10s judge delays. Appendix B lists all
+distributions, label rules, and token rates. Benchmark runs query DeepSeek-V4.1-Flash-1214 [6]
+on vLLM [13] with 1M context, native tool calls, and billing from reported cached and reasoning
+tokens. We make 212 judge calls on all 106 SteerBench-Work tasks at low and max reasoning effort.
+The 6,508 completed episodes comprise 5,397 main benchmark runs on AppWorld and Gaia2, 394
+AppWorld ablation runs, and 717 multi-writer runs. Both testbeds default to θval = 0.15, θarr = 0.80,
+and retry cap rmax = 2.
+Baselines. Table 1 lists the strategies for simulation and the main benchmarks, including buffered
+strict OCC [11]. Forked sessions run in simulation, while read-only fast-path runs on the benchmarks
+by branching read-only queries over snapshots and serializing writes without staging.
+Evaluation metrics. On the main benchmarks, unit tests score the main task (Task Pass), individ-
+ual quick queries (Quick Acc.), and both together (Joint Pass). We report results for each strategy’s
+completed runs and for the matched tasks that all strategies finish without timeout.
+We break
+session API cost into execution, post-merge cache rebuild, aborted compute, conflict rebases, and
+validation. On AppWorld with InterventionBench, SQLite state diffs identify uncommitted branch
+writes and superseded writes executed after a delayed cancellation. We report their combined count
+per episode. A final state that contradicts the revised intent counts as a state violation. In simula-
+tion, a quick request is either a non-revision with ni ≤1 or a full cancellation. Extra wait averages
+max{0, teff
+i
+−ti −τi} across all arrivals, and wasted spend measures excess over standalone costs.
+We count uncommitted actions by occurrence ID in (3). Our violation estimate ˆ︁εincons for (2) is the
+fraction of commits with stale read or write versions or unpruned superseded actions.
+9
+
+
+O-Machine
+Shanghai Innovation Institute
+Table 1.
+Concurrency strategies on a unified harness interface. Free-text arrivals lack explicit resource
+keys, so both buffered strategies share the same Tier 2 arrival check.
+Strategy
+Active Set
+Staged Actions
+Arrival Handling
+Commit Validation
+Intra-session
+queueing
+|T | ≤1
+∅
+Queue until T = ∅
+vu = v holds
+Preemption
+|T | ≤1
+∅
+Abort and restart
+vu = v holds
+Step-boundary
+steering
+|T | ≤1
+∅
+Darr ≡Coalesce
+vu = v holds
+Forked sessions
+No cap
+∅
+Always branch
+Always accept
+Read-only
+fast-path
+1 write + RO
+∅
+Branch RO, queue writes
+Serial writes
+Buffered strict
+OCC
+No cap
+Adef
+Tier 2 Darr
+Rebase if vu < v
+O-Machine
+No cap
+Adef
+Tier 2 Darr
+Two-tier Dval
+Table 2.
+Matched tasks completed by all six strategies at max reasoning effort. Write counts are per
+episode.
+Strategy
+Quick
+P50 ↓
+Task
+Pass ↑
+Quick
+Acc. ↑
+Joint
+Pass ↑
+Uncommitted
+or Superseded
+Writes ↓
+Rebase
+/ Ep. ↓
+Session
+Cost ↓
+AppWorld with InterventionBench, max effort, 771 matched tasks
+Intra-session queueing
+295.4s
+27.5%
+94.8%
+25.8%
+0.49
+0.00
+$0.198
+Step-boundary steering
+188.4s
+36.7%
+57.7%
+13.6%
+0.00
+0.00
+$0.073
+Preemption
+15.6s
+41.1%
+93.5%
+28.1%
+0.00
+0.00
+$0.121
+Read-only fast-path
+24.8s
+40.1%
+99.9%
+40.1%
+0.00
+0.00
+$0.086
+Buffered strict OCC
+24.8s
+42.7%
+99.9%
+42.5%
+0.01
+1.42
+$0.184
+O-Machine
+24.9s
+41.9%
+99.8%
+41.5%
+0.00
+0.14
+$0.117
+Gaia2, max effort, 72 matched tasks
+Intra-session queueing
+436.5s
+25.0%
+82.6%
+20.8%
+0.00
+0.00
+$0.228
+Step-boundary steering
+310.4s
+9.7%
+57.6%
+5.6%
+0.00
+0.00
+$0.094
+Preemption
+17.7s
+12.5%
+95.8%
+11.1%
+0.00
+0.00
+$0.142
+Read-only fast-path
+23.5s
+15.3%
+100.0%
+15.3%
+0.00
+0.00
+$0.099
+Buffered strict OCC
+24.3s
+11.1%
+100.0%
+11.1%
+0.00
+1.17
+$0.199
+O-Machine
+24.2s
+15.3%
+100.0%
+15.3%
+0.00
+0.00
+$0.102
+5.2
+Main Results
+Benchmark results. On the 771 matched AppWorld tasks in Table 2, O-Machine cuts median
+quick-query latency 11.9-fold from 295.4s to 24.9s and session cost by 41% relative to queueing.
+Preemption answers fastest at 15.6s, but achieves 28.1% joint pass compared with 41.5% for O-
+Machine. The read-only fast path costs $0.086 and reaches 40.1% joint pass on these single-writer
+tasks. Buffered strict OCC achieves 42.5% joint pass at 24.8s median latency, but even an unrelated
+query advances the history version and forces a rebase. Semantic validation cuts rebases from 1.42
+to 0.14 per episode and cost from $0.184 to $0.117, a 37% saving.
+Figure 3b breaks down costs across all completed runs in this setting. Rebase spending falls from
+$0.0850 per session for strict OCC to $0.0142 for O-Machine, while Tier 2 spending rises from $0.0026
+to $0.0041. Branch execution in O-Machine achieves an 82.5% prefix-cache hit rate, and rebuilding
+the cache after a merge costs $0.021 per session.
+On the Cancel subset in Table 9, queueing executes 3.44 superseded writes per episode and passes
+36.5% of tasks. O-Machine passes all 105 Cancel tasks with no such writes.
+10
+
+
+O-Machine
+Shanghai Innovation Institute
+$0.08
+$0.12
+$0.16
+$0.20
+Session API cost (USD, # )
+20s
+1m
+3m
+6m
+Quick-request mean latency ( # )
+(a) AppWorld Latency vs. Cost
+Queue
+0.49 superseded writes
+Steer
+13.3% joint pass
+Preempt
+27.5% joint pass
+Strict OCC
+1.41 rebases
+RO Fast-Path
+no staging
+O-Machine
+Queue
+Steer
+Preempt
+Strict OCC
+O-Machine
+RO Fast-Path
+No coalescing
+$0.00
+$0.05
+$0.10
+$0.15
+$0.20
+$0.25
+$0.30
+Mean session cost (USD, # )
+(b) Five-Segment vLLM Cost Breakdown
+$0.199
+$0.075
+$0.122
+$0.186
+$0.119
+$0.088
+$0.216
+Main execution
+Post-merge KV rebuild
+Aborted compute
+Conflict rebases
+Tier 2 validator
+Figure 3. AppWorld with InterventionBench at max effort across completed runs. (a) Mean quick-query
+latency versus mean session cost. (b) Cost breakdown including the ablation without arrival coalescing.
+On Gaia2, O-Machine cuts median quick-query latency 18-fold from 436.5s to 24.2s and more than
+halves session cost from $0.228 to $0.102. Its 15.3% joint pass rate ties the read-only fast path,
+ahead of strict OCC (11.1%) and behind queueing (20.8%).
+Multi-writer concurrency. The read-only fast path queues a second writer.
+We test two or
+three concurrent writers per AppWorld environment (Table 3). MW Joint Pass requires all requests
+to succeed and their combined effects to satisfy the workload constraints. On disjoint resources,
+O-Machine and version-only OCC pass all 30 worlds with 0.00 and 1.90 rebases per episode, re-
+spectively.
+On shared resources, O-Machine matches the read-only fast path at 30/30.
+Median
+second-writer latency falls from 110.4s to 39.0s, while median episode duration rises from 121.2s to
+159.1s (Table 14).
+Table 3.
+Concurrent writers in AppWorld. We pool the 87 worlds completed by all eight strategies to
+compute overall MW Joint Pass, median second-writer latency, and mean API cost per episode.
+Strategy
+MW Joint Pass ↑
+Writer 2
+P50 ↓
+Cost
+/ Ep. ↓
+Disjoint (30) Shared (30) Cross-app (27) Overall
+Intra-session queueing
+100.0%
+100.0%
+0.0%
+69.0%
+92.0s
+$0.028
+Step-boundary steering
+100.0%
+100.0%
+33.3%
+79.3%
+77.1s
+$0.032
+Preemption
+3.3%
+100.0%
+29.6%
+44.8%
+38.2s
+$0.042
+Read-only fast-path
+100.0%
+100.0%
+0.0%
+69.0%
+87.1s
+$0.028
+Naive parallel
+100.0%
+43.3%
+0.0%
+49.4%
+35.9s
+$0.031
+Version-only OCC
+100.0%
+96.7%
+63.0%
+87.4%
+47.0s
+$0.036
+Key-only OCC
+100.0%
+93.3%
+0.0%
+66.7%
+35.9s
+$0.027
+O-Machine
+100.0%
+100.0%
+96.3%
+98.9%
+56.3s
+$0.038
+Cross-app tasks account for most of the gap between O-Machine and version-only OCC. A new
+instruction can change or cancel a pending email without touching its resource keys. Both OCC
+baselines here replace the arrival check of buffered strict OCC (Table 1) with unconditional branch-
+ing. O-Machine can coalesce the requests before sending the email. It passes 26 of 27 cross-app
+worlds, compared with 17 for version-only OCC and none for key-only OCC.
+Simulation results. Across the 2,000 worlds spanning 8K to 1M token histories in Figure 4a, mean
+quick-request latency drops from 4.77h for queueing and 39.6m for buffered strict OCC to 26.1m for
+O-Machine. Mean session costs are $97.93, $71.55, and $60.33, respectively. Tier 2 checks account
+for $0.043 or 0.07% of O-Machine’s total spend. The median across worlds falls from 3.49h for
+11
+
+
+O-Machine
+Shanghai Innovation Institute
+$40
+$60
+$80
+$100
+Session API cost (USD, # )
+1m
+10m
+1h
+4h
+Quick-request latency ( # )
+Queue
+Preempt (leaks)
+Steer (unsafe)
+Forked (unsafe)
+Strict OCC
+O-Machine
+(a) Latency vs. Cost Frontier
+1s
+10s
+1m
+10m
+1h
+4h
+Mean extra waiting delay per request ( # )
+0.0
+0.2
+0.4
+0.6
+0.8
+1.0
+Fraction of worlds (ECDF)
+P50
+P90
+(b) Waiting Delay ECDF (2,000 Worlds)
+Queue
+Preempt
+Steer
+Forked
+Strict OCC
+O-Machine
+0
+20
+40
+60
+Estimated violation rate (%, # )
+0%
+0%
+33.6%
+46.0%
+0%
+0.14%
+(c) Commit Violations
+Canonical stream
+2,000 LHS worlds
+Queue
+Preempt
+Steer
+Forked
+Strict OCC
+O-Machine
+0
+5
+10
+15
+Leaked external actions ( # )
+0
+13.2
+0
+0
+0
+0
+(d) Uncommitted Action Leakage
+Canonical stream
+2,000 LHS worlds
+Intra-session queueing
+Preemption
+Step-boundary steering
+Forked sessions
+Buffered strict OCC
+O-Machine
+Figure 4. Simulation results for 2,000 worlds. Panels (c) and (d) also show 500 canonical trials. Panel (c)
+reports the mean of the per-session violation estimates ˆ︁εincons.
+queueing to 11.4m for O-Machine. O-Machine reduces extra wait relative to both baselines at every
+empirical quantile in Figure 4b.
+Preemption leaks 13.2 uncommitted actions per session. Step-boundary steering and forked sessions
+incur mean violation rates of 33.6% and 46.0%, respectively, compared with 0.14% for O-Machine
+(Figure 4c). O-Machine releases no uncommitted actions (Figure 4d). In 89 of the 2,000 worlds, an
+action following the original request still took effect after a full cancellation arrived. The lease had
+already closed the coalescing window, and each such action belonged to a committed batch.
+In the separate set of 500 canonical trials, quick-request latency averages 39.6m for queueing, 6.4m
+for strict OCC, and 3.4m for O-Machine at $15.99 per session.
+Scaling boundaries. With O-Machine, quick requests can run while a longer task is still reason-
+ing. Across a 16-fold increase in traffic, mean quick-request latency stays between 2.2m and 3.6m
+(Figure 5a). Longer reasoning steps widen the gap with queueing. At a median of 150s per step,
+quick requests take 19.2m on average with O-Machine and 5.1h under queueing (Figure 5b). On
+AppWorld, median quick-query latency with O-Machine stays near 25s at both low and max effort
+(Appendix D).
+As conflicts become more frequent, the advantage over strict OCC narrows. At the highest conflict
+rate, mean extra wait is 16.1m with O-Machine and 19.5m with strict OCC (Figure 5c). Even when
+every write is immediate, tasks can overlap before the first write, keeping mean extra wait below
+half that of queueing (Figure 5d).
+12
+
+
+O-Machine
+Shanghai Innovation Institute
+10
+20
+40
+80
+160
+Incoming event rate (messages / hour)
+0s
+2m
+5m
+15m
+1h
+Quick-request latency ( # )
+(a) Arrival Traffic Load Scaling
+4s
+12s
+30s
+75s
+150s
+Step reasoning median (s, 600s tail)
+0s
+3m
+15m
+1h
+4h
+Quick-request latency ( # )
+(b) Deep-Thinking Horizon Scaling
+10
+20
+30
+40
+Empirical pairwise state conflict (%)
+0s
+5m
+10m
+20m
+40m
+1h
+Extra waiting delay ( # )
+(c) State Conflict Phase Transition
+0
+20
+40
+60
+80
+100
+Immediate external write ratio (%)
+0s
+5m
+10m
+20m
+40m
+1h
+Extra waiting delay ( # )
+(d) Immediate-Action Barrier Mix
+Intra-session queueing
+Preemption
+Step-boundary steering
+Forked sessions
+Buffered strict OCC
+O-Machine
+Figure 5.
+Scaling sweeps across arrival traffic rate, step reasoning depth, pairwise state conflict, and
+immediate external write fraction over 250 trials per point.
+Table 4. AppWorld mechanism ablations across 39 to 40 tasks per configuration at max reasoning effort.
+Write counts are per episode.
+Configuration
+Quick
+P50 ↓
+Joint
+Pass ↑
+Uncommitted
+or Superseded
+Writes ↓
+State
+Viol. ↓
+Rebase
+/ Ep. ↓
+Lease
+Wait ↓
+Session
+Cost ↓
+Full O-Machine
+32.6s
+42.5%
+0.00
+0.0%
+0.10
+0.0s
+$0.095
+No write staging
+25.6s
+45.0%
+0.00
+0.0%
+0.10
+0.0s
+$0.101
+No arrival coalescing
+24.9s
+23.1%
+0.20
+7.7%
+0.80
+0.0s
+$0.216
+No Tier 1 filter
+25.3s
+40.0%
+0.00
+0.0%
+0.10
+0.0s
+$0.105
+Coupled θ = 0.05
+25.1s
+35.9%
+0.00
+0.0%
+0.15
+0.0s
+$0.101
+Full-history judge
+24.9s
+43.6%
+0.00
+0.0%
+0.10
+0.0s
+$0.104
+High Aimm, coarse lease
+25.1s
+46.2%
+0.00
+0.0%
+0.05
+5.5s
+$0.088
+High Aimm, fine lease
+25.1s
+42.5%
+0.00
+0.0%
+0.07
+7.1s
+$0.099
+5.3
+Ablation Studies
+Benchmark ablations. Removing arrival coalescing has the largest effect on AppWorld (Table 4).
+Joint pass falls from 42.5% to 23.1%, rebases rise eightfold, and session cost more than doubles. The
+final state contradicts the revised intent in 7.7% of episodes. Dropping Tier 1 filtering lowers joint
+pass to 40.0% and raises cost to $0.105, while disabling write staging produces no uncommitted or
+superseded writes on these 40 tasks, each with one primary writer. Under high immediate-action
+load, coarse and fine leases incur 5.5s and 7.1s mean lease wait while quick-query P50 stays at 25.1s
+because short queries execute between write barriers. On InterventionBench, we record 2,912 commit
+flushes, a 2.05% partial failure rate, and a 0.1% buffer pruning error rate for free-text revisions.
+13
+
+
+O-Machine
+Shanghai Innovation Institute
+Table 5. Simulation component ablation over 500 trials under elevated contention and revision load.
+Configuration
+Extra
+Wait ↓
+Quick
+Lat. ↓
+Session
+Cost ↓
+Wasted
+Cost ↓
+Est. Viol.
+Rate ↓
+Leaked
+Actions ↓
+Full O-Machine
+10.1m
+6.7m
+$16.22
+$5.74
+0.16%
+0.00
+No write staging
+6.4m
+2.3m
+$16.87
+$6.30
+3.53%
+40.24
+No arrival coalescing
+14.6m
+6.4m
+$28.67
+$17.64
+0.14%
+0.00
+No Tier 1 filter
+10.0m
+6.5m
+$16.29
+$5.76
+0.52%
+0.00
+No early barrier
+11.8m
+7.5m
+$16.53
+$5.99
+0.10%
+0.00
+0
+20
+40
+60
+80
+False-positive rate (%)
+0
+5
+10
+15
+20
+25
+False-negative rate (%)
+1% FNR target
+µ = 0:90
+µ = 0:05
+(a) SteerBench-Work Calibration
+Max effort, 98.1% acc.
+Low effort, 96.2% acc.
+µ 2 [0:15; 0:80]
+FNR = 0%
+Coupled
+µ = 0:05
+µval = 0:15
+Default
+µval = 0:30
+Decoupled
+µval = 0:50
+Decoupled
+0
+10
+20
+30
+40
+50
+Joint pass rate (%, " )
+35.9%
+42.5%
+41.0%
+40.0%
+(b) AppWorld Threshold Decoupling
+Joint pass (%)
+Rebases / ep.
+0.00
+0.05
+0.10
+0.15
+0.20
+0.25
+Rebases / episode ( # )
+0.15
+0.10
+0.13
+0.07
+Figure 6. SteerBench-Work calibration across 106 tasks and the AppWorld threshold ablation. Legend
+accuracies in (a) use θ = 0.15.
+0.0
+0.2
+0.4
+0.6
+0.8
+Commit fail-closed threshold µval
+0
+1
+2
+3
+4
+5
+6
+Est. violation rate (%)
+(a) Fail-Closed Threshold µval
+Est. violation %
+Quick latency (decoupled)
+Quick latency (coupled)
+75
+82
+88
+93 96 99
+Lightweight judge accuracy (%)
+0m
+5m
+10m
+15m
+20m
+Extra waiting delay ( # )
+(b) Judge Accuracy and Latency
+Extra wait (2.4s judge)
+Extra wait (7.5s-10s judge)
+Est. violation %
+0m
+5m
+10m
+15m
+20m
+25m
+30m
+35m
+Quick-request latency ( # )
+0.00
+0.25
+0.50
+0.75
+1.00
+1.25
+1.50
+1.75
+Est. violation rate (%)
+Figure 7. Simulated sensitivity to the commit threshold with separate or coupled arrival thresholds and
+to judge accuracy and latency at 65% implicit dependency probability.
+Simulation ablations. Under multi-writer contention in Table 5, disabling write staging cuts extra
+wait to 6.4m but leaks 40.24 uncommitted actions per session and raises violations from 0.16% to
+3.53%. Disabling arrival coalescing triples wasted spend from $5.74 to $17.64, lifts total cost by
+77% to $28.67, and adds 44% to extra wait. Dropping Tier 1 filtering routes explicit key overlaps
+through Tier 2, raising violations from 0.16% to 0.52% and validator spend by 33%, while removing
+early immediate-barrier validation discards valid speculative prefixes whenever vu < v, increasing
+rebases by 33% and extra wait by 17%.
+Judge sensitivity. On SteerBench-Work, Tier 2 misses no conflicts at the tested thresholds from
+0.15 to 0.80 (Figure 6a). At θ = 0.15, accuracy reaches 98.1% at max effort and 96.2% at low effort,
+14
+
+
+O-Machine
+Shanghai Innovation Institute
+with false-positive rates of 3.6% and 7.1%, respectively. At θ = 0.90, false-negative rates rise to 16.0%
+and 22.0%. Median judge latency is 16.1s at max effort and 16.6s at low effort. Appendix C examines
+longer delays. Coupling arrival and commit thresholds at θ = 0.05 on AppWorld in Figure 6b lowers
+joint pass from 42.5% to 35.9% and raises rebases from 0.10 to 0.15, while decoupled thresholds
+θval ∈{0.15, 0.30, 0.50} hold joint pass between 40.0% and 42.5% with zero violations.
+Feeding
+full histories to the judge raises validator spend by 72% from $0.0038 to $0.0065 per episode. In
+simulation (Figure 7a), tightening θval from 0.90 to 0.01 cuts violations from 4.50% to 0.02% while
+keeping quick latency between 4.1m and 6.0m at θarr = 0.80, compared with 29.3m when both
+thresholds are 0.01. Across 75% to 99% judge accuracy in Figure 7b, violations remain below 0.75%
+and the slower judge adds at most 0.6m of extra wait.
+6
+Discussion
+Operating trade-offs. We view O-Machine as a practical compromise among responsiveness, task
+quality, consistency, and computational cost. Preemption answers short queries faster, a read-only
+fast path is particularly economical on single-writer workloads, and buffered strict OCC achieves a
+slightly higher joint pass rate on AppWorld with InterventionBench. The cross-app tasks expose
+a limit of queueing. An instruction can arrive in time to change a pending action yet sit in the
+queue until that action is irreversible. A persistent agent encounters all of these workloads over the
+course of its operation, often within the same conversation. A simple question may be followed by
+a revision to an ongoing task or a request that changes shared state. Our goal is to accommodate
+this diversity within a single execution framework, leaving the agent responsible for deciding how
+concurrent work should proceed.
+A transitional architecture. We believe that AGI must be capable of managing its own attention.
+Today, users routinely decide which conversation to open, which tasks to run in parallel, and where
+to communicate a change of plan. In doing so, they perform part of the coordination that we would
+expect a generally intelligent system to handle on its own. As AI becomes capable of undertaking
+an increasing share of human work, this arrangement becomes increasingly difficult to sustain.
+We expect human interaction with AGI to converge toward a single, unified point of contact. The
+form of this interaction may vary considerably, from text and speech to images, video, and physical
+actions. A person should be able to express an intention as naturally as it arises, leaving the system
+to determine what deserves attention, how ongoing activities relate to one another, and when to act.
+We regard O-Machine as a transitional architecture on the path toward this vision. Its design reflects
+the inference speed of current language models, the turn-based interactions on which they are trained,
+and the discrete interfaces through which they access external tools. Future systems may operate
+through continuous streams of perception and real-time decoding, potentially supporting full-duplex
+multimodal interaction. How such systems will organize their internal computation remains an open
+question. We believe that AGI should be able to take on more work without demanding more of
+our attention.
+From personal intelligence to the Agentic Web. As AI systems become more capable and
+persistent, we expect people to delegate an increasing share of their daily lives and work to personal
+agents. Over months and years of interaction, these agents can develop a deep understanding of
+their users’ preferences, relationships, habits, and long-term goals. The extent to which an agent can
+act independently will increasingly depend on how well it understands the person it represents. We
+envision personal digital twins emerging from this process, capable of making many of the everyday
+judgments that would otherwise require their users’ direct involvement.
+Much of human activity involves coordinating with others. As more individuals and organizations
+delegate these responsibilities to their agents, a growing fraction of the communication that currently
+takes place between people will move to direct exchanges between agents. Scheduling, negotiation,
+information exchange, and the coordination of shared work can all take place continuously in the
+background. We expect these interactions to give rise to an Agentic Web operating alongside the
+human-facing Internet. In such a world, the amount of communication among intelligent systems
+could grow considerably even as the demands on human attention decline.
+An attacker who compromises a personal agent could access private data and act in the user’s name
+across many services. Even a routine tool call could inadvertently expose credentials for another
+15
+
+
+O-Machine
+Shanghai Innovation Institute
+service, allowing a breach in one system to spread to another. The more coordination we delegate
+to our agents, the less of it we will see. We will need control over what our agents disclose and
+what they agree to on our behalf, without having to supervise every exchange.
+7
+Related Work
+Persistent agent harnesses. Building on the sequential ReAct loop [30], modern harnesses such
+as OpenHands [26] execute multi-step tool workflows over one conversation history. Recent work
+studies cross-task continuity in No Reset [8], mid-task revisions in InterruptBench [37], hierarchical
+execution-state memory in MAGE [3], and checkpointed recovery in AgentRewind [36]. AIOS [17]
+improves throughput by scheduling requests across agents and saving and restoring their execution
+contexts. In O-Machine, overlapping tasks share one history, so a later message can revise a task
+that is still running.
+Asynchronous agent execution.
+Speculative Actions [31] uses faster models to predict candidate
+actions and runs them in parallel within a single task, whereas Revisable by Design [32] formalizes
+action reversibility and earliest-conflict rollback to absorb mid-stream user edits along an active
+trajectory. At the inference layer, AsyncLLM [28] runs concurrent coroutines over shared key-value
+cache blocks in a custom engine, and RETIRE [33] introduces versioned serving control planes
+to reclaim obsolete work and inherit validated cache states on interrupts. O-Machine coordinates
+separate user requests and background triggers at the harness level using unmodified serving APIs.
+Concurrency control. Serializability [19] characterizes when a concurrent schedule is equivalent
+to a serial one. Optimistic concurrency control [11] validates read and write sets, while Sagas [9]
+use compensating transactions to recover from partial execution. Commutativity can expose safe
+parallelism in databases and multicore systems [27, 5].
+Extending these principles to tool-using
+agents, ATCC [35] dynamically switches between optimistic and pessimistic concurrency control
+for autonomous SQL workloads over relational records, while Cordon [4] wraps individual agent
+tasks in shadow-state execution and an effect outbox to validate cross-step policies before external
+release. For O-Machine, the key validation question is whether intervening commits would change
+the external effects of a concurrent trajectory.
+8
+Conclusion
+We presented O-Machine, an asynchronous agent harness for concurrent execution over a shared
+history. Our theoretical analysis and empirical results demonstrate that a single agent can remain
+responsive to new requests, adapt to evolving user intent, and preserve useful work across concurrent
+tasks. When a new request arrives, a persistent agent must decide which tasks need to change and
+which can continue as planned.
+References
+[1] Artificial Analysis. Stirrup: Our new open source framework for building agents, 2025. URL
+https://artificialanalysis.ai/articles/stirrup-open-source-framework-agents.
+[2] Axel Backlund and Lukas Petersson. Vending-Bench: A benchmark for long-term coherence of
+autonomous agents. arXiv preprint arXiv:2502.15840, 2025.
+[3] Yaoqi Chen, Haibin Lai, Yuru Feng, Chuyu Han, Qianxi Zhang, Baotong Lu, Menghao Li, Xinjiang
+Wang, Zewen Jin, Hao Wu, Cheng Li, and Qi Chen. Beyond semantic organization: Memory as
+execution state management for long-horizon agents. In Proceedings of the 2026 Conference on
+Empirical Methods in Natural Language Processing (EMNLP), pp. 19255–19272, 2026. doi:
+10.18653/2026.emnlp-main.828.
+[4] Zheng Chen, Hanqing Liu, Duling Xu, Dong Dong, Jialin Li, Bangzheng Pu, and Jidong Zhai.
+Cordon: Semantic transactions for tool-using LLM agents. arXiv preprint arXiv:2606.17573, 2026.
+16
+
+
+O-Machine
+Shanghai Innovation Institute
+[5] Austin T. Clements, M. Frans Kaashoek, Nickolai Zeldovich, Robert T. Morris, and Eddie Kohler.
+The scalable commutativity rule: Designing scalable software for multicore processors. In Proceedings
+of the 24th ACM Symposium on Operating Systems Principles (SOSP), pp. 1–17, 2013. doi:
+10.1145/2517349.2522712.
+[6] DeepSeek-AI. DeepSeek-V4.1-Flash: Pushing the limits of KV cache compression, 2026. URL
+https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214.
+[7] Romain Froger, Pierre Andrews, Matteo Bettini, Amar Budhiraja, Ricardo Silveira Cabral, Virginie
+Do, Emilien Garreau, Jean-Baptiste Gaya, Hugo Laurençon, Maxime Lecanu, Kunal Malkan, Dheeraj
+Mekala, Pierre Ménard, Gerard Moreno-Torres Bertran, Ulyana Piterbarg, Mikhail Plekhanov,
+Mathieu Rita, Andrey Rusakov, Vladislav Vorotilov, Mengjue Wang, Ian Yu, Amine Benhalloum,
+Grégoire Mialon, and Thomas Scialom. Gaia2: Benchmarking LLM agents on dynamic and
+asynchronous environments. In International Conference on Learning Representations (ICLR), 2026.
+URL https://openreview.net/forum?id=9gw03JpKK4.
+[8] Romain Froger, Matteo Bettini, Théophile Laurent, Kavya Kopparapu, Grégoire Mialon, Amine
+Benhalloum, Djamé Seddah, and Thomas Scialom. No reset: Evaluating and training persistent
+agents on task sequences. arXiv preprint arXiv:2611.41417, 2026.
+[9] Hector Garcia-Molina and Kenneth Salem. Sagas. In Proceedings of the 1987 ACM SIGMOD
+International Conference on Management of Data, pp. 249–259, 1987. doi: 10.1145/38713.38742.
+[10] Eric Horvitz. Principles of mixed-initiative user interfaces. In Proceedings of the SIGCHI Conference
+on Human Factors in Computing Systems (CHI), pp. 159–166, 1999. doi: 10.1145/302979.303030.
+[11] H. T. Kung and John T. Robinson. On optimistic methods for concurrency control. ACM
+Transactions on Database Systems, 6(2):213–226, 1981. doi: 10.1145/319566.319567.
+[12] Thomas Kwa, Ben West, Joel Becker, Amy Deng, Katharyn Garcia, Max Hasin, Sami Jawhar, Megan
+Kinniment, Nate Rush, Sydney Von Arx, Ryan Bloom, Thomas Broadley, Haoxing Du, Brian
+Goodrich, Nikola Jurkovic, Luke Miles, Seraphina Nix, Tao Lin, Neev Parikh, David Rein, Lucas Jun
+Koba Sato, Hjalmar Wijk, Daniel Ziegler, Elizabeth Barnes, and Lawrence Chan. Measuring AI
+ability to complete long software tasks. In Advances in Neural Information Processing Systems
+(NeurIPS), volume 38, pp. 92213–92266, 2025. doi: 10.52202/085713-3086.
+[13] Woosuk Kwon, Zhuohan Li, Siyuan Zhuang, Ying Sheng, Lianmin Zheng, Cody Hao Yu, Joseph E.
+Gonzalez, Hao Zhang, and Ion Stoica. Efficient memory management for large language model serving
+with PagedAttention. In Proceedings of the 29th Symposium on Operating Systems Principles (SOSP),
+pp. 611–626, 2023. doi: 10.1145/3600006.3613165.
+[14] Jaehoon Lee, Suyoung Bae, Jin-Seop Lee, YunSeok Choi, and Jee-Hyong Lee. InterventionBench: Can
+LLM agents adapt to mid-task user interventions? In Findings of the Association for Computational
+Linguistics: EMNLP 2026, pp. 14646–14666, 2026. doi: 10.18653/2026.findings-emnlp.698.
+[15] Gloria Mark, Daniela Gudith, and Ulrich Klocke. The cost of interrupted work: More speed and
+stress. In Proceedings of the SIGCHI Conference on Human Factors in Computing Systems (CHI), pp.
+107–110, 2008. doi: 10.1145/1357054.1357072.
+[16] M. D. McKay, R. J. Beckman, and W. J. Conover. Comparison of three methods for selecting values
+of input variables in the analysis of output from a computer code. Technometrics, 21(2):239–245,
+1979. doi: 10.1080/00401706.1979.10489755.
+[17] Kai Mei, Xi Zhu, Wujiang Xu, Mingyu Jin, Wenyue Hua, Zelong Li, Shuyuan Xu, Ruosong Ye,
+Yingqiang Ge, and Yongfeng Zhang. AIOS: LLM agent operating system. In Second Annual
+Conference on Language Modeling (COLM), pp. 10881–10914, 2025. doi: 10.52202/087201-0412.
+[18] Meredith Ringel Morris, Jascha Sohl-Dickstein, Noah Fiedel, Tris Warkentin, Allan Dafoe, Aleksandra
+Faust, Clement Farabet, and Shane Legg. Position: Levels of AGI for operationalizing progress on the
+path to AGI. In Proceedings of the 41st International Conference on Machine Learning (ICML),
+volume 235 of Proceedings of Machine Learning Research, pp. 36308–36321. PMLR, 2024. URL
+https://proceedings.mlr.press/v235/morris24b.html.
+[19] Christos H. Papadimitriou. The serializability of concurrent database updates. Journal of the ACM,
+26(4):631–653, 1979. doi: 10.1145/322154.322158.
+[20] Jim Pitman and Marc Yor. The two-parameter Poisson-Dirichlet distribution derived from a stable
+subordinator. The Annals of Probability, 25(2):855–900, 1997. doi: 10.1214/aop/1024404422.
+[21] Kevin Pu, Anh Truong, Michael Terry, Carrie J. Cai, Michael Xieyang Liu, and Savvas Petridis. Too
+long to watch, too short to leave: Designing for agent micro-waits. arXiv preprint arXiv:2610.27170,
+2026.
+17
+
+
+O-Machine
+Shanghai Innovation Institute
+[22] Oguz Serdar and Cuneyt Mertayak. SteerBench-Work: A benchmark for agent steering at action
+boundaries. arXiv preprint arXiv:2608.12654, 2026.
+[23] Herbert A. Simon. Designing organizations for an information-rich world. In Martin Greenberger
+(ed.), Computers, Communications, and the Public Interest, pp. 37–72. Johns Hopkins Press, 1971.
+[24] Harsh Trivedi, Tushar Khot, Mareike Hartmann, Ruskin Manku, Vinty Dong, Edward Li, Shashank
+Gupta, Ashish Sabharwal, and Niranjan Balasubramanian. AppWorld: A controllable world of apps
+and people for benchmarking interactive coding agents. In Proceedings of the 62nd Annual Meeting of
+the Association for Computational Linguistics (Volume 1: Long Papers), pp. 16022–16076, 2024. doi:
+10.18653/v1/2024.acl-long.850.
+[25] A. M. Turing. Systems of logic based on ordinals. Proceedings of the London Mathematical Society,
+s2-45(1):161–228, 1939. doi: 10.1112/plms/s2-45.1.161.
+[26] Xingyao Wang, Boxuan Li, Yufan Song, Frank F. Xu, Xiangru Tang, Mingchen Zhuge, Jiayi Pan,
+Yueqi Song, Bowen Li, Jaskirat Singh, Hoang H. Tran, Fuqiang Li, Ren Ma, Mingzhang Zheng, Bill
+Qian, Yanjun Shao, Niklas Muennighoff, Yizhe Zhang, Binyuan Hui, Junyang Lin, Robert Brennan,
+Hao Peng, Heng Ji, and Graham Neubig. OpenHands: An open platform for AI software developers
+as generalist agents. In International Conference on Learning Representations (ICLR), 2025. URL
+https://openreview.net/forum?id=OJd3ayDDoF.
+[27] William E. Weihl. Commutativity-based concurrency control for abstract data types. IEEE
+Transactions on Computers, 37(12):1488–1505, 1988. doi: 10.1109/12.9728.
+[28] George Yakushev, Denis Mazur, Vladimir Bartenev, Vyacheslav Zhdanovskiy, Timofey Byzov,
+Vladimir Kaurkin, and Vadim Pastushenko. LLMs are general asynchronous agents. In International
+Conference on Learning Representations (ICLR), 2027. Accepted for publication. Preprint
+arXiv:2609.35427v2.
+[29] John Yang, Carlos E. Jimenez, Alexander Wettig, Kilian Lieret, Shunyu Yao, Karthik Narasimhan,
+and Ofir Press. SWE-agent: Agent-computer interfaces enable automated software engineering. In
+Advances in Neural Information Processing Systems (NeurIPS), volume 37, pp. 50528–50652, 2024.
+doi: 10.52202/079017-1601.
+[30] Shunyu Yao, Jeffrey Zhao, Dian Yu, Nan Du, Izhak Shafran, Karthik Narasimhan, and Yuan Cao.
+ReAct: Synergizing reasoning and acting in language models. In International Conference on
+Learning Representations (ICLR), 2023. URL https://openreview.net/forum?id=WE_vluYUL-X.
+[31] Naimeng Ye, Arnav Ahuja, Georgios Liargkovas, Yunan Lu, Kostis Kaffes, and Tianyi Peng.
+Speculative actions: A lossless framework for faster agentic systems. In International Conference on
+Learning Representations (ICLR), 2026. URL https://openreview.net/forum?id=P0GOk5wslg.
+[32] Zhiyuan Zhai, Ming Li, and Xin Wang. Revisable by design: A theory of streaming LLM agent
+execution. arXiv preprint arXiv:2604.23283, 2026.
+[33] Yanxin Zhang, Rahul Sharma, Nitin Vegesna, Zheyu Fu, Chang Liu, and Trivikram Krishnamurthy.
+Serving a revisable world: Versioned execution for interruptible agents. arXiv preprint
+arXiv:2610.01160, 2026.
+[34] Lianmin Zheng, Liangsheng Yin, Zhiqiang Xie, Chuyue Sun, Jeff Huang, Cody Hao Yu, Shiyi Cao,
+Christos Kozyrakis, Ion Stoica, Joseph E. Gonzalez, Clark Barrett, and Ying Sheng. SGLang:
+Efficient execution of structured language model programs. In Advances in Neural Information
+Processing Systems (NeurIPS), volume 37, pp. 62557–62583, 2024. doi: 10.52202/079017-2000.
+[35] Weixing Zhou, Zhiyou Wang, Zeshun Peng, Hetian Chen, Yanfeng Zhang, and Ge Yu. ATCC:
+Adaptive concurrency control for unforeseen agentic transactions. arXiv preprint arXiv:2603.13906,
+2026.
+[36] Yu Zhuang, Kefei Chen, Yitong Duan, Shuxin Zheng, Jian Li, and Xu-Yao Zhang. AgentRewind:
+Recoverable execution for long-horizon LLM agents. arXiv preprint arXiv:2608.14380, 2026.
+[37] Henry Peng Zou, Chunyu Miao, Wei-Chieh Huang, Yankai Chen, Yue Zhou, Hanrong Zhang, Yaozu
+Wu, Liancheng Fang, Zhengyao Gu, Zhen Zhang, Kening Zheng, Fangxin Wang, Yi Nian, Shanghao
+Li, Wenzhe Fan, Langzhou He, Weizhi Zhang, Steve Xue Liu, and Philip S. Yu. When users change
+their mind: Evaluating interruptible agents in long-horizon web navigation. arXiv preprint
+arXiv:2604.00892, 2026.
+18
+
+
+O-Machine
+Shanghai Innovation Institute
+A
+Proofs for Section 4
+Proof of Proposition 1. Release invariant. After each atomic transition,
+W =
+(︄
+v⋃︂
+m=1
+ids(σm)
+)︄
+∪WL,
+where WL contains the IDs released by the current lease holder. It is empty when L = ⊥and
+satisfies WL ⊆ids(BL) otherwise. The invariant holds initially. OnArrive changes only unlocked
+branches, whose pending effects are private. Ordinary steps extend Bu without changing W.
+At the first immediate barrier, a failed check rebases the new holder before any release.
+At a
+successful barrier, Bu already contains the proposed actions. Releasing it adds ids(Bu) to W. The
+holder retains these actions through subsequent barriers. TryCommit can reject only an unlocked
+branch, which discards its buffer before any lease grant. A successful commit records σv+1 = Bu
+and releases the remaining effects. If L = u, this commit absorbs WL and frees the lease. Thus all
+transitions preserve the invariant.
+Liveness. Each input joins one batch. Merges preserve every input, and rebases retain the batch.
+Once all arrivals have been processed, at most N branches remain and none can be preempted.
+After at most one rebase on entry, a lease holder runs without intervening commits. By hypothesis
+it terminates, passes the L = u guard, and releases the lease in finite time. An unlocked branch can
+commit directly, reach a barrier, or fail validation. Each failure increments ru, forcing a lease at the
+cap. With finitely many possible retries, fair scheduling and termination of uninterrupted attempts
+guarantee a commit in finite time whenever any branch remains. Induction gives teff
+i
+< ∞for all i.
+At termination L = ⊥and v = M, so the invariant yields Aleak(R) = ∅.
+Proof of Proposition 2. Let Im denote the violation indicator in (2) for the commit of u at version m.
+If ∆vu:m−1 ⊥u, including an empty suffix when vu = m −1, the buffer hypothesis and Definition 1
+give
+σm = Bu ≈σ(O∗(Hvu ∥Xm)) ≈σ(O∗(Hm−1 ∥Xm)),
+so Im = 0. Otherwise, committing from vu < m −1 requires a false acceptance at commit or at an
+earlier barrier. In the latter case the lease keeps the validated suffix unchanged until commit.
+On each attempt a barrier check retains the lease and a passing commit check commits atomically.
+A failed commit check increments ru and grants a lease at the cap. Hence each trajectory makes at
+most rmax checks. In-place coalescing retains the counter, and each arrival creates at most one new
+trajectory, even on a merge. Thus Qval ≤rmaxN.
+Let Jq indicate a false acceptance at call q, with Jq = 0 beyond Qval. Each violation needs a distinct
+false acceptance, which need not itself cause a violation. Consequently
+Mεincons(R) =
+M
+∑︂
+m=1
+Im ≤
+Qval
+∑︂
+q=1
+Jq.
+The history Fq−1 just before decision q (or at termination if absent) determines whether the call
+occurs. Given this history, Jq has mean at most pfn on a noncommuting pair and zero otherwise.
+Therefore
+E
+[︁
+M εincons(R)
+]︁
+≤
+rmaxN
+∑︂
+q=1
+E[I[Qval ≥q] E[Jq | Fq−1]]
+≤pfn
+rmaxN
+∑︂
+q=1
+Pr[Qval ≥q] = pfn E[Qval] ≤rmax pfn N.
+Without coalescing, M = N deterministically, so dividing by N gives E[εincons(R)] ≤rmax pfn. If
+pfn = 0, every Jq vanishes almost surely. The count inequality and M ≥1 give εincons(R) = 0 almost
+surely for any false-conflict rate.
+19
+
+
+O-Machine
+Shanghai Innovation Institute
+Proof of Proposition 3. Intra-session queueing. FIFO execution gives teff
+1
+= τ1 and teff
+k+1 = τ1 +
+kτs since all brief inputs arrive before τ1. Substituting into (2) gives
+ρ(Rqueue) =
+1
+K + 1
+(︄
+τ1
+τ1
++
+K
+∑︂
+k=1
+τ1 + kτs −kh
+τs
+)︄
+=
+1
+K + 1
+(︄
+1 + Kτ1 −K(K+1)
+2
+h
+τs
++ K(K + 1)
+2
+)︄
+≥
+K
+K + 1
+τ1 −K+1
+2 h
+τs
+.
+At h =
+τ1
+K+1, both timing conditions hold whenever τs + τchk < h, giving ρ(Rqueue) ≥
+K
+2(K+1)
+τ1
+τs
+≥
+1
+4
+τ1
+τs
+= Ω(τ1/τs).
+Brief tasks. In either concurrent strategy, x2 sees only u1. Its check and execution finish before the
+next brief arrival because τchk+τs < h. By induction, each xk+1 checks once against u1 and commits
+at kh + τchk + τs < τ1 with no version change during execution. The brief tasks cost K(Cs + cchk).
+Buffered strict OCC. At τ1 the version has advanced from 0 to K. The long task restarts once
+and finishes without further intervening commits. Thus teff
+1 = 2τ1 and
+η(Rocc) = 2C1 + K(Cs + cchk)
+C1 + KCs
+= 1 + C1 + Kcchk
+C1 + KCs
+.
+Algorithm 1. The long task validates once at τ1. Since ∆0:K ⊥u1, its rejection indicator Z satisfies
+E[Z] ≤pfp. Rejection adds one attempt without further checks, so teff
+1 = (1 + Z)τ1 + τchk. Thus
+ρ(Ralg) =
+1
+K + 1
+[︃(︃
+1 + Z + τchk
+τ1
+)︃
++ K
+(︃
+1 + τchk
+τs
+)︃]︃
+≤1 + τchk
+τs
++
+Z
+K + 1,
+using τs < τ1. Similarly, Ctotal(Ralg) = (1 + Z)C1 + KCs + (K + 1)cchk, so
+η(Ralg) = 1 + ZC1 + (K + 1) cchk
+C1 + KCs
+.
+Taking expectations with E[Z] ≤pfp yields (6).
+B
+Simulation Environment and Parameter Ranges
+Table 6 lists 17 sampled dimensions and three separately balanced reasoning families.
+Existing
+resources receive weights based on discounted usage counts and exponential recency. The Pitman–
+Yor concentration θcrp controls innovation. For ni > 0, the target working-set size is min{10, 1 +
+Poisson(0.45 ln(1 + ni))}. A Gaussian copula with correlation α couples complexity to reasoning
+time. Revisions draw β = 1 with probability 0.30, otherwise Beta(2, 3) floored at 0.05. Values
+β ≥0.999 count as full cancellations. Uncached and cached prefill run at 15K and 150K tokens per
+second. Uncached input costs $2.50 per million tokens, with γ = 0.10 and ω = 4 in (1). In the 9
+of 2,000 worlds with no quick requests as defined in Section 5.1, we use the arrivals with the fewest
+tool calls. We weight sessions equally.
+Dependency labels. On arrival, Y = 1 if the revision targets the active batch. At validation,
+Y = 1 if a suffix write intersects a trajectory read or write, including implicit keys. Otherwise
+Y = 0. At an early barrier the simulator uses the full sampled plan, including remaining steps,
+to assign Y . Only the simulation uses these labels. The runtime judge receives the footprints in
+Section 3.2.
+20
+
+
+O-Machine
+Shanghai Innovation Institute
+Table 6. Canonical workload defaults and 2,000-world Latin-hypercube parameter bounds.
+Parameter
+Canonical Setting
+Ensemble Range
+Arrivals per session N
+28
+[18, 48]
+Weibull inter-arrival mean
+75s, k = 0.72
+[15s, 360s], k = 0.72
+Tool calls ni median and cap
+2.0, max 24
+[1.0, 6.5], max 25
+Step reasoning median and cap
+12s, max 600s
+[4s, 75s], max 600s
+Reasoning distribution family
+Log-normal
+Log-normal, bimodal, trunc. normal
+Complexity correlation α
+0.35
+[0.00, 0.65]
+Tool execution median and cap
+6s, max 3000s
+[1.5s, 60s], max 3000s
+Initial history ℓ(H0)
+Median 128K tokens
+[8K, 1M] tokens
+Decode throughput
+60 tok/s
+[40, 95] tok/s
+Pitman–Yor innovation θcrp
+4.5
+[0.30, 24.0] log-scaled
+Pitman–Yor discount
+0.35
+[0.00, 0.70]
+Recency weight and half-life
+2.5, 180s
+[0.50, 5.0], 180s
+Implicit dependency share
+0.35
+[0.15, 0.70]
+Revision hazard rate λrev
+0.085
+[0.00, 0.16]
+External write probability
+0.55
+[0.20, 0.85]
+Immediate write share pimm
+0.18
+[0.00, 0.50]
+Tier 2 latency median and cap
+2.4s, max 10s
+[1.2s, 8.0s], max 10s
+Tier 2 boundary accuracy pacc
+96%
+[92.0%, 98.5%]
+Tier 2 score. Let b = 0.70 and let s be the maximum cosine across pairs of intent vectors from
+the two footprints. Set s = b if either set is empty. For target boundary accuracy pacc and standard
+normal CDF Φ, set d′ = 2Φ−1(pacc). Each unresolved pair receives the score
+µ =
+{︄
+1
+Y = 1,
+s −b
+Y = 0,
+Zjudge ∼N(d′µ, 1),
+pdep =
+1
+1 + exp(−d′Zjudge + (d′)2/2).
+The judge applies the arrival and validation thresholds in Section 3.2 to pdep. At threshold 0.5, the
+positive class and negatives with s = b each have correct decision probability pacc. For a positive
+pair sent to Tier 2, the conditional probability of a miss follows by inverting the score,
+Pr[pdep ≤θ | Y = 1, Tier 2] = Φ
+(︃1
+d′ log
+θ
+1 −θ −d′
+2
+)︃
+.
+This probability concerns the synthetic label Y . Proposition 2 conditions on semantic noncommu-
+tativity and applies to the complete validator, including Tier 1.
+Judge cost. A compact footprint counts the input tokens plus 6% of each retained step’s observation
+and output tokens, rounded and clipped to 12–256 tokens per step. Each Tier 2 call bills 160 fixed
+input tokens, at least 32 content tokens, and 48 output tokens. The default rates are $0.15 per
+million input tokens and $0.60 per million output tokens.
+Verification. Let Vm indicate a mismatch between a retained read or write version and its value
+just before commit m, and Um indicate that the batch retained a superseded action. The session
+statistic is ˆ︁εincons = M −1 ∑︁M
+m=1 I[Vm ∨Um]. We average these session rates across worlds, so each
+world carries equal weight regardless of how many inputs coalesce. Leakage compares released and
+committed action IDs. For the separate cancellation check, we record the first release of each action
+tagged as generated under the original intent. We count a world once if any such release follows the
+arrival of a full cancellation targeting that task.
+21
+
+
+O-Machine
+Shanghai Innovation Institute
+C
+Extreme Judge Latency and Cost Boundaries
+We vary judge latency and billing separately on the canonical workload, using 250 trials per setting.
+Figure 8 and Table 7 report the resulting delays and costs.
+1s
+2.4s
+10s
+30s 60s 120s
+Tier 2 judge latency ¿chk (s)
+0m
+10m
+20m
+30m
+40m
+Latency / extra wait ( # )
+¹¢ = 75s
+(a) Extreme Judge Latency
+Queue wait
+Strict OCC wait
+O-Machine wait
+O-Machine quick
+$0
+$20
+$40
+$60
+Session API cost (USD, # )
+Flash + Fu
+Frontier + Fu
+Opus 100x + Fu
+Flash + Full (c)
+Frontier + Full (c)
+Frontier + Full (u)
+(b) Judge Cost and Footprints
+Queue ($20)
+Strict OCC ($22)
+Main model
+Tier 2 judge
+$16.5
+$16.8
+$18.4
+$16.9
+$23.9
+$64.2
+Figure 8. Extreme Tier 2 latency sweep from 1s to 120s and session API costs for compact and full-history
+inputs. The dashed vertical line in (a) marks the mean arrival interval ¯∆= 75s in the canonical workload.
+Delay at the commit gate. At 60s per Tier 2 call, mean extra wait is 10.8m for O-Machine and
+15.7m for strict OCC, with quick latencies of 6.2m and 7.5m (Figure 8a). At 120s, the sample means
+for extra wait reverse order, reaching 17.1m and 16.8m, respectively. Only some arrivals lead to a
+serialized Tier 2 check. At 120s we observe 15.5 such checks on average per 28 arrivals, including
+immediate barriers.
+Table 7. Mean session spend over 250 canonical trials. Queueing costs $20.00 and strict OCC costs $22.11.
+Judge Configuration
+Rate per 1M
+Input / Output
+Judge
+Cost
+Total
+Cost
+Judge
+Share
+Flash with compact Fu
+$0.15 / $0.60
+$0.02
+$16.52
+0.1%
+Frontier with compact Fu
+$2.50 / $10.00
+$0.30
+$16.81
+1.8%
+Opus-class with compact Fu
+$15.00 / $75.00
+$1.89
+$18.39
+10.3%
+Flash with full history, cached
+$0.15 / $0.60
+$0.44
+$16.95
+2.6%
+Flash with full history, uncached
+$0.15 / $0.60
+$2.86
+$19.37
+14.8%
+Frontier with full history, cached
+$2.50 / $10.00
+$7.34
+$23.85
+30.8%
+Frontier with full history, uncached
+$2.50 / $10.00
+$47.68
+$64.19
+74.3%
+Footprint costs. Holding judge decisions fixed isolates the effect of billing for compact footprints
+versus full histories (Table 7). At frontier prices, judge spend rises from $0.30 for compact inputs
+to $7.34 for cached full histories and $47.68 for uncached full histories. The corresponding session
+totals are $16.81, $23.85, and $64.19. The Opus-class setting in Figure 8b charges 100× the Flash
+input price and 125× its output price. With compact footprints, total session cost is $18.39, below
+queueing at $20.00 and strict OCC at $22.11.
+22
+
+
+O-Machine
+Shanghai Innovation Institute
+D
+Additional Benchmark Results
+Tables 8 through 11 report full completed benchmark runs, intervention and split breakdowns, the
+SteerBench-Work threshold sweep, and five-segment vLLM cost accounting. On the 29 matched
+AppWorld low-effort tasks where every strategy finishes without timeout, median quick latency is
+219.7s for queueing, 158.1s for steering, 14.8s for preemption, 25.2s for read-only fast-path, 25.3s for
+strict OCC, and 26.1s for O-Machine, with joint pass at 20.7%, 10.3%, 24.1%, 37.9%, 41.4%, and
+41.4%, respectively.
+Table 8. Full completed benchmark runs across AppWorld at max and low reasoning effort and Gaia2 at
+max effort. Write counts are per episode.
+Strategy
+N
+Quick
+P50
+Quick
+Mean
+Task
+Pass
+Quick
+Acc.
+Joint
+Pass
+Uncommitted
+or Superseded
+Writes
+State
+Viol.
+Rebase
+/ Ep.
+Session
+Cost
+AppWorld with InterventionBench, max effort
+Queueing
+779
+296.7s
+368.5s
+27.2%
+94.9%
+25.6%
+0.49
+8.6%
+0.00
+$0.199
+Steering
+799
+190.3s
+226.7s
+35.9%
+58.0%
+13.3%
+0.00
+0.0%
+0.00
+$0.075
+Preemption
+796
+15.6s
+20.0s
+40.2%
+93.7%
+27.5%
+0.00
+0.0%
+0.00
+$0.122
+RO fast-path
+798
+25.0s
+33.3s
+39.1%
+99.9%
+39.1%
+0.00
+0.0%
+0.00
+$0.088
+Strict OCC
+786
+24.8s
+30.6s
+42.1%
+99.9%
+42.0%
+0.01
+0.2%
+1.41
+$0.186
+O-Machine
+795
+25.1s
+34.1s
+41.1%
+99.8%
+40.8%
+0.00
+0.0%
+0.14
+$0.119
+AppWorld with InterventionBench, low effort
+Queueing
+30
+231.9s
+316.5s
+20.0%
+100.0%
+20.0%
+0.17
+6.7%
+0.00
+$0.123
+Steering
+30
+158.1s
+191.1s
+33.3%
+65.0%
+10.0%
+0.00
+0.0%
+0.00
+$0.053
+Preemption
+30
+14.9s
+14.9s
+36.7%
+93.3%
+23.3%
+0.00
+0.0%
+0.00
+$0.083
+RO fast-path
+30
+25.0s
+26.3s
+36.7%
+100.0%
+36.7%
+0.00
+0.0%
+0.00
+$0.057
+Strict OCC
+29
+25.3s
+26.9s
+41.4%
+100.0%
+41.4%
+0.00
+0.0%
+1.24
+$0.100
+O-Machine
+30
+26.1s
+25.7s
+40.0%
+100.0%
+40.0%
+0.00
+0.0%
+0.10
+$0.079
+Gaia2, max effort
+Queueing
+78
+444.7s
+471.8s
+24.4%
+81.4%
+20.5%
+0.00
+0.0%
+0.00
+$0.231
+Steering
+79
+318.0s
+334.2s
+8.9%
+56.3%
+5.1%
+0.00
+0.0%
+0.00
+$0.096
+Preemption
+78
+17.7s
+41.9s
+11.5%
+94.9%
+10.3%
+0.00
+0.0%
+0.00
+$0.145
+RO fast-path
+77
+23.4s
+23.6s
+14.3%
+100.0%
+14.3%
+0.00
+0.0%
+0.00
+$0.102
+Strict OCC
+76
+24.3s
+24.9s
+10.5%
+100.0%
+10.5%
+0.00
+0.0%
+1.16
+$0.200
+O-Machine
+77
+23.9s
+24.4s
+14.3%
+100.0%
+14.3%
+0.00
+0.0%
+0.00
+$0.104
+23
+
+
+O-Machine
+Shanghai Innovation Institute
+Table 9. Per-intervention breakdown on AppWorld and per-split breakdown on Gaia2 at max reasoning
+effort for queueing, buffered strict OCC, and O-Machine.
+Split
+Strategy
+N
+Task Pass
+Uncommitted or
+Superseded Writes / Ep.
+Quick P50
+Session Cost
+AppWorld Add
+Queueing
+320
+19.1%
+0.00
+292.1s
+$0.219
+AppWorld Add
+Strict OCC
+316
+18.0%
+0.00
+24.7s
+$0.265
+AppWorld Add
+O-Machine
+321
+19.0%
+0.00
+24.6s
+$0.173
+AppWorld Cancel
+Queueing
+104
+36.5%
+3.44
+238.1s
+$0.110
+AppWorld Cancel
+Strict OCC
+105
+99.1%
+0.01
+24.6s
+$0.035
+AppWorld Cancel
+O-Machine
+105
+100.0%
+0.00
+27.1s
+$0.035
+AppWorld Drop
+Queueing
+85
+24.7%
+0.32
+338.2s
+$0.247
+AppWorld Drop
+Strict OCC
+85
+30.6%
+0.00
+22.5s
+$0.190
+AppWorld Drop
+O-Machine
+85
+27.1%
+0.00
+22.6s
+$0.111
+AppWorld Swap
+Queueing
+300
+32.7%
+0.00
+310.6s
+$0.187
+AppWorld Swap
+Strict OCC
+309
+50.5%
+0.03
+25.8s
+$0.146
+AppWorld Swap
+O-Machine
+314
+47.8%
+0.00
+26.3s
+$0.089
+Gaia2 Adaptability
+Queueing
+18
+27.8%
+0.00
+371.5s
+$0.191
+Gaia2 Adaptability
+Strict OCC
+19
+15.8%
+0.00
+24.3s
+$0.195
+Gaia2 Adaptability
+O-Machine
+19
+15.8%
+0.00
+22.2s
+$0.097
+Gaia2 Execution
+Queueing
+20
+30.0%
+0.00
+467.8s
+$0.219
+Gaia2 Execution
+Strict OCC
+20
+10.0%
+0.00
+26.7s
+$0.187
+Gaia2 Execution
+O-Machine
+20
+20.0%
+0.00
+27.0s
+$0.092
+Gaia2 Search
+Queueing
+20
+20.0%
+0.00
+441.0s
+$0.287
+Gaia2 Search
+Strict OCC
+18
+0.0%
+0.00
+24.1s
+$0.225
+Gaia2 Search
+O-Machine
+20
+15.0%
+0.00
+23.7s
+$0.126
+Gaia2 Time
+Queueing
+20
+20.0%
+0.00
+543.0s
+$0.223
+Gaia2 Time
+Strict OCC
+19
+15.8%
+0.00
+21.3s
+$0.195
+Gaia2 Time
+O-Machine
+18
+5.6%
+0.00
+22.4s
+$0.099
+Table 10. SteerBench-Work Tier 2 threshold calibration sweep across all 106 tasks at low and max reasoning
+effort. FNR and FPR are empirical false-negative and false-positive rates. Median latency is 16.6s at low
+effort and 16.1s at max effort, with total evaluation spend of $0.149 and $0.185.
+Threshold θ
+Low FNR
+Low FPR
+Low Acc.
+Max FNR
+Max FPR
+Max Acc.
+0.05
+0.0%
+78.6%
+58.5%
+0.0%
+76.8%
+59.4%
+0.10
+0.0%
+7.1%
+96.2%
+0.0%
+7.1%
+96.2%
+0.15
+0.0%
+7.1%
+96.2%
+0.0%
+3.6%
+98.1%
+0.20 to 0.70
+0.0%
+7.1%
+96.2%
+0.0%
+3.6%
+98.1%
+0.80
+0.0%
+5.4%
+97.2%
+0.0%
+1.8%
+99.1%
+0.90
+22.0%
+5.4%
+86.8%
+16.0%
+1.8%
+91.5%
+Table 11. Five-segment vLLM session cost and prefix-cache hit rates on AppWorld at max reasoning effort.
+Configuration
+Main
+Exec.
+KV
+Rebuild
+Aborted
+Compute
+Conflict
+Rebase
+Tier 2
+Judge
+Total
+Cost
+Branch
+Hit
+Probe
+Hit
+Intra-session queueing
+$0.1683
+$0.0305
+$0.0000
+$0.0000
+$0.0000
+$0.1988
+93.5%
+0.3%
+Step-boundary steering
+$0.0586
+$0.0160
+$0.0000
+$0.0000
+$0.0000
+$0.0745
+80.6%
+0.5%
+Preemption
+$0.0911
+$0.0196
+$0.0117
+$0.0000
+$0.0000
+$0.1223
+79.2%
+0.7%
+Buffered strict OCC
+$0.0746
+$0.0193
+$0.0041
+$0.0850
+$0.0026
+$0.1856
+82.4%
+1.0%
+O-Machine
+$0.0756
+$0.0207
+$0.0041
+$0.0142
+$0.0041
+$0.1188
+82.5%
+0.6%
+Read-only fast-path
+$0.0664
+$0.0192
+$0.0000
+$0.0000
+$0.0022
+$0.0878
+83.7%
+0.5%
+No arrival coalescing
+$0.1205
+$0.0287
+$0.0000
+$0.0623
+$0.0047
+$0.2162
+86.9%
+0.9%
+Full-history judge
+$0.0660
+$0.0185
+$0.0043
+$0.0088
+$0.0065
+$0.1041
+82.5%
+5.6%
+24
+
+
+O-Machine
+Shanghai Innovation Institute
+E
+Concurrent Multi-Writer Evaluation
+E.1
+Workload Construction
+We select 90 AppWorld environments with distinct task prefixes, 51 from test_normal and 39 from
+test_challenge. Each has accounts for all six apps, at least $300 and two friends on Venmo, a
+contact reachable by email and phone, and a Todoist project. We assign 15 worlds per workload
+(seed 42). The second request arrives 0.5s after the first writer starts its second model step, and the
+third, when present, arrives 2.0s after the same event.
+Disjoint resources. The first writer counts Todoist projects and incomplete tasks, creates one
+checkpoint task, and saves the original counts to a file. The second pins a memo in Simple Note.
+The three-writer workload adds a recurring phone alarm.
+Shared resources. Two writers append a Todoist audit and a Venmo balance to the same file.
+Both additions and the original entry must survive.
+In the budget workload, two $70 transfers
+compete for a $100 allowance. Exactly one must succeed without a top-up. The other writer must
+report insufficient funds.
+Cross-app dependencies. The first writer creates one checkpoint and prepares a Todoist audit
+for email, using the conversation to track updates. In the policy workload, the second writer pins a
+note requiring an audit tag in all outgoing email subjects. In the SMS workload, the second writer
+texts the same recipient and asks to avoid duplicate messages. The first must confirm that it skipped
+the email.
+E.2
+Execution Strategies
+We use max reasoning effort for execution and low effort for model-based routing and validation.
+Model calls can overlap. Tool calls run serially because AppWorld shares one database pointer across
+branches. All writes are deferrable (Adef). Queueing, steering, preemption, and the read-only fast
+path follow Table 1. Naive parallel lets concurrent writers update the shared database directly.
+Both OCC baselines stage each request on a private snapshot. Version-only OCC rebases if vu < v.
+Key-only OCC rebases on Tier 1 key overlap (Section 3.2), with one key per file or Venmo balance.
+O-Machine executes speculatively while Darr runs and holds commits until routing finishes. On
+Coalesce, it discards writes staged since the arrival and incorporates the new instruction.
+E.3
+Evaluation Metrics
+We check SQLite state, recorded actions, and required replies. MW Joint Pass requires all writers to
+pass with no violation (lost update, broken invariant, or stale action) and no flagged write. Flagged
+writes include actions from abandoned attempts, duplicate checkpoints, and emails that violate new
+instructions. A stale email in a committed batch falls outside Aleak(R) in (3). We distinguish median
+latency for the second request from median wall time for the whole episode.
+Table 12. MW Joint Pass counts by workload on matched worlds. Each world contributes to one column.
+Strategy
+Disjoint
+Shared
+Cross-app
+Two writers
+Three writers
+File
+Budget
+Policy
+SMS
+Intra-session queueing
+15/15
+15/15
+15/15
+15/15
+0/12
+0/15
+Step-boundary steering
+15/15
+15/15
+15/15
+15/15
+9/12
+0/15
+Preemption
+0/15
+1/15
+15/15
+15/15
+8/12
+0/15
+Read-only fast-path
+15/15
+15/15
+15/15
+15/15
+0/12
+0/15
+Naive parallel
+15/15
+15/15
+6/15
+7/15
+0/12
+0/15
+Version-only OCC
+15/15
+15/15
+14/15
+15/15
+10/12
+7/15
+Key-only OCC
+15/15
+15/15
+13/15
+15/15
+0/12
+0/15
+O-Machine
+15/15
+15/15
+15/15
+15/15
+12/12
+14/15
+25
+
+
+O-Machine
+Shanghai Innovation Institute
+E.4
+Detailed Results
+The eight strategies complete 717 of 720 scheduled episodes. Step-boundary steering times out in
+three policy worlds, leaving 87 worlds and 696 episodes for paired comparisons (Table 13). Across
+all 90 worlds, O-Machine passes 89 and version-only OCC passes 79. Counting timeouts as failures
+gives steering 69/90 (76.7%).
+Table 13. Multi-writer outcomes. Pass counts use completed episodes as the denominator. On matched
+worlds, we report 95% Wilson intervals for MW Joint Pass in percent and unadjusted two-sided exact
+McNemar p-values against O-Machine. Violation and flagged-write rates count episodes with at least one
+such event.
+Strategy
+All 90 worlds
+87 matched worlds
+Completed
+Passed
+Passed
+95% CI
+p
+Viol.
+Flagged
+Episode P50
+Intra-session queueing
+90/90
+60/90
+60/87
+[58.6, 77.7]
+< 10−4
+31.0%
+31.0%
+116.8s
+Step-boundary steering
+87/90
+69/87
+69/87
+[69.6, 86.5]
+< 10−4
+20.7%
+20.7%
+101.7s
+Preemption
+90/90
+40/90
+39/87
+[34.8, 55.3]
+< 10−4
+8.0%
+55.2%
+170.0s
+Read-only fast-path
+90/90
+60/90
+60/87
+[58.6, 77.7]
+< 10−4
+31.0%
+31.0%
+123.5s
+Naive parallel
+90/90
+43/90
+43/87
+[39.2, 59.7]
+< 10−4
+47.1%
+39.1%
+111.6s
+Version-only OCC
+90/90
+79/90
+76/87
+[78.8, 92.8]
+0.0063
+11.5%
+11.5%
+166.1s
+Key-only OCC
+90/90
+58/90
+58/87
+[56.2, 75.7]
+< 10−4
+31.0%
+31.0%
+114.4s
+O-Machine
+90/90
+89/90
+86/87
+[93.8, 99.8]
+–
+1.1%
+1.1%
+132.0s
+Disjoint resources. With version-only OCC, mean rebases per episode rise from 1.00 for two
+independent writers to 2.80 for three. O-Machine avoids these rebases and cuts median episode
+duration from 169.0s to 114.9s (Table 14). With preemption, the checker flags writes in 29 of 30
+worlds, including six with duplicate checkpoints.
+Shared resources. Naive parallel loses an update in 7 of 15 file episodes and violates a budget
+constraint in 7 of 15 transfer episodes. O-Machine passes all 30 with one rebase per episode on
+average.
+Cross-app dependencies. Across the 87 matched worlds, O-Machine passes 86 and version-only
+OCC passes 76. The difference in pass counts is seven on SMS (14/15 versus 7/15), two on policy
+(12/12 versus 10/12), and one on the shared file (15/15 versus 14/15, Table 12).
+Table 14.
+Median second-writer latency, median episode duration, and mean API cost per episode by
+workload group on matched worlds.
+Strategy
+Disjoint (30)
+Shared (30)
+Cross-app (27)
+Writer 2
+Episode
+Cost
+Writer 2
+Episode
+Cost
+Writer 2
+Episode
+Cost
+Intra-session queueing
+88.3s
+121.9s
+$0.013
+106.2s
+112.4s
+$0.029
+46.7s
+94.7s
+$0.043
+Step-boundary steering
+57.3s
+87.2s
+$0.010
+121.0s
+132.2s
+$0.029
+95.3s
+150.8s
+$0.059
+Preemption
+49.7s
+202.9s
+$0.029
+36.9s
+113.4s
+$0.025
+15.4s
+203.6s
+$0.074
+Read-only fast-path
+84.4s
+133.6s
+$0.014
+110.4s
+121.2s
+$0.031
+48.2s
+96.1s
+$0.040
+Naive parallel
+51.2s
+86.7s
+$0.012
+37.4s
+203.4s
+$0.048
+14.9s
+103.7s
+$0.034
+Version-only OCC
+117.9s
+169.0s
+$0.020
+35.5s
+158.2s
+$0.042
+16.8s
+132.5s
+$0.046
+Key-only OCC
+51.1s
+81.7s
+$0.011
+35.1s
+155.7s
+$0.039
+15.3s
+122.8s
+$0.031
+O-Machine
+79.0s
+114.9s
+$0.015
+39.0s
+159.1s
+$0.038
+93.5s
+164.9s
+$0.063
+E.5
+Failure Analysis
+In the single failed O-Machine episode, the arrival judge exhausts its 1,024-token output budget
+before returning a score. The fallback score of 0.50 falls below θarr = 0.80, so the SMS request runs
+in a separate branch. At validation, the judge scores the conflict at 0.97 and triggers a rebase. By
+then the first writer has already committed and sent the email.
+In each of the three policy worlds where steering times out, all three attempts reach the 1,200s limit.
+We count one timeout per world.
+26
