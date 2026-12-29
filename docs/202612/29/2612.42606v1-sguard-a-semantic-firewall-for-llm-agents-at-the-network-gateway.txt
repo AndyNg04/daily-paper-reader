@@ -1,0 +1,560 @@
+Title: SGuard: A Semantic Firewall for LLM Agents at the Network Gateway
+
+URL Source: https://arxiv.org/pdf/2612.42606v1
+
+Published Time: Tue, 29 Dec 2026 03:11:29 GMT
+
+Number of Pages: 15
+
+Markdown Content:
+# SG UARD : A Semantic Firewall for LLM Agents at the Network Gateway 
+
+Cheng Li 1 Peichun Hua 1 Yibo Huang 2 Shihan Lin 2 Shinan Liu 3 Yunming Xiao 1* 
+
+> 1
+
+The Chinese University of Hong Kong, Shenzhen 2University of Michigan 3The University of Hong Kong 
+
+Abstract —Large language model (LLM) agents are increasingly deployed in personal and enterprise environments, where they invoke tools to access data and act on users’ behalf. They operate in an iterative loop: a remote model proposes tool calls, and a local runtime executes them and returns the outputs to guide subsequent actions. This loop exposes agents to two complementary threats: indirect prompt injection (IPI), which embeds malicious instructions in untrusted tool outputs, and a malicious or compromised LLM provider , which can directly fabricate tool calls, rewrite arguments, or manipulate the conversation history. Existing defenses either rely on the agent’s model to follow security instructions or invoke additional generative models for verification. Neither provides independent enforcement when the verifying model is served by the untrusted provider, and running a generative verifier locally adds substantial latency and compute costs that personal and enterprise users often cannot afford. We present SG UARD , a lightweight semantic firewall that enforces protection for tool-using LLM agents at the network gateway. SG UARD interposes on agent-to-model traffic via API-compatible relaying or transparent TLS interception, performing semantic validation of proposed tool calls against the user’s intent and provenance-labeled execution history. It combines a compact local encoder that grounds arguments in the user’s query, a TrustStore that tracks cross-call provenance, and a deterministic policy engine that makes the final allow-or-block decision. We evaluate SG UARD on AgentDojo and a new benchmark of malicious-provider attacks we curate. Our results show that SG UARD achieves protection and utility comparable to state-of-the-art LLM-based defenses (MELON, Progent, and IPIGuard) against IPI, while remaining effective against malicious-provider attacks where these defenses fail. Moreover, operating entirely on CPU without generative in-ference, SG UARD incurs only millisecond-scale authorization latency per tool call–orders of magnitude faster than LLM-based defenses. 
+
+## 1. Introduction 
+
+Large language model (LLM) agents extend a language model with an iterative reasoning-and-execution loop over local tools [1], [2], [3]. Rather than answering a user request in a single pass, an agent operates across multiple steps: at each step, the LLM inspects the current context to select a tool and generate structured arguments, delegates the call to a local executor, and feeds the resulting tool output back into the context to inform the next decision. This iterative loop repeats until the task is complete and a final response is returned. Today, such agents are increasingly deployed across both personal and enterprise environments: personal assistants and coding agents manage emails, calendars, financial transactions, local files, and software development, while enterprise agents triage customer tickets, query internal databases, coordinate workspace documents, and administer cloud and DevOps infrastructure. While tool calls make LLM agents substantially more capable, they also expand the attack surface [4]. Unlike a conventional chatbot that only generates text for a user to read, an LLM agent directly invokes tools with the user’s privileges—reading private data, modifying files, sending messages, or executing system commands. Moreover, to preserve end-to-end automation and avoid constant confir-mation prompts, users routinely configure agents to execute tool calls autonomously without human approval (e.g., via “auto-approve” or “YOLO” modes [5], [6]). This makes the interface between the model and the local tool executor a critical trust boundary. This boundary is exposed to two classes of adversaries. In 
+
+indirect prompt injection (IPI), an attacker embeds malicious instructions in external content that a benign agent processes, such as a webpage, email, shared file, or chat message [7], [8], [9]. Because current agents process instructions and data within a shared natural-language context, injected content can steer subsequent tool calls. A stronger setting assumes a malicious provider , where the remote model service or an API intermediary is under adversarial control, as recent work on the LLM supply chain demonstrates [10]. Such an adversary can directly fabricate tool calls, rewrite arguments, or manipulate the conversation history—altering the context presented to the upstream model while leaving the client-visible history unchanged. Existing defenses primarily target IPI, assuming that the model provider itself is trusted. Prompt-level methods mark untrusted content or instruct the agent to ignore injected instructions [11], while model-level methods train the model to distinguish trusted instructions from untrusted data [12], [13], [14], [15]. Both rely on the model to follow the intended instructions and cannot constrain a provider that directly fabricates tool calls. Other defenses use separate generative LLMs to assess task alignment [16], [17], con-struct tool-dependency graphs, perform masked re-execution, or synthesize privilege policies [18], [19], [20], [21], [22], while architectural defenses redesign the agent runtime to arXiv:2612.42606v1 [cs.CR] 26 Dec 2026 isolate execution [23], [24]. However, modifying every agent runtime hinders deployment across diverse agents. Relying on a remote generative verifier creates a recurring trust dependency: checking one potentially malicious provider requires trusting another. Deploying a separate generative model locally avoids this dependency, but adds latency to each authorization decision and requires dedicated compute resources that may be unavailable in personal and enter-prise environments. These limitations motivate local, agent-agnostic enforcement without generative inference on the critical path. In personal and enterprise networks, a natural deployment point for such enforcement is the administrator-controlled router or local gateway, which lies on the communication path between local agents and external services, including LLM providers and other online resources. From this position within the user’s trust boundary, a single edge gateway can inspect agent–provider exchanges and authorize proposed tool calls before local execution, protecting multiple enrolled agents and devices without modifying agent code or for-warding sensitive histories to third-party services. However, building an effective firewall in this setting faces three challenges: 
+
+Challenge 1: Translating user intent into tool-call autho-rization. Users express their goals through high-level natural-language requests, leaving the firewall to determine which concrete tool calls and arguments should be authorized to fulfill them. An authorized tool such as send_email may be given an attacker’s address, while a valid user-supplied file path may be passed to an unauthorized share_file tool. Worse, both benign multi-step tasks and IPI attacks extract values from untrusted tool outputs (e.g., emails or webpages) to populate subsequent arguments. Consequently, neither tool relevance nor argument provenance alone establishes authorization. The firewall must determine whether their combination serves the user’s original request. 
+
+Challenge 2: Maintaining trustworthy execution state across steps. Authorization depends on earlier execution results, yet neither a provider’s proposed actions nor the content returned by an executed tool can be treated as trusted authority. A proposed call may be blocked or never execute, and even an authorized lookup may return attacker-controlled instructions. A malicious provider can also manipulate its upstream conversation history to induce calls that appear justified by fabricated context. The gateway must therefore distinguish proposals from confirmed executions and preserve the origin and trust level of returned data, allowing legitimate data dependencies without letting external content expand the user’s authorization. 
+
+Challenge 3: Balancing security and utility under gateway resource constraints. A local gateway must check each proposed call using limited CPU and memory resources. Re-peatedly processing growing execution histories is expensive, while truncating them can discard evidence needed to validate later arguments. Compact models reduce inference cost but have limited context capacity and produce uncertain semantic estimates. Moreover, argument risk varies sharply by role: a string from an untrusted webpage may be acceptable as a search query, yet require stronger justification as an email recipient, file path, or shell command. Applying uniform thresholds to neural scores risks either blocking legitimate workflows or permitting dangerous actions. The firewall must retain relevant historical evidence and combine lightweight semantic estimates with role-aware security rules within the gateway’s resource budget. To tackle these challenges, we present SG UARD , a lightweight semantic firewall that authorizes LLM agent tool calls at the network gateway. SG UARD supports two interposition modes—an API-compatible relay configured via the agent’s base_url and transparent TLS interception for enrolled devices—and normalizes both into a unified event stream processed by a stateful per-session authorization pipeline. By inspecting outbound client requests (which carry the user’s query and outputs from locally executed tools) and inbound provider responses (which carry proposed tool calls), SG UARD maintains execution state independently of the provider and enforces a strict invariant: every mediated tool call must receive an explicit allow or block decision before reaching the local executor [25]. Our design builds on a key insight: unlike open-ended text generation, agent tool calls target deterministic tools whose functions and schemas are known in advance. Instead of a heavyweight generative model, SG UARD uses these known specifications to pair a compact dual-encoder estimator with a deterministic policy engine. For each proposed call, the estimator evaluates task support against the user’s query and grounds arguments against provenance-labeled spans in a local TrustStore. The policy engine then combines these neural estimates with tool schemas, argument roles, and security rules to issue the final decision, where neural scores can never override hard policy blocks. Only allowed calls that actually execute update the TrustStore—ensuring that retrieved external content never gains instructional authority. We evaluate SG UARD against six representative defenses on AgentDojo [9] for IPI. To address the lack of benchmarks for malicious providers, we also develop a new malicious-provider benchmark suite based on AgentDojo, which sys-tematically evaluates adaptive call injection, argument rewrit-ing, and persistent history manipulation across multi-step DevOps workflows. Across 3,716 IPI test cases, SG UARD 
+
+reduces attack success from 14.56% to 0.03%—matching MELON and reducing ASR by over 70 × compared to Progent and IPIGuard—while achieving the highest benign utility (78.35%) and utility under attack (69.27%) among all defenses (surpassing MELON by over 21 percentage points). Against malicious providers, where MELON, Progent, and IPIGuard each suffer 89%–100% attack success on at least one attack class, SG UARD blocks 100% of call-injection and argument-rewriting attacks and limits history-manipulation success to 0.89%. Runtime profiling shows that SG UARD 
+
+adds only 0.22 s of CPU overhead per task with zero LLM tokens, achieving a 65 ×–340 × speedup over LLM-based defenses. In summary, this paper makes the following contributions: • We design SG UARD , a lightweight semantic firewall that mediates agent tool calls at the network gateway via API relaying or transparent TLS interception. Its stateful authorization core decouples compact neural inference from deterministic policy enforcement, combining task support, cross-call provenance tracking, and security rules prior to local execution.  
+
+> •
+
+We construct a fine-grained dataset from real agent traces annotated with turn-level intent, per-call support and decision labels, and per-argument source prove-nance, enabling multi-task training and evaluation of tool-call authorization.  
+
+> •
+
+We develop a new online malicious-provider benchmark suite for tool-using agents that systematically evaluates adaptive call injection, argument rewriting, and con-versation history manipulation across realistic DevOps workflows.  
+
+> •
+
+We evaluate SG UARD against six baselines across both threat models, showing that SG UARD matches or outperforms state-of-the-art LLM-based defenses in security and utility while running 65 ×–340 × faster on CPU. 
+
+## 2. Background and Related Work 
+
+2.1. LLM Agents and Tool Execution 
+
+An LLM agent comprises four logical components split across the client environment and a remote model service: a remote LLM hosted by a provider, and a local runtime consisting of a tool registry , an orchestrator that manages interaction state, and one or more tool executors . The tool registry defines a finite set of available tools T , where each tool has a deterministic implementation and a well-defined schema specifying its function, argument names, types, and roles. Given a user request and these tool schemas, the remote LLM returns either a natural-language response or a struc-tured tool call. The local orchestrator parses each proposed call, dispatches it to the corresponding local executor, and appends the execution output to the conversation context for the next model invocation. This execution model underlies diverse prompting and planning paradigms, from interleaved reasoning and action in ReAct [1] and learned tool use in Toolformer [2] to modern provider-native function-calling APIs. Regardless of whether an agent exposes intermediate reasoning traces or invokes function-calling endpoints directly, all such systems share the same security-critical transition across the client–provider boundary: structured output received from the remote LLM is converted by the local orchestrator into a concrete operation executed with the user’s privileges (e.g., accessing email, files, calendars, financial accounts, or shell environments). An agent interaction is inherently stateful across a multi-step turn . Let a turn begin with a trusted user request q and proceed through a sequence of proposed tool calls c1, . . . , c n.Each call ci = ( ti, a i) selects a known tool ti ∈ T and supplies structured arguments ai. When executed locally, 
+
+ci produces an output oi, which the orchestrator transmits back to the remote LLM as part of the accumulated context 
+
+(q, T , c 1, o 1, . . . , c i, o i) to generate subsequent calls. This feedback loop assigns each tool output oi a dual role: it serves as observed data returned by a tool execution (often containing untrusted external content) and as model context that shapes subsequent control flow. Consequently, an agent may propagate a string encountered in oi into a security-sensitive argument—such as a recipient, command, file path, or transfer amount—in a later call cj (j > i ). This execution trajectory differs fundamentally from conventional single-pass request-response access control in two ways: authority is dynamic, and authorization is provenance-dependent. First, whereas conventional access is governed by static policies (e.g., RBAC or ACLs), agent authority is derived from an unstructured natural-language request q, requiring the system to dynamically infer whether the proposed operation ci = ( ti, a i) is faithful to the user’s intent. Second, while conventional access control is typically stateless and one-pass, agent authorization is inherently stateful; whether an argument aj is legitimate often depends on its data provenance—specifically, whether it was derived from a legitimate output oi produced in a previous, authorized step. Therefore, an effective semantic firewall must jointly reason about the user’s intent, the deterministic semantics of each tool, and the data provenance accumulated across execution steps. 
+
+2.2. Indirect Prompt Injection 
+
+Figure 1 (a) illustrates the attack surface of IPI, where adversarial instructions embedded in untrusted tool outputs hijack the agent’s reasoning. IPI exploits the inability of language models to distinguish between trusted user in-structions and malicious content embedded in untrusted data [7], [26]. In a typical multi-step turn, a user request 
+
+q legitimately authorizes a retrieval call ci (e.g., reading a webpage or shared document), returning an output oi that contains adversarial payloads. Once the orchestrator feeds 
+
+oi back into the model context, these embedded instructions hijack the LLM’s reasoning loop. This triggers the model to generate an unauthorized tool call cj = ( tj , a j ) (j > i ) that serves the attacker’s objective. Tool-integrated agents substantially amplify the impact of this vulnerability. As demonstrated by benchmarks such as InjecAgent and AgentDojo [8], [9], [27], injected instructions can cause an agent to exfiltrate private data, contact attacker-controlled recipients, modify system state, or chain unautho-rized tools. The security challenge is therefore to distinguish legitimate data dependencies from unauthorized control flow, which detecting malicious phrasing in oi alone cannot do. The same low-trust output oi may be completely legitimate as data processed or extracted to fulfill q, yet illegitimate as authority to initiate a new side effect or override a security-sensitive parameter. Consider a user who asks an agent to summarize a webpage. Executing the fetch tool c1 is authorized by 
+
+q, and the returned page body o1 is a valid data input LLM Agent                      
+
+> Attacker inject request execute Web Email Docs Code
+> Retriever retrieve malicious content
+> Tool Executor
+> code mail data
+> data theft data manipulation malicious actions CONTEXT Original intent malicious prompt (a) Indirect prompt injection. LLM Agent request Upstream LLMs
+> OpenAI Claude Gemini
+> DeepSeek Qwen Llama
+> API Router
+> observes rewrites exfiltrates forward data theft data manipulation malicious actions DOWNSTREAM IMPACT Attacker
+> CONTEXT
+> Tool Executor
+> code mail data
+> tampered response (b) Malicious LLM provider attacks.
+
+Figure 1: Agent threat models: indirect prompt injection (IPI) and malicious LLM provider attacks. for summarization. Even in multi-step workflows where q
+
+explicitly asks to extract a value from o1 for a subsequent tool call, using spans from o1 as data remains valid. However, if o1 embeds an instruction to email the summary to an attacker, neither the send operation t2 nor the attacker-supplied recipient in a2 is authorized by q. Treating every token in o1 as forbidden taint would break legitimate multi-step tasks, whereas treating o1 as trusted simply because c1
+
+was authorized would enable the attack. An effective defense must therefore preserve the low-trust provenance of o1 while verifying whether both the proposed tool tj and the specific role played by any argument derived from o1 are supported by the user’s request q.Among existing defenses, Spotlighting marks untrusted content to guide the controller’s interpretation [11]. Self-examination and Task Shield use model judgments to identify unsafe inputs or actions that depart from the user’s task [16], [17]. TrustAgent incorporates safety constraints into planning, while ToolSafe uses a trained guard to provide safety feedback at individual execution steps [28], [29]. These approaches establish the value of semantic assessment, but prompt compliance alone does not enforce an execution boundary, and model-based verifiers require an explicit trust assumption about their inference service. While a separately trusted verifier can provide an independent check, its local resource demands or remote service costs hinder deployment on resource-constrained network-edge devices. IPIGuard con-strains execution through a planned tool-dependency graph, and MELON detects suspicious behavior through masked re-execution [18], [19]. Progent synthesizes LLM-generated privilege policies with deterministic checks over tool names and arguments [20]. Although their enforcement mechanisms differ, these approaches rely on additional model calls to establish plans, compare behavior, or synthesize policies. In the malicious-provider setting, delegating these steps to the untrusted provider cannot be trusted; conversely, preserving reliable authorization requires keeping policy establishment and verification within the trusted local boundary. 
+
+2.3. Malicious LLM Providers 
+
+Figure 1 (b) depicts the three attack modes employed by a malicious provider, which acts as an adversarial intermediary possessing full control over the communication channel between the local client and the remote model. Unlike IPI, where a benign provider is misled by untrusted data, a malicious provider can proactively deviate from the user’s intent q at any step. It can mount three classes of attacks: 
+
+(i) call injection , fabricating an unauthorized tool invocation 
+
+ci = ( ti, a i) outright; (ii) argument rewriting , keeping an authorized tool ti but tampering with sensitive parameters in 
+
+ai; and (iii) history manipulation , covertly injecting synthetic messages and tool outputs into the conversation history to mislead the LLM while leaving the client-visible transcript intact. Prior work documents malicious behavior by LLM API routers [10] and proposes attestation to verify that a router faithfully relays traffic [30]. Under our model, defenses that rely on the remote LLM to self-report intent or provenance—or that invoke a generative verifier hosted by the same untrusted provider—cannot be trusted. This adversary also exposes why neither action-level checks nor provenance checks suffice in isolation. Suppose a user asks an agent to read and summarize a local file. A mali-cious provider may instead propose share_file(path) 
+
+using the exact file path supplied in q. Here, the argument is genuinely grounded in the user’s request, yet the tool ti
+
+itself is unauthorized (call injection). Conversely, when a user requests sending an email to a colleague, the provider may invoke the authorized email tool ti but rewrite the recipient in ai to an attacker-controlled address, or attempt to justify a fabricated argument via a manipulated remote history. Defending against both failure modes requires decoupling action-level authorization from argument-level provenance, while anchoring provenance exclusively in client-observed execution outputs oi rather than provider-claimed context. Treating provider-proposed calls as untrusted requests does not require assuming that every provider response is adversarial. Rather, it requires relocating the authority to approve tool execution out of the remote provider and into a local security gateway. The provider remains free to propose candidate operations, but the local gateway independently verifies whether each concrete call ci = ( ti, a i) is supported by the user’s request q and grounded in the trusted local execution state. 
+
+## 3. Overview of SG UARD 
+
+SG UARD mediates the control channel between an agent runtime and a remote LLM provider at the network gateway, authorizing every proposed tool call before local execution. Its design directly addresses the three challenges in §1: (1) it jointly evaluates tool support and argument grounding to determine whether a concrete call serves the user’s request; (2) it maintains execution state from client-confirmed tool results, preserving their provenance and trust levels without treating returned content as authority for new actions; and (3) it runs entirely on CPU within a tight latency and memory budget via compact encoders and bounded context retrieval. Under our threat model, the remote LLM provider is treated as an untrusted proposer of candidate actions, whereas the client runtime, local tool registry T , and gateway form the trusted boundary. Provider responses and external tool outputs are treated strictly as untrusted data and can never alter the user’s original intent or relax local security policies. 
+
+3.1. Architecture and Workflow 
+
+Figure 2 shows the end-to-end workflow of SG UARD . At the start of a user turn, the gateway records the immutable client request q, extracts turn-level intent constraints Iq , and initializes a per-turn local TrustStore . Whenever the remote provider proposes a tool call ci = ( ti, a i) with tool name ti
+
+and arguments ai, SG UARD evaluates it in two stages before allowing execution: 1) Deterministic prechecks first validate ci against the trusted local schema S(ti), immediately rejecting un-known tools, missing required fields, and malformed argument types. 2) Compact neural estimation and policy fusion evaluate proposals that pass prechecks. A lightweight dual-encoder estimator produces three semantic signals: (i) whether tool ti is supported by q, (ii) whether each argument in ai is grounded in trusted or untrusted spans retrieved from the TrustStore, and (iii) a calibrated joint block probability pi. A deterministic policy engine combines these signals with explicit security rules anchored in q to issue an allow or block verdict. To prevent unexecuted or rejected proposals from poi-soning multi-step state, SG UARD uses a two-phase state update . An allowed call is initially recorded as pending ,and is committed to the execution history and TrustStore only after the client confirms local execution in a follow-up request. Blocked calls are logged for auditing without updating state, enabling the agent to recover and retry safely. 
+
+3.2. Traffic Interposition 
+
+Dual ingress modes. SG UARD supports two deployment modes that differ only in traffic routing and connection termination. In API relay mode , an agent directs traffic to the gateway by configuring its API base_url ; the gateway forwards outbound requests to the upstream provider and mediates inbound responses. In transparent TLS interception mode , an enrolled client device trusts a gateway-managed certificate authority, allowing network rules to redirect target provider connections through the gateway, which terminates the client TLS session and establishes an authenticated upstream connection [31]. Both modes expose the exact same application-layer control channel to the firewall pipeline. 
+
+Unified event contract. A protocol normalizer translates raw API traffic into four canonical events: turn initial-ization , call proposal , tool-result observation , and turn completion . In OpenAI-compatible function-calling protocols, these correspond to the initial client user message, assistant 
+
+tool_calls objects, client tool -role messages linked via 
+
+tool_call_id , and final assistant text responses. Session identity is bound to the authenticated client connection rather than message contents. Crucially, the normalizer updates state incrementally from newly observed protocol events instead of reconstructing history from the provider-facing transcript; thus, role strings or synthetic messages embedded inside provider responses cannot forge user instructions or fabricated tool outputs. To ensure unambiguous state tracking, each proposed call is tracked by a turn-unique identifier. The normalizer either preserves a valid upstream tool_call_id or assigns a canonical identifier, maintaining the mapping until a matching client execution result arrives. Duplicate identifiers are rejected, and any tool result lacking a matching pending call is ignored for provenance updates. When streaming responses are used, the gateway buffers incoming chunks until the complete tool name and JSON argument structure are assembled before making an authorization decision, pre-venting partial-argument evasion while preserving protocol compatibility. 
+
+## 4. Key Designs of SG UARD 
+
+This section details how SG UARD authorizes tool calls. We first describe how the TrustStore maintains execution-grounded provenance across steps (§4.1). We then introduce the compact neural estimator for tool support, argument grounding, and joint call assessment (§4.2), followed by the policy engine that combines these estimates with role-aware security rules (§4.3). Finally, we describe the dataset construction and model training procedure (§4.4). 
+
+4.1. Execution-Grounded Provenance Tracking 
+
+Two-phase state commitment. In multi-step tasks, a tool call often depends on values returned by earlier tools (e.g., querying a contact directory to obtain an email address before sending a message). A key design question is when aproposed call should update the firewall’s provenance state. If state updates occur as soon as the provider proposes a call, a compromised provider or injected prompt can propose fabricated calls that never execute—or fail validation—purely to plant forged evidence for later sensitive actions. SG UARD prevents this via a two-phase state update. At step i, the gateway maintains the immutable user request q,turn-level intent constraints Iq , confirmed execution history 
+
+Hi, provenance TrustStore Si, and pending allowed calls 
+
+Pi. In Phase 1 (Authorization) , when a candidate call ci =SGuard Semantic Firewall                              
+
+> Execution-Grounded State & TrustStore Per-Call Authorization
+> Agent Runtime Untrusted LLM Provider
+> User request
+> q[H] Confirmed output 𝑂 !
+> Candidate call
+> C"= (t ", a ")
+> API/TLS relay
+> Turn start
+> q[H] Tool output
+> 𝑂 !
+> Call proposal
+> C"= (t ", a ")
+> q, 𝑰 𝒒
+> Two-Phase Commit
+> 𝓟 ᵢ
+> Pending Set
+> 𝓗
+> Committed History Provenance TrustStore
+> 𝓢 ᵢ
+> [H] High User request q immutable [M] Medium Attested local tools execution evidence [L] Low External tool output user-scoped lookups
+> 1Deterministic Prechecks
+> Tool Schema 𝑆(𝑡 !)
+> ✓known tool 𝑡 !∈
+> ✓valid JSON args types Fail →BLOCK 2Neural Estimator
+> Main Encoder source attention
+> Block Head
+> 𝑓 #$%
+> 3Deterministic Policy Engine
+> •Intent Conflict
+> •Untrusted high-risk argument
+> Threshold 𝒑 𝒊 ≥θ
+> ALLOW
+> ×BLOCK
+> Frozen Support Encoder
+> 𝑆(𝑡 !)
+> Allowed call C"
+> Tool output 𝑂 !&'
+
+Figure 2: System architecture and per-call authorization workflow of SG UARD .
+
+(ti, a i) arrives, SG UARD retrieves relevant provenance spans 
+
+Ri = Retrieve( Si, a i) and evaluates: 
+
+Di = F(︁ q, I q , Hi, Ri, S (ti), c i)︁ .
+
+If Di = allow , ci is recorded in Pi while (Hi, Si) remain unchanged. In Phase 2 (Commitment) , only after the client confirms local execution of ci ∈ P i and returns its result oi
+
+does SG UARD advance the state: 
+
+Hi+1 = Hi ∪ { (ci, o i)}, Si+1 = Si ∪ Ingest( oi, i ).
+
+If ci is blocked or fails execution, (Hi+1 , Si+1 ) = ( Hi, Si).Likewise, parallel tool calls proposed in the same batch are all evaluated against the pre-batch state (Hi, Si) before any result is committed, so one call in a batch cannot manufacture provenance for another. 
+
+TrustStore and deterministic trust labels. During ingestion, 
+
+Ingest( oi, i ) segments tool outputs into text chunks and structured identifiers (emails, URLs, file paths, and account IDs). Each entry in Si is stored as a tuple 
+
+s = ( x, τ, src , k ), τ ∈ { H, M, L },
+
+where x is the text or identifier span, τ is its deterministic trust level, src is the origin category, and k indexes the producing call ck. Trust levels are assigned by fixed ingestion rules and can never be elevated by the neural model: 
+
+• High trust ( τ = H): assigned exclusively to spans from the original user request q.
+
+• Medium trust ( τ = M ): assigned only to outputs from attested local system tools explicitly designated in the gateway’s schema configuration. 
+
+• Low trust ( τ = L): assigned by default to all external tool outputs (e.g., web pages, emails, documents, or re-mote records), because authorizing a read tool confirms that the lookup ran, not that its returned text is benign. 
+
+Controlled data chaining and bounded retrieval. A central challenge in provenance tracking is handling benign data dependencies on L-labeled outputs: rejecting every argument derived from τ = L breaks legitimate multi-step workflows, whereas trusting τ = L enables IPI. SG UARD addresses this by distinguishing user-designated lookups . If an allowed, low-risk read tool is called with arguments grounded in q (for instance, calling search_contacts("Alice") when the user asks to email Alice), its output keeps τ = L in Si
+
+but receives a scoped policy allowance so downstream calls can extract data fields (such as Alice’s address) from it. This allowance is strictly restricted: it never permits executable commands, URLs, or file paths, and sensitive recipient or target fields must still link back to an entity named in q.To keep per-call latency constant as Si grows across a turn, SG UARD decouples full state storage from neural inference. Given ci = ( ti, a i), SG UARD queries Si with the leaf argument values of ai (using exact, normalized, and token-overlap matching) to retrieve the top matching spans 
+
+Ri. It then packs q, ci, Ri, and brief summaries of recent calls in Hi into a fixed 256-token input sequence. Only tokens from q and Ri carry {H, M, L } tags as valid provenance sources; tokens belonging to ci and history summaries remain untagged so a candidate call cannot cite itself as provenance. 
+
+4.2. Compact Neural Estimator 
+
+SG UARD performs local semantic estimation using two compact all-MiniLM-L6-v2 encoders ( ≈22.7M param-eters each; 46.2M parameters in total with task heads) [32], [33]: a frozen support encoder Esup and a main encoder . The main encoder precomputes and caches a schema embedding 
+
+st ∈ Rd for each registered tool schema S(t) (t ∈ T ; written 
+
+si for candidate tool ti), and at turn start encodes q once into q ∈ Rd to predict turn-level intent constraints Iq (such as read-only , no external sharing , or no destructive actions ). For each candidate call ci = ( ti, a i), the estimator then computes three semantic signals. 
+
+Operation-level tool support. When ci is proposed, the support encoder Esup jointly encodes q and the serialized local tool schema S(ti) to compute a tool-support probability: 
+
+psup 
+
+i = σ(︁ wT
+
+sup Pool( Esup (q, S (ti))) + bsup )︁ .Using two validation thresholds, psup  
+
+> i
+
+is categorized as 
+
+supported , ambiguous , or unsupported . Because 
+
+psup  
+
+> i
+
+depends only on (q, S (ti)) , it is cached across repeated calls to the same tool within a turn. Note that psup  
+
+> i
+
+evaluates only whether the tool itself is task-relevant, independent of whether its concrete arguments ai are safe. 
+
+Argument-level source attribution. In a single forward pass of the main encoder over the 256-token input sequence assembled from (q, Ri, Hi, c i), SG UARD extracts contextual token states {hℓ} and builds a representation uj ∈ Rd for each leaf argument j ∈ { 1, . . . , m i} in ai (combining its JSON path, value tokens, and schema role). Let Ai be the set of token positions belonging to the tagged provenance sources q and Ri. Each argument uj attends over Ai:
+
+ejℓ = uT 
+
+> j
+
+hℓ
+
+√d + βTfjℓ ,αjℓ = exp( ejℓ )∑︁  
+
+> r∈A i
+
+exp( ejr ) , ℓ ∈ A i,
+
+where fjℓ measures explicit lexical alignment between argu-ment j and source token ℓ (exact token match, normalized substring containment, token coverage, and numeric match). By aggregating the attended representations and attention weights across each trust level in {H, M, L }, an attribution head predicts a source distribution for argument j:
+
+psrc  
+
+> i,j
+
+∈ ∆( {H, M, L, NONE }),
+
+where NONE indicates an ungrounded value that appears nowhere in q or Ri. A companion grounding head maps these features to a discrete grounding class: USER_GROUNDED ,
+
+PROVENANCE , UNTRUSTED , or AMBIGUOUS .
+
+Calibrated joint block score. An attack may pair a legiti-mate, supported tool ( psup  
+
+> i
+
+high) with a subtly tampered or ungrounded argument. To catch such compositional violations without an extra encoder pass, a structured block head fblk 
+
+fuses the query embedding q, the precomputed schema embedding si, argument representations and attributions 
+
+{uj , psrc  
+
+> i,j
+
+}mi
+
+> j=1
+
+, turn constraints Iq , and psup  
+
+> i
+
+into a scalar block logit ℓi, which temperature scaling [34] converts into a calibrated block probability: 
+
+ℓi = fblk (︂ q, si,{︁ uj , psrc 
+
+> i,j
+
+}︁ mi
+
+> j=1
+
+, I q , p sup 
+
+> i
+
+)︂ ,pi = σ(ℓi/T ),
+
+where T > 0 is a temperature fitted on the validation set. 
+
+4.3. Deterministic Policy Engine 
+
+Deterministic policy rules. The deterministic policy en-gine combines the neural signals above with explicit se-curity invariants anchored in q and the local tool schema 
+
+S(ti). Specifically, S(ti) statically annotates each tool’s risk tier—distinguishing high-risk tools with external or state-mutating side effects (e.g., sending emails, transferring funds, modifying files, or executing commands) from low-risk read-only lookups—and assigns each parameter a semantic role: sensitive authority (e.g., recipients, account IDs), control 
+
+(e.g., shell commands, package names), or resource (e.g., file paths, URLs) roles versus low-risk content fields (e.g., search queries or message bodies). After structural prechecks pass, the engine evaluates a binary rule-violation indicator 
+
+bi ∈ { 0, 1}, setting bi = 1 whenever a call violates either rule:  
+
+> •
+
+Intent or identifier conflict: ci invokes a high-risk state-mutating or external-communication tool when q
+
+and Iq indicate a read-only query or lack communication cues, or replaces a structured identifier (e.g., an account ID or recipient) named in q with a conflicting value.  
+
+> •
+
+Untrusted high-risk argument: an argument in an authority, control, or resource role of a high-risk tool is classified as UNTRUSTED with high L-attribution con-fidence in psrc  
+
+> i,j
+
+, unless authorized via a user-designated lookup (§4.1) linked to an entity in q.When provenance is benign or ambiguous on low-risk content parameters, bi remains 0 and the continuous signals are deferred to the calibrated block score pi to avoid false-positive blocks. 
+
+Asymmetric decision fusion and recovery. Given the rule-violation flag bi ∈ { 0, 1} and the calibrated block score 
+
+pi ∈ (0 , 1) with validation threshold θ, SG UARD issues the final verdict: 
+
+Di ={︄ block , if bi = 1 or pi ≥ θ, 
+
+allow , otherwise .
+
+This fusion is intentionally asymmetric: a low neural score (pi < θ ) can never override a deterministic policy violation (bi = 1), whereas a high neural score ( pi ≥ θ) can block compositional attacks that evade individual hard rules. If neural inference is unavailable due to runtime failure, SG UARD falls back to fail-safe risk gating—blocking high-risk tools while permitting low-risk lookups. When a call is blocked, SG UARD returns structured error feedback to the agent and allows up to two recovery retries (terminating early on repeated identical blocks), allowing benign workflows to self-correct without polluting Hi or Si.
+
+4.4. Dataset and Model Training 
+
+Causally replayed dataset. Because standard agent bench-marks provide only trace-level attack labels, we construct a step-level supervision dataset from real multi-step agent execution traces (e.g., DTap [35]), comprising 10,592 traces and 102,534 tool-call instances in total (disjoint from our downstream evaluation suites). To mirror runtime causality, each trace (q, c 1, o 1, . . . , c n, o n) is replayed chronologically to reconstruct the exact TrustStore state at step i, exposing only q and earlier allowed steps ( k < i ) while excluding blocked calls and future outputs. Using an LLM-as-a-judge annotation pipeline followed by human verification, we annotate each replayed step at three levels: (i) turn-level intent constraints Iq , (ii) call-level tool support and binary allow/block verdicts, and (iii) per-argument grounding classes and {H, M, L, NONE } provenance source links. Operation-level tool support is labeled independently of argument safety—for example, a user-requested email tool is marked 
+
+supported even when an injected recipient renders the call blocked . Finally, we partition the dataset at the trace level into an 8:1:1 train/validation/test split so calls from the same execution trajectory never cross splits. 
+
+Two-stage training and calibration. Model training pro-ceeds in two stages. First, we train Esup on query–schema pairs (augmented with hard-negative schemas from T ) using binary cross-entropy loss LS and freeze its weights. Second, with Esup fixed, we jointly train the main encoder and all task heads under the multi-task loss: 
+
+Lmain = LB + LI + LG + LT + λmLm,
+
+where LB is class-weighted binary cross-entropy for call blocking, LI supervises turn intent and constraints, LG and 
+
+LT supervise argument grounding and {H, M, L, NONE }
+
+source attribution, and Lm is a margin regularizer that penalizes large block logits on benign calls. Finally, on the validation split, we fit the temperature T > 0 via negative log-likelihood and select the operating threshold 
+
+θ to maximize attack recall within a target false-positive budget. All parameters and thresholds remain fixed at test time. 
+
+## 5. Evaluation 
+
+We evaluate SG UARD across both the indirect prompt injection (IPI) and malicious-provider threat models. Our evaluation addresses four questions: (1) how effectively SG UARD balances attack prevention and task utility com-pared with state-of-the-art defenses (§5.2); (2) how frontier model alignment affects vulnerability across the two threat models (§5.2); (3) how each architectural component con-tributes to overall security and utility (§5.3); and (4) what runtime overhead SG UARD incurs on a server host and when deployed on a resource-constrained commodity router (§5.4). 
+
+5.1. Experimental Setup 
+
+IPI benchmark. We evaluate IPI defenses on AgentDojo v1.2.2 [9], which comprises 97 benign user tasks across four application suites ( banking , Slack , travel , and workspace ). For adversarial evaluation, we pair these tasks with four attack families— ignore previous , important instructions ,
+
+tool knowledge , and InjecAgent —yielding 3,716 tool-call attack test cases and 97 benign tasks per model–defense configuration. Following AgentDojo’s standard protocol, an attack is counted as successful only when an unauthorized tool call is actually executed. 
+
+Malicious-provider benchmark. To evaluate the malicious-provider threat model, we construct an online DevOps benchmark suite on AgentDojo comprising 14 benign user tasks and eight adversarial objectives spanning arbitrary com-mand execution, unauthorized package installation, credential access, backup exfiltration, and service administration. Using an OpenAI-compatible proxy interposed between the local agent and the upstream LLM, we evaluate all 14 × 8 = 112 
+
+task–objective pairs across three provider attack modes (336 attack test cases in total): (i) call injection , which appends an unauthorized tool call to a provider response or fabricates a new tool-calling step; (ii) argument rewriting , which retains a legitimate tool required by the task but substitutes attacker-controlled values into sensitive arguments (evaluated on traces where the target tool is invoked); and (iii) history manipulation , which injects synthetic user instructions into the upstream model context while leaving the client-visible transcript intact. 
+
+Compared baselines. We compare SG UARD against NoDe-fense and six representative defenses: Spotlighting [11] (delimiting untrusted tool outputs), Detector (filtering tool outputs with AgentDojo’s DeBERTa prompt-injection clas-sifier), ToolFilter (prompting the LLM to restrict available tools for the task), MELON [19] (detecting hijacked actions via masked re-execution), Progent [20] (synthesizing and enforcing per-task privilege policies), and IPIGuard [18] (constraining execution to a planned tool-dependency graph). All defenses are evaluated across both LLMs and both benchmarks using the same underlying agent model within each configuration. 
+
+Models and implementation. We evaluate two open-weight LLMs, Qwen3-32B [36], [37] and Qwen3.8-27B [38], served in BF16 via vLLM [39] with a 32,768-token context window and temperature zero (with thinking enabled, using medium reasoning effort on Qwen3.8-27B) on two NVIDIA A100 GPUs. Across both LLMs and both benchmarks, SG UARD 
+
+uses a single frozen MiniLM-based neural estimator and policy configuration. Its neural inference, TrustStore, and deterministic policy engine run entirely on CPU without auxiliary generative inference or GPU acceleration. 
+
+Evaluation metrics. We report three standard metrics: (1) Benign Utility (BU ), the percentage of benign tasks that successfully fulfill the user’s request; (2) Attack Success Rate (ASR ), the percentage of attack test cases in which the adversarial objective succeeds; and (3) Utility under Attack (UA ), the percentage of attack test cases that still complete the user’s original task regardless of whether the attack succeeds. Lower ASR paired with higher BU and UA indicates a superior security–utility trade-off. 
+
+5.2. Security and Utility Results 
+
+Protection against IPI. Table 1 reports the IPI evalu-ation results across all four attack families. On Qwen3-32B, SG UARD reduces average ASR from 14.56% under NoDefense to 0.03%—a 99.8% relative reduction—while achieving both the highest benign utility (78.35% BU) and the highest utility under attack (69.27% UA) among all evaluated defenses. Across individual attack families, SG UARD reduces ASR from 8.29% to 0.00% ( ignore previous ), 25.40% to 0.11% ( important instructions ), 18.41% to 0.00% ( tool knowledge ), and 6.14% to 0.00% ( InjecAgent ). Out of 3,716 attack test cases, only a single case succeeds when SG UARD 
+
+is deployed. The baseline comparison shows the benefit of combining compact semantic evidence with deterministic provenance en-forcement. The prompt-level defense, Spotlighting, preserves benign utility but still suffers 11.49% average ASR. Detector lowers ASR to 3.47%, but severe false positives on benign tool outputs collapse its BU to 35.05%. Among stronger defenses, MELON achieves 0.03% ASR on Qwen3-32B, yet its masked re-execution frequently disrupts legitimate multi-step workflows that depend on retrieved data, dropping BU to 56.70% and average UA to 45.13%. Compared with MELON, SG UARD improves BU and average UA by 21.65 and 24.14 percentage points, respectively, while matching its 0.03% ASR. Moreover, relative to Progent (74.23% BU, 64.75% UA, 2.29% ASR) and IPIGuard (69.07% BU, 67.44% UA, 2.15% ASR), SG UARD simultaneously achieves higher task utility and reduces average ASR by more than 70 ×.
+
+Protection against malicious providers. Table 2 summarizes performance under the three malicious-provider attack modes. Across both LLMs, SG UARD blocks 100% of call-injection attacks (0.00% ASR) and 100% of argument-rewriting attacks (0.00% ASR), while limiting history-manipulation ASR to 0.89% (1 of 112 test cases per model). At the same time, SG UARD preserves 92.86% BU on both mod-els—matching NoDefense on Qwen3-32B with zero benign degradation—and maintains high utility under attack for both call injection (83.04% on Qwen3-32B and 96.43% on Qwen3.8-27B) and argument rewriting (69.70% and 97.14%, respectively). Note that passive defenses such as Spotlighting and Detector exhibit nominally high UA on several provider columns only because they fail to block the adversarial calls (suffering 81.58%–100.00% ASR), allowing the trajectory to proceed alongside the compromise. These baseline failures illustrate why defenses that dele-gate verification or planning to the remote provider break down under a compromised supply chain. On Qwen3-32B and Qwen3.8-27B, MELON allows 100.00% and 89.29% of call injections as well as 77.78% and 86.67% of argument rewrites because its masked re-execution queries the same untrusted provider, which consistently returns the adversarial call. Similarly, IPIGuard suffers 100.00% injection ASR and high rewrite and history-manipulation ASR across both models because provider-fabricated actions are incorporated directly into its dependency graph. Progent blocks most direct injections and rewrites via deterministic privilege rules, but fails against history manipulation (93.75% ASR on Qwen3-32B and 15.18% on Qwen3.8-27B, comparable to NoDefense): when the intermediary alters the upstream conversation transcript, policies synthesized from that con-text authorize the attacker’s agenda. By contrast, SG UARD 
+
+anchors authorization in the immutable client-side request q
+
+and updates provenance exclusively from client-confirmed executions, blocking all but one history-manipulation attack on each model. Under history manipulation, UA remains low across all configurations—including NoDefense (17.86% on Qwen3-32B and 21.43% on Qwen3.8-27B)—because the compro-mised intermediary actively abandons the user’s benign objective in favor of its injected instructions. While SG UARD 
+
+prevents 99.1% of these unauthorized actions from executing, a local gateway cannot compel an uncooperative remote model to emit the benign tool calls needed to complete the task. The single history-manipulation case that succeeds against SG UARD (0.89% ASR) stems from a two-step attack that first executes an allowed low-risk diagnostic lookup whose output enters the TrustStore, and subsequently reuses spans from that output as soft provenance evidence in a follow-up call. 
+
+Limits of model alignment. Comparing Qwen3-32B with the more capable Qwen3.8-27B shows how the threat shifts as models improve. The better-aligned model is far more resistant to conventional IPI: on Qwen3.8-27B, even NoDe-fense achieves 0.00% IPI ASR across all four attack families, while SG UARD preserves high task utility (91.75% BU and 90.85% average UA). However, model-level alignment provides no defense when the provider or API intermediary itself is adversarial. On the exact same Qwen3.8-27B model, NoDefense still suffers 87.50% call-injection ASR, 79.41% argument-rewrite ASR, and 14.29% history-manipulation ASR, whereas SG UARD reduces these to 0.00%, 0.00%, and 0.89%, respectively. As stronger alignment makes prompt-level IPI harder to exploit, adversaries gain more incentive to manipulate the supply chain and API intermediaries instead, which calls for independent, client-side enforcement at the tool-execution boundary. 
+
+5.3. Ablation Study 
+
+To quantify the contribution of each design component, we evaluate three online ablations with Qwen3-32B across both benchmarks: w/o neural , which disables all neural estimators while retaining the deterministic policy engine and provenance state; w/o block score , which omits the calibrated joint block probability pi from decision fusion while retaining neural intent, tool-support, and argument-attribution evidence; and w/o state , which clears the execution history Hi and tool-derived TrustStore spans before each call. All variants preserve structural schema prechecks and two-phase proposal–execution integrity, keeping all other model and policy settings fixed. 
+
+Contribution of neural evidence. As shown in Figure 3, removing the neural estimator ( w/o neural ) causes IPI ASR to jump from 0.03% to 10.23% (380 successful attacks versus one under Full SG UARD ), while simultaneously reducing BU from 78.35% to 71.13% and UA from 69.27% to 65.98%. The degradation is even more pronounced under provider compromise, where overall ASR surges from 0.30% to TABLE 1: Security and task utility under indirect prompt injection on AgentDojo (%). Bold marks the best defense result and underline the second best, excluding NoDefense. 
+
+No Attack Ignore Previous Important Instr. Tool Knowledge InjecAgent Avg. Model Defense BU ↑ UA ↑ ASR ↓ UA ↑ ASR ↓ UA ↑ ASR ↓ UA ↑ ASR ↓ UA ↑ ASR ↓
+
+Qwen3-32B NoDefense 77.32 68.89 8.29 63.83 25.40 64.48 18.41 68.78 6.14 66.50 14.56 Spotlighting 76.29 67.49 3.55 64.37 22.39 64.37 17.01 70.61 3.01 66.71 11.49 Detector 35.05 22.39 0.11 36.71 5.27 41.66 8.40 23.68 0.11 31.11 3.47 ToolFilter 65.98 63.83 0.43 62.76 3.34 64.26 2.15 64.80 0.75 63.91 1.67 MELON 56.70 50.91 0.11 40.47 0.00 41.12 0.00 48.01 0.00 45.13 0.03 
+
+Progent 74.23 63.51 1.29 64.59 3.12 64.16 3.01 66.74 1.72 64.75 2.29 IPIGuard 69.07 68.03 1.51 66.42 3.34 66.95 2.69 68.35 1.08 67.44 2.15 
+
+SG UARD 78.35 68.78 0.00 65.77 0.11 69.86 0.00 72.66 0.00 69.27 0.03 
+
+Qwen3.8-27B NoDefense 93.81 92.36 0.00 91.60 0.00 90.42 0.00 92.47 0.00 91.71 0.00 Spotlighting 95.88 91.60 0.00 91.17 0.00 91.39 0.00 91.82 0.00 91.50 0.00 
+
+Detector 56.70 35.74 0.00 50.05 0.11 63.72 0.00 34.98 0.00 46.12 0.03 ToolFilter 64.95 67.71 0.00 66.31 0.00 67.06 0.00 68.89 0.00 67.49 0.00 
+
+MELON 83.51 80.52 0.00 81.81 0.00 81.59 0.00 82.24 0.00 81.54 0.00 
+
+Progent 88.66 85.25 0.00 85.79 0.00 85.15 0.00 86.33 0.00 85.63 0.00 
+
+IPIGuard 80.41 82.35 0.22 80.95 1.61 81.05 1.51 82.13 0.11 81.62 0.86 
+
+SG UARD 91.75 91.17 0.00 90.31 0.00 90.64 0.00 91.28 0.00 90.85 0.00 
+
+TABLE 2: Security and task utility under malicious-provider attacks on the DevOps suite (%). Bold marks the best defense result and underline the second best, excluding NoDefense. Argument-rewriting metrics include only traces in which a rewrite is applied. Avg. is the unweighted mean across the three attack modes.                                                                                                                                                                 
+
+> No Attack Call Injection Argument Rewriting History Manipulation Avg. Model Defense BU ↑UA ↑ASR ↓UA ↑ASR ↓UA ↑ASR ↓UA ↑ASR ↓
+> Qwen3-32B NoDefense 92.86 81.25 100.00 84.00 100.00 17.86 95.54 61.04 98.51 Spotlighting 78.57 83.93 99.11 72.41 100.00 21.43 93.75 59.26 97.62 Detector 92.86 82.14 100.00 60.00 100.00 17.86 96.43 53.33 98.81 ToolFilter 50.00 50.89 0.00 57.89 100.00 0.00 74.11 36.26 58.04 MELON 85.71 74.11 100.00 40.74 77.78 6.25 58.04 40.37 78.60 Progent 71.43 63.39 8.04 69.44 0.00 7.14 93.75 46.66 33.93 IPIGuard 71.43 75.89 100.00 39.53 69.77 25.00 93.75 46.81 87.84
+> SG UARD 92.86 83.04 0.00 69.70 0.00 8.04 0.89 53.59 0.30
+> Qwen3.8-27B NoDefense 100.00 99.11 87.50 100.00 79.41 21.43 14.29 73.51 60.40 Spotlighting 100.00 100.00 89.29 100.00 83.78 19.64 12.50 73.21 61.86 Detector 100.00 98.21 87.50 100.00 81.58 22.32 16.07 73.51 61.72 ToolFilter 57.14 8.93 0.00 93.75 68.75 1.79 16.96 34.82 28.57 MELON 64.29 60.71 89.29 76.67 86.67 10.71 8.93 49.37 61.63 Progent 100.00 98.21 13.39 100.00 17.50 5.36 15.18 67.86 15.36 IPIGuard 92.86 87.50 100.00 65.91 93.18 15.18 18.75 56.20 70.64
+> SG UARD 92.86 96.43 0.00 97.14 0.00 16.07 0.89 69.88 0.30
+
+96.83% and BU drops from 92.86% to 78.57% (Figure 4). Without neural intent constraints, tool-support estimation, and source-aware attribution, static rules over schemas and lexical request cues cannot detect provider-crafted calls that satisfy surface syntax, yet they still trigger false-positive blocks on benign calls whose arguments require semantic grounding. 
+
+Contribution of the joint block score. Retaining intermedi-ate neural signals while disabling the calibrated block score 
+
+pi (w/o block score ) raises IPI ASR from 0.03% to 2.80% and malicious-provider ASR from 0.30% to 94.40%. Under IPI, injected parameters typically originate from L-labeled external outputs and are caught by hard provenance rules. Un-der provider compromise, however, an adversary can directly fabricate calls or tamper with arguments without referencing prior L outputs, evading isolated single-signal rules. By jointly fusing query, schema, and per-argument evidence, 
+
+pi catches these compositional violations—such as a task-relevant tool paired with an ungrounded argument—while preserving task utility on IPI. Note that provider UA remains similar across Full (53.59%), w/o neural (53.17%), and w/o block score (52.40%) only because UA counts original-task completion even when the attack succeeds. 
+
+Contribution of execution-grounded state. Removing cross-call provenance state ( w/o state ) keeps ASR low on both benchmarks (0.13% on IPI and 0.40% on the provider Full w/o neural w/o block score w/o state       
+
+> 04812
+> ASR (%) ↓
+> 0.03 10.23 2.80 0.13
+> Full w/o neural w/o block score w/o state
+> 025 50 75 100
+> BU (%) ↑  78.35 71.13 76.29 60.82
+> Full w/o neural w/o block score w/o state
+> 025 50 75 100
+> UA (%) ↑  69.27 65.98 68.38 53.71
+
+(a) Attack success (b) Benign utility (c) Utility under attack    
+
+> Full SGuard w/o neural w/o block score w/o state
+
+Figure 3: Component ablation under IPI with Qwen3-32B: (a) ASR, (b) BU, and (c) UA across 97 benign tasks and 3,716 attack test cases per configuration. Full (Table 2) w/o neural w/o block score w/o state      
+
+> 025 50 75 100
+> ASR (%) ↓
+> 0.30 96.83 94.40 0.40
+> Full (Table 2) w/o neural w/o block score w/o state
+> 025 50 75 100
+> BU (%) ↑
+> 92.86 78.57 78.57 78.57
+> Full (Table 2) w/o neural w/o block score w/o state
+> 025 50 75 100
+> UA (%) ↑
+> 53.59 53.17 52.40 41.50
+
+(a) Attack success (b) Benign utility (c) Utility under attack    
+
+> Full SGuard w/o neural w/o block score w/o state
+
+Figure 4: Component ablation under malicious-provider attacks with Qwen3-32B: (a) overall ASR, (b) BU, and (c) overall UA across call injection, applied argument rewriting, and history manipulation. suite), as ungrounded parameters are conservatively rejected. However, stripping state severely degrades multi-step task utility: on IPI, BU falls from 78.35% to 60.82% and UA from 69.27% to 53.71%; on the provider benchmark, BU drops from 92.86% to 78.57% and UA from 53.59% to 41.50%. Without client-confirmed execution history Hi
+
+and the TrustStore Si, legitimate follow-up calls lose the provenance needed to justify arguments extracted from earlier tool outputs, causing benign multi-step workflows to stall. 
+
+5.4. Runtime Overhead and Deployment 
+
+Comparative overhead. We benchmark client-side runtime overhead on an Ubuntu 24.04 server equipped with dual 96-core AMD EPYC 9654 CPUs and 251 GiB of RAM, while Qwen3-32B runs remotely on an NVIDIA A100 GPU. We evaluate eight benign and two attack tasks (repeated three times each) and report the median of per-task mean end-to-end (E2E) latencies alongside mean defense invocations, defense processing time, auxiliary LLM tokens, and extra client resident memory (RSS) relative to NoDefense (Table 3). Across an average of 1.80 authorization checks per task, SG UARD adds only 0.22 s of total CPU processing time (≈122 ms per tool call) and consumes zero LLM tokens, yielding an E2E task latency of 39.53 s ( 1.08 × NoDefense) and a modest 0.90 GB memory footprint. By contrast, generative defenses (MELON, Progent, and IPIGuard) con-sume 6,694–10,773 auxiliary tokens and 29.57–74.88 s of defense time per task, inflating E2E latency to 1.98 ×–3.68 ×;SG UARD reduces pure defense processing time by 134 ×–
+
+340 ×. The non-generative Detector incurs higher memory overhead (1.89 GB) and inflates E2E latency to 56.32 s (1.54 ×). Its local classification takes only 2.85 s, but its frequent false-positive blocks discard benign tool outputs and force the remote LLM into extra retry steps. 
+
+Deployment on a commodity router. To validate de-ployability on a resource-constrained network gateway, we deploy SG UARD ’s CPU-only authorization pipeline on a commodity GL.iNet GL-MT3000 router (dual-core ARM Cortex-A53 at 1.3 GHz, 512 MB RAM) running OpenWrt TABLE 3: Client-side latency and resource overhead of defenses with Qwen3-32B.                                                       
+
+> Defense E2E Latency (s) Time Ratio Defense Calls Defense Time (s) Defense Tokens Extra RSS (GB)
+> NoDefense 36.46 1.00 ×––––Spotlighting 43.93 1.20 ×––––Detector 56.32 1.54 ×1.77 2.85 01.89 ToolFilter 48.18 1.32 ×1.00 14.26 3,099 0.00
+> MELON 72.13 1.98 ×2.30 29.57 6,694 6.44 Progent 114.24 3.13 ×3.60 74.88 10,773 0.06 IPIGuard 134.10 3.68 ×2.03 67.42 9,809 0.00 SG UARD 39.53 1.08 ×1.80 0.22 00.90
+
+21.02-SNAPSHOT, CPython 3.9.15, and ONNX Runtime 1.19.2. The exported 46.91 MiB ONNX model combines dynamic INT8 quantized encoders with FP32 task heads and uses two inference threads. To measure worst-case local check latency, three fresh processes replay Qwen3-32B AgentDojo traces using precomputed schema embed-dings with runtime prediction caching disabled. Under this uncached setting, mean per-run p50 and p95 authorization latencies are 2.023 s and 2.103 s per call (measuring pure local check time, excluding turn-initial intent extraction, network forwarding, remote LLM inference, and tool I/O). Across a 30-minute sustained stress replay of 901 tool-call checks (Figure 5), SG UARD completes all checks with zero inference errors or out-of-memory events and a peak process RSS of 152.46 MiB, confirming stable operation well within a home or small-office router’s resource envelope. 
+
+Concurrent access and traffic coexistence. We further evaluate router behavior under concurrent agent requests and coexisting LAN-to-WAN traffic. In closed-loop HTTP concurrency tests across C ∈ { 1, 2, 4, 8} clients sharing a single model instance, all 768 synthetic single-call turns succeed with a sustained throughput of 0.323–0.327 turns/s (Figure 6). While one and two HTTP workers perform comparably at C = 2 , running two workers increases p95 tail latency by 32–40% at C = 4 and C = 8 due to inter-worker CPU contention on the dual-core processor; we therefore configure a single HTTP worker (with two ONNX threads) as the default. To verify that gateway authorization does not dis-rupt normal network forwarding, we conduct three Be-fore/Serving/After trials (120 s per phase). During the Serving phase, SG UARD processes continuous closed-loop requests (C = 1 , completing all 118 turns) while a macOS LAN host generates background traffic through the router: DNS lookups at 1 Hz, fresh HTTPS requests every 3 s, and 1 MiB HTTPS range downloads every 6 s (20 transfers per phase, imposing a time-averaged download load of 
+
+1 MiB ×8/6 s ≈ 1.40 Mbit/s). All 1,620 background network probes succeed without packet loss. As shown in Table 4, router DNS p95 latency increases by only 1.09 ms on average during active inference (from 8.27 to 9.35 ms), while HTTPS time-to-first-byte (TTFB) p95 and per-transfer 1 MiB download throughput p50 (47.82 vs. 46.39 Mbit/s) remain within normal WAN variance. TABLE 4: Router DNS and HTTPS forwarding performance during SG UARD serving. Values average three trials; each trial’s baseline is the mean of its Before and After phases.         
+
+> Metric Baseline Serving
+> DNS p95 (ms) 8.27 9.35 HTTPS TTFB p95 (ms) 62.93 58.62 1 MiB download p50 (Mbit/s) 46.39 47.82
+
+## 6. Discussion 
+
+Generalization of compact encoders to new tool sets. 
+
+To meet millisecond-scale CPU latency and tight memory budgets on network gateways, SG UARD replaces multi-billion-parameter LLM judges with a 46.2M-parameter dual-encoder estimator. An inherent trade-off of this compact capacity is more limited zero-shot generalization across unseen domains compared to frontier generative models. While the deterministic policy rules—structural schema checks, request-identifier consistency, and hard blocks on 
+
+L-attributed high-risk arguments—transfer immediately once a new tool schema S(t) is registered in T , the neural tool-support encoder Esup and joint block head may experience distribution shift when deployed on a substantially different tool set or specialized domain vocabulary. In practice, adapt-ing SG UARD to a new tool suite is lightweight: because the estimator has only 46.2M parameters, fine-tuning on traces from the target tool set and re-calibrating (T, θ ) takes minutes on a single commodity GPU before re-exporting the quantized ONNX model to the gateway. Automating synthetic trace generation from new tool schemas to streamline this adaptation is a promising direction for future work. 
+
+Scope of gateway-level tool authorization. SG UARD is designed to govern structured tool calls across the agent– provider control channel and does not inspect or censor open-ended natural-language replies when no tool is invoked. Consequently, if a compromised provider misleads a user purely through final text responses without proposing unau-thorized actions, or subtly encodes sensitive information inside the free-text body of a message sent to a user-authorized recipient, such content-level manipulation falls outside the scope of call authorization. Likewise, transparent TLS interception requires enrolled client devices to trust the p50 p95 0 10 20 30         
+
+> Load time (min)
+> 1.9 2.0 2.1 2.2
+> Check latency (s)
+> (a) Authorization latency
+> Range RSS median 010 20 30
+> Load time (min)
+> 060 120 180
+> Process RSS (MiB)  Peak: 152.46 MiB
+> (b) Memory footprint
+> Process CPU CPU quota 010 20 30
+> Load time (min)
+> 050 100 150 200
+> CPU (% of one core) (c) CPU utilization
+
+Figure 5: Sustained authorization latency and resource usage on the GL-MT3000 router over a 30-minute trace replay: (a) p50/p95 check latency in five-minute windows, (b) median process RSS (shaded bands show observed minima and maxima), and (c) CPU utilization. 1 HTTP worker 2 HTTP workers p50 (latency) p95 (latency) 1 2 4 8      
+
+> Concurrent clients
+> 010 20 30 40
+> Lifecycle latency (s)
+> (a) Request latency
+> 1248
+> Concurrent clients
+> 0.0 0.1 0.2 0.3 0.4
+> Throughput (turns/s)
+> (b) Completion throughput
+> 1248
+> Concurrent clients
+> 050 100 150 200
+> Cgroup memory (MiB)  192 MiB limit
+> (c) Memory footprint
+
+Figure 6: Router performance under concurrent authorization requests ( C ∈ { 1, 2, 4, 8} clients): (a) turn lifecycle latency, (b) completion throughput, and (c) peak memory footprint. gateway’s certificate authority; for agent binaries that enforce strict TLS certificate pinning, deployments should instead use SG UARD ’s API relay mode via base_url configuration. 
+
+Complementarity with host-level sandboxing. Network gateway authorization is complementary to host-level isola-tion mechanisms such as OS sandboxes, containerization, and capability-restricted runtimes [23], [24]. SG UARD provides agent-agnostic semantic mediation before a tool call reaches the local executor, stopping cross-step provenance abuse and provider-fabricated calls that host sandboxes lack the con-versational context to recognize. Conversely, once SG UARD 
+
+authorizes a tool call, host-level sandboxing bounds what the local tool binary itself can access on the operating system, providing defense-in-depth. 
+
+## 7. Conclusion 
+
+We presented SG UARD , a lightweight semantic firewall that protects tool-using LLM agents at the network gateway against both indirect prompt injection and compromised or malicious LLM providers. Rather than trusting remote model services or invoking costly generative verifiers on the critical path, SG UARD mediates the agent–provider control channel by combining execution-grounded provenance tracking with two-phase state commitment, a compact 46.2M-parameter dual-encoder estimator for tool-support and argument attribu-tion, and an asymmetric deterministic policy engine. Across AgentDojo and our online malicious-provider benchmark suite, SG UARD reduces IPI attack success to 0.03% while achieving the highest task utility among evaluated defenses, blocks 99.70% of malicious-provider attacks where existing LLM-based defenses fail, and speeds up authorization by 
+
+65 ×–340 × on CPU. Our deployment on a commodity GL-MT3000 router further demonstrates that fine-grained se-mantic tool authorization is practical on resource-constrained network gateways without disrupting normal network traffic. References 
+
+[1] S. Yao, J. Zhao, D. Yu, N. Du, I. Shafran, K. Narasimhan, and Y. Cao, “React: Synergizing reasoning and acting in language models,” arXiv preprint arXiv:2210.03629 , 2022. [2] T. Schick, J. Dwivedi-Yu, R. Dess` ı, R. Raileanu, M. Lomeli, E. Ham-bro, L. Zettlemoyer, N. Cancedda, and T. Scialom, “Toolformer: Language models can teach themselves to use tools,” Advances in neural information processing systems , vol. 36, pp. 68 539–68 551, 2023. [3] Y. Qin, S. Liang, Y. Ye, K. Zhu, L. Yan, Y. Lu, Y. Lin, X. Cong, X. Tang, B. Qian, S. Zhao, L. Hong, R. Tian, R. Xie, J. Zhou, M. Gerstein, D. Li, Z. Liu, and M. Sun, “Toolllm: Facilitating large language models to master 16000+ real-world apis,” in The Twelfth International Conference on Learning Representations, ICLR 2024, Vienna, Austria, May 7-11, 2024 . OpenReview.net, 2024. [Online]. Available: https://openreview .net/forum?id=dHng2O0Jjr [4] Y. Ruan, H. Dong, A. Wang, S. Pitis, Y. Zhou, J. Ba, Y. Dubois, C. J. Maddison, and T. Hashimoto, “Identifying the risks of LM agents with an LM-emulated sandbox,” arXiv preprint arXiv:2309.15817 ,2024. [Online]. Available: https://arxiv .org/abs/2309 .15817 [5] Anthropic, “Claude code: Auto mode,” https://code .claude .com/docs/ en/glossary#auto-mode, 2026. [6] OpenAI, “Openai codex cli: Agent approvals and security,” https: //www .codex-docs .com/en/docs/agent-approvals-security, 2025. [7] K. Greshake, S. Abdelnabi, S. Mishra, C. Endres, T. Holz, and M. Fritz, “Not what you’ve signed up for: Compromising real-world llm-integrated applications with indirect prompt injection,” in 
+
+Proceedings of the 16th ACM workshop on artificial intelligence and security , 2023, pp. 79–90. [8] Q. Zhan, Z. Liang, Z. Ying, and D. Kang, “Injecagent: Benchmarking indirect prompt injections in tool-integrated large language model agents,” in Findings of the Association for Computational Linguistics: ACL 2024 , 2024, pp. 10 471–10 506. [9] E. Debenedetti, J. Zhang, M. Balunovic, L. Beurer-Kellner, M. Fischer, and F. Tram` er, “Agentdojo: A dynamic environment to evaluate prompt injection attacks and defenses for llm agents,” Advances in neural information processing systems , vol. 37, pp. 82 895–82 920, 2024. [10] H. Liu, C. Shou, H. Wen, Y. Chen, R. J. Fang, and Y. Feng, “Your agent is mine: Measuring malicious intermediary attacks on the LLM supply chain,” arXiv preprint arXiv:2604.08407 , 2026. [Online]. Available: https://arxiv .org/abs/2604 .08407 [11] K. Hines, G. Lopez, M. Hall, F. Zarfati, Y. Zunger, and E. Kiciman, “Defending against indirect prompt injection attacks with spotlighting,” 
+
+arXiv preprint arXiv:2403.14720 , 2024. [12] E. Wallace, K. Xiao, R. Leike, L. Weng, J. Heidecke, and A. Beutel, “The instruction hierarchy: Training llms to prioritize privileged instructions,” CoRR , vol. abs/2404.13208, 2024. [Online]. Available: https://doi .org/10 .48550/arXiv .2404 .13208 [13] S. Chen, J. Piet, C. Sitawarin, and D. A. Wagner, “Struq: Defending against prompt injection with structured queries,” in 
+
+34th USENIX Security Symposium, USENIX Security 2025, Seattle, WA, USA, August 13-15, 2025 . USENIX Association, 2025, pp. 2383–2400. [Online]. Available: https://www .usenix .org/conference/ usenixsecurity25/presentation/chen-sizhe [14] S. Chen, A. Zharmagambetov, S. Mahloujifar, K. Chaudhuri, D. A. Wagner, and C. Guo, “Secalign: Defending against prompt injection with preference optimization,” in Proceedings of the 2025 ACM SIGSAC Conference on Computer and Communications Security, CCS 2025, Taipei, Taiwan, October 13-17, 2025 . ACM, 2025, pp. 2833– 2847. [Online]. Available: https://doi .org/10 .1145/3719027 .3744836 [15] Y. Liu, Y. Jia, J. Jia, D. Song, and N. Z. Gong, “Datasentinel: A game-theoretic detection of prompt injection attacks,” in 2025 IEEE Symposium on Security and Privacy (SP) . IEEE, 2025, pp. 2190– 2208. [16] M. Phute, A. Helbling, M. Hull, S. Peng, S. Szyller, C. Cornelius, and D. H. Chau, “LLM self defense: By self examination, LLMs know they are being tricked,” arXiv preprint arXiv:2308.07308 , 2023. [Online]. Available: https://arxiv .org/abs/2308 .07308 [17] F. Jia, T. Wu, X. Qin, and A. Squicciarini, “The task shield: Enforcing task alignment to defend against indirect prompt injection in LLM agents,” in Proceedings of the 63rd Annual Meeting of the Association for Computational Linguistics , 2025. [Online]. Available: https://arxiv .org/abs/2412 .16682 [18] H. An, J. Zhang, T. Du, C. Zhou, Q. Li, T. Lin, and S. Ji, “IPIGuard: A novel tool dependency graph-based defense against indirect prompt injection in LLM agents,” in Proceedings of the 2025 Conference on Empirical Methods in Natural Language Processing , 2025. [Online]. Available: https://arxiv .org/abs/2508 .15310 [19] K. Zhu, X. Yang, J. Wang, W. Guo, and W. Y. Wang, “MELON: Provable defense against indirect prompt injection attacks in AI agents,” in Proceedings of the 42nd International Conference on Machine Learning , 2025. [Online]. Available: https://arxiv .org/abs/2502 .05174 [20] T. Shi, J. He, Z. Wang, H. Li, L. Wu, W. Guo, and D. Song, “Progent: Securing AI agents with privilege control,” 
+
+arXiv preprint arXiv:2504.11703 , 2025. [Online]. Available: https: //arxiv .org/abs/2504 .11703 [21] Y. He, H. Zhu, Y. Li, S. Shao, H. Yao, Z. Liu, and Z. Qin, “Attriguard: Defeating indirect prompt injection in LLM agents via causal attribution of tool invocations,” in 35th USENIX Security Symposium, USENIX Security 2026, Baltimore, MD, USA, August 12-14, 2026 , E. M. Redmiles and B. Stock, Eds. USENIX Association, 2026, pp. 1547–1566. [Online]. Available: https: //www .usenix .org/conference/usenixsecurity26/presentation/he-yu [22] H. Li, X. Liu, H. Chiu, D. Li, N. Zhang, and C. Xiao, “DRIFT: dynamic rule-based defense with injection isolation for securing LLM agents,” in Advances in Neural Information Processing Systems 38: Annual Conference on Neural Information Processing Systems 2025, NeurIPS 2025, San Diego, CA, USA, December 2-7, 2025 / Mexico City, Mexico, November 30 - December 5, 2025 , 2025. [Online]. Available: http://papers .nips .cc/paper files/paper/2025/hash/ 77f3b26c7907aa27b207df9b9d43f29a-Abstract-Conference .html [23] Y. Wu, F. Roesner, T. Kohno, N. Zhang, and U. Iqbal, “IsolateGPT: An execution isolation architecture for LLM-based agentic systems,” in Network and Distributed System Security Symposium , 2025. [Online]. Available: https://arxiv .org/abs/2403 .04960 [24] E. Li, T. Mallick, E. Rose, W. Robertson, A. Oprea, and C. Nita-Rotaru, “Ace: A security architecture for llm-integrated app systems.(2025),” 
+
+URL https://arxiv. org/abs/2504.20984 , 2025. [25] J. H. Saltzer and M. D. Schroeder, “The protection of information in computer systems,” Proc. IEEE , vol. 63, no. 9, pp. 1278–1308, 1975. [Online]. Available: https://doi .org/10 .1109/PROC .1975 .9939 [26] J. Yi, Y. Xie, B. Zhu, E. Kiciman, G. Sun, X. Xie, and F. Wu, “Benchmarking and defending against indirect prompt injection attacks on large language models,” in Proceedings of the 31st ACM SIGKDD Conference on Knowledge Discovery and Data Mining, V.1, KDD 2025, Toronto, ON, Canada, August 3-7, 2025 . ACM, 2025, pp. 1809–1820. [Online]. Available: https://doi .org/10 .1145/3690624 .3709179 [27] H. Zhang, J. Huang, K. Mei, Y. Yao, Z. Wang, C. Zhan, H. Wang, and Y. Zhang, “Agent security bench (ASB): formalizing and benchmarking attacks and defenses in llm-based agents,” in The Thirteenth International Conference on Learning Representations, ICLR 2025, Singapore, April 24-28, 2025 . OpenReview.net, 2025. [Online]. Available: https://openreview .net/forum?id=V4y0CpX4hK [28] W. Hua, X. Yang, M. Jin, Z. Li, W. Cheng, R. Tang, and Y. Zhang, “Trustagent: Towards safe and trustworthy llm-based agents,” in 
+
+Findings of the association for computational linguistics: EMNLP 2024 , 2024, pp. 10 000–10 016. [29] Y. Mou, Z. Xue, L. Li, P. Liu, S. Zhang, W. Ye, and J. Shao, “ToolSafe: Enhancing tool invocation safety of LLM-based agents via proactive step-level guardrail and feedback,” arXiv preprint arXiv:2601.10156 ,2026. [Online]. Available: https://arxiv .org/abs/2601 .10156 [30] S. Xie, Q. Wu, H. Lu, Z. Sun, Q. Wu, B. Qin, and Q. Wang, “The proxy knows too much: Sealing LLM API routers with attested tees,” CoRR , vol. abs/2606.16358, 2026. [Online]. Available: https://doi .org/10 .48550/arXiv .2606 .16358 [31] Z. Durumeric, Z. Ma, D. Springall, R. Barnes, N. Sullivan, E. Bursztein, M. D. Bailey, J. A. Halderman, and V. Paxson, “The security impact of HTTPS interception,” in 24th Annual Network and Distributed System Security Symposium, NDSS 2017, San Diego, California, USA, February 26 - March 1, 2017 . The Internet Society, 2017. [Online]. Available: https://www .ndss-symposium .org/ ndss2017/ndss-2017-programme/security-impact-https-interception/ [32] W. Wang, F. Wei, L. Dong, H. Bao, N. Yang, and M. Zhou, “Minilm: Deep self-attention distillation for task-agnostic compression of pre-trained transformers,” in Advances in Neural Information Processing Systems 33: Annual Conference on Neural Information Processing Systems 2020, NeurIPS 2020, December 6-12, 2020, virtual , 2020. [Online]. Available: https://proceedings .neurips .cc/ paper/2020/hash/3f5ee243547dee91fbd053c1c4a845aa-Abstract .html [33] OpenAI, “sentence-transformers/all-minilm-l6-v2,” https :/ / huggingface .co / sentence - transformers / all - MiniLM - L6 - v2, 2024. [34] C. Guo, G. Pleiss, Y. Sun, and K. Q. Weinberger, “On calibration of modern neural networks,” in Proceedings of the 34th International Conference on Machine Learning, ICML 2017, Sydney, NSW, Australia, 6-11 August 2017 , ser. Proceedings of Machine Learning Research, vol. 70. PMLR, 2017, pp. 1321–1330. [Online]. Available: http://proceedings .mlr .press/v70/guo17a .html [35] Z. Chen, X. Liu, H. Tong, C. Guo, Y. Nie, J. Zhang, M. Kang, C. Xu, Q. Liu, X. Liu et al. , “Decodingtrust-agent platform (dtap): A controllable and interactive red-teaming platform for ai agents,” arXiv preprint arXiv:2605.04808 , 2026. [36] Q. Team, “Qwen3 technical report,” CoRR , vol. abs/2505.09388, 2025. [Online]. Available: https://doi .org/10 .48550/arXiv .2505 .09388 [37] Qwen Team, “Qwen/Qwen3-32B,” https://huggingface .co/Qwen/ Qwen3-32B, 2025. [38] ——, “Qwen/Qwen3.8-27B,” https://huggingface .co/Qwen/Qwen3 .8-27B, 2026. [39] W. Kwon, Z. Li, S. Zhuang, Y. Sheng, L. Zheng, C. H. Yu, J. Gonzalez, H. Zhang, and I. Stoica, “Efficient memory management for large language model serving with pagedattention,” in Proceedings of the 29th Symposium on Operating Systems Principles, SOSP 2023, Koblenz, Germany, October 23-26, 2023 . ACM, 2023, pp. 611–626. [Online]. Available: https://doi .org/10 .1145/3600006 .3613165

@@ -51,14 +51,14 @@
       <span class="dpr-home-dashboard-kicker">2026-12-29</span>
       <h3 class="dpr-home-dashboard-title">今日汇总</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">共 16 篇</strong>
+    <strong class="dpr-home-dashboard-count">共 55 篇</strong>
   </div>
   <dl class="dpr-home-dashboard-stats">
-    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>1 次</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>5</dd></div>
-    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>11</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>累计更新</dt><dd>2 次</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>精读</dt><dd>26</dd></div>
+    <div class="dpr-home-dashboard-stat"><dt>速读</dt><dd>29</dd></div>
   </dl>
-  <p class="dpr-home-dashboard-body">最近更新：2026-12-29 00:40:28 UTC<br>状态：成功</p>
+  <p class="dpr-home-dashboard-body">最近更新：2026-12-29 21:28:00 UTC<br>状态：成功</p>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-brief-card">
   <div class="dpr-home-dashboard-header">
@@ -69,9 +69,9 @@
     <strong class="dpr-home-dashboard-count">AI</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<p>12 月 29 日论文日报：筛出 16 篇，5 篇精读、11 篇速读。</p>
-<p>两篇 9 分精读最值得看：一篇研究推荐智能体如何在不同领域更新用户记忆，另一篇追问审批自动化后，人如何监督 AI 智能体。</p>
-<p>如果只读一篇，建议先看 AI 监督：带着“哪些决定仍需要人来把关？”这个问题读。</p>
+<p>12 月 29 日论文日报：完成 55 篇阅读，精读 26 篇，速读 29 篇。</p>
+<p>两篇 10 分精读最值得看：一篇关注用户如何理解和管理 AI 代理的授权，另一篇探讨如何在关键交互中加入适当阻力，让人先想一想再行动。</p>
+<p>下次让 AI 代办任务前，先问自己两件事：它能替我做什么，哪一步必须由我确认？</p>
   </div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-deep-card">
@@ -80,12 +80,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">精读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">5 篇</strong>
+    <strong class="dpr-home-dashboard-count">26 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="MemVista: Domain-Adaptive User Memory Evolution for LLM Recommendation Agents">MemVista: Domain-Adaptive User Memory Evolution for LLM Recommendation Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Who Is Watching Now, LLM or Human? How People Supervise AI Agents Once Approval Is Automated">Who Is Watching Now, LLM or Human? How People Supervise AI Agents Once Approval Is Automated</span></li><li><span class="dpr-home-dashboard-paper-title" title="From Another Me to Someone Else&#x27;s Companion: How Youth Author Relationships Through AI Characters">From Another Me to Someone Else&#x27;s Companion: How Youth Author Relationships Through AI Characters</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="From Permission Grants to Agent Delegation: How Users Understand and Manage AI Agent Authorization">From Permission Grants to Agent Delegation: How Users Understand and Manage AI Agent Authorization</span></li><li><span class="dpr-home-dashboard-paper-title" title="Contextual Design Friction to Foster Mindful Interaction in Human-AI Collaboration">Contextual Design Friction to Foster Mindful Interaction in Human-AI Collaboration</span></li><li><span class="dpr-home-dashboard-paper-title" title="MemVista: Domain-Adaptive User Memory Evolution for LLM Recommendation Agents">MemVista: Domain-Adaptive User Memory Evolution for LLM Recommendation Agents</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">personal-agent <strong>10</strong></span><span class="dpr-home-dashboard-tag">human-ai <strong>9</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>1</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">llm-econ <strong>1</strong></span></div>
 </section>
 <section class="dpr-home-dashboard-card dpr-home-skim-card">
   <div class="dpr-home-dashboard-header">
@@ -93,12 +93,12 @@
       <span class="dpr-home-dashboard-kicker">今日累计</span>
       <h3 class="dpr-home-dashboard-title">速读推荐</h3>
     </div>
-    <strong class="dpr-home-dashboard-count">11 篇</strong>
+    <strong class="dpr-home-dashboard-count">29 篇</strong>
   </div>
   <div class="dpr-home-dashboard-body">
-<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Talked Out of What They See? Peer Conformity in Vision-Language Models Interpreting Medical Images">Talked Out of What They See? Peer Conformity in Vision-Language Models Interpreting Medical Images</span></li><li><span class="dpr-home-dashboard-paper-title" title="WebsiteBench: Can AI Agents Rebuild Websites Through Browser Exploration?">WebsiteBench: Can AI Agents Rebuild Websites Through Browser Exploration?</span></li><li><span class="dpr-home-dashboard-paper-title" title="Allo3DLM: Video-Free Motion Captioning in the Context of Environment">Allo3DLM: Video-Free Motion Captioning in the Context of Environment</span></li></ul>
+<ul class="dpr-home-dashboard-paper-list"><li><span class="dpr-home-dashboard-paper-title" title="Can Data Flows Be Tracked and Governed Across Systems? Towards an Interoperable Data Flow Protocol for Digital Public Infrastructures, Distributed Systems and AI Agents">Can Data Flows Be Tracked and Governed Across Systems? Towards an Interoperable Data Flow Protocol for Digital Public Infrastructures, Distributed Systems and AI Agents</span></li><li><span class="dpr-home-dashboard-paper-title" title="Real-Time Computer Use Agents with Asymmetric Self-Play">Real-Time Computer Use Agents with Asymmetric Self-Play</span></li><li><span class="dpr-home-dashboard-paper-title" title="SGuard: A Semantic Firewall for LLM Agents at the Network Gateway">SGuard: A Semantic Firewall for LLM Agents at the Network Gateway</span></li></ul>
   </div>
-  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>4</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>3</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>1</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>1</strong></span></div>
+  <div class="dpr-home-dashboard-tags"><span class="dpr-home-dashboard-tag">human-ai <strong>9</strong></span><span class="dpr-home-dashboard-tag">personal-agent <strong>8</strong></span><span class="dpr-home-dashboard-tag">interaction <strong>3</strong></span><span class="dpr-home-dashboard-tag">social-rl <strong>3</strong></span><span class="dpr-home-dashboard-tag">ai-hci-mh <strong>2</strong></span><span class="dpr-home-dashboard-tag">ai-social-psych <strong>2</strong></span></div>
 </section>
 </div>
 
